@@ -26,9 +26,9 @@ function run(executable, args, environment = process.env) {
   return result;
 }
 
-function compile(name, backend = "llvm", environment = process.env, options = []) {
+function compile(name, backend = "exe", environment = process.env, options = []) {
   const output = join(outputDirectory,
-    `${name}${backend === "llvm" ? executableSuffix : ".o"}`);
+    `${name}${backend === "exe" ? executableSuffix : ".o"}`);
   const result = run(compiler, [
     "compile", "--color", "never", "--cache-dir", cacheDirectory,
     "--backend", backend, "-O0", "-o", output, ...options,

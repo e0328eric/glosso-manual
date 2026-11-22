@@ -7,6 +7,8 @@
 // with "$ ") or a diagnostic (it starts with "//"). A block without `main` is
 // compiled to an object file. A block whose first line is `// name.glo` is
 // saved under that name, so later blocks of the same chapter can import it.
+// Named C sources and headers are staged alongside the Glosso examples,
+// where Bindgen and compile_c_archive can read them during compilation.
 // Blocks listed in scripts/tests/manual-fragments.txt ("chapter:index") are
 // deliberately incomplete; they are saved but not compiled.
 // `// Platform: Linux` restricts an example to that host; `// Output: Linux`
@@ -78,6 +80,11 @@ async function checkChapter(chapter) {
   const directory = join(outputDirectory, `s${chapter.number}`);
   mkdirSync(directory, { recursive: true });
   for (const [position, block] of chapter.blocks.entries()) {
+    if (block.language === "c") {
+      const fixture = block.text.split("\n", 1)[0].match(/^\/\/ ([\w-]+\.(?:c|h))$/);
+      if (fixture) writeFileSync(join(directory, fixture[1]), block.text);
+      continue;
+    }
     if (block.language !== "glosso") continue;
     const key = `${chapter.number}:${block.index}`;
     const named = block.text.split("\n", 1)[0].match(/^\/\/ (\S+\.glo)\s*$/);
@@ -113,6 +120,10 @@ async function checkChapter(chapter) {
       continue;
     }
     if (expected === null || expected.startsWith("$ ") || expected.startsWith("//")) continue;
+    const expectedStatus = Number(block.text.match(/^\/\/ Exit: (\d+)$/m)?.[1] ?? 0);
+    if (result.status !== expectedStatus) {
+      failures.push(`${key} exited with ${result.signal ?? result.status}, expected ${expectedStatus}: ${result.stderr.trim()}`);
+    }
     const actual = result.stdout.replace(/\r\n/g, "\n");
     if (actual !== expected) failures.push(`${key} prints\n${actual}--- instead of\n${expected}---`);
   }

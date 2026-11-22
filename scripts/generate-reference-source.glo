@@ -1060,42 +1060,138 @@ reference_resolve_self_type :: (value: str, owner: str) -> str {
     return out.into_string();
 }
 
-// Context's checked-in docs still describe the former -O0 allocator default.
-// Correct only those exact fragments while the implementation uses the
-// GLOSSO_DEBUG_ALLOCATOR switch.  Once upstream wording changes, none of the
-// needles match and this becomes an output-preserving no-op.
-reference_correct_context_docs :: (module_name: str, value: str) -> str {
-    if module_name != "Context" || value.count == 0 return value;
-    needles: [5]str = .[
-        "`context.allocator` defaults to the debug allocator at -O0 and to the heap allocator otherwise",
-        "`context.allocator` set to the debug allocator at -O0 and heap otherwise",
-        "`context.allocator` already holds it at -O0, so installing it by hand is only needed to keep tracking at higher optimization levels",
-        "automatic report the runtime emits at exit under -O0",
-        "compiler's built-in heap, which is the tracking debug allocator in debug builds",
-    ];
-    replacements: [5]str = .[
-        "`context.allocator` defaults to the heap allocator; the `GLOSSO_DEBUG_ALLOCATOR` environment variable selects the debug allocator when set to a nonzero value",
-        "`context.allocator` set to the heap allocator unless `GLOSSO_DEBUG_ALLOCATOR` is nonzero",
-        "`context.allocator` holds it automatically only when `GLOSSO_DEBUG_ALLOCATOR` is nonzero; otherwise install it explicitly to enable leak tracking",
-        "automatic report the runtime emits at exit when `GLOSSO_DEBUG_ALLOCATOR` is nonzero",
-        "compiler's built-in allocator, which is the tracking debug allocator only when `GLOSSO_DEBUG_ALLOCATOR` is nonzero and the ordinary heap otherwise",
-    ];
-    out := String_Builder.make_len_cap(0, value.count + 128);
-    cursor: ssize = 0;
-    while cursor < value.count {
-        matched := false;
-        for i: 0..needles.count {
-            if !reference_matches_at(value, cursor, needles[i]) continue;
-            out.write_string(replacements[i]);
-            cursor += needles[i].count;
-            matched = true;
-            break;
-        }
-        if matched continue;
-        out.write_byte(value[cursor]);
-        cursor += 1;
+// Exact fragments keep upstream prose and source coordinates intact. When a
+// comment is corrected upstream, its old wording stops matching here.
+Reference_Doc_Edit :: struct { module: str; before: str; after: str; }
+
+REFERENCE_DOC_EDITS :: .[
+    Reference_Doc_Edit.{ .module = "Context",
+        .before = "`context.allocator` defaults to the debug allocator at -O0 and to the heap allocator otherwise",
+        .after = "`context.allocator` defaults to the heap allocator; the `GLOSSO_DEBUG_ALLOCATOR` environment variable selects the debug allocator when set to a nonzero value" },
+    Reference_Doc_Edit.{ .module = "Context",
+        .before = "`context.allocator` set to the debug allocator at -O0 and heap otherwise",
+        .after = "`context.allocator` set to the heap allocator unless `GLOSSO_DEBUG_ALLOCATOR` is nonzero" },
+    Reference_Doc_Edit.{ .module = "Context",
+        .before = "`context.allocator` already holds it at -O0, so installing it by hand is only needed to keep tracking at higher optimization levels",
+        .after = "`context.allocator` holds it automatically only when `GLOSSO_DEBUG_ALLOCATOR` is nonzero; otherwise install it explicitly to enable leak tracking" },
+    Reference_Doc_Edit.{ .module = "Context",
+        .before = "automatic report the runtime emits at exit under -O0",
+        .after = "automatic report the runtime emits at exit when `GLOSSO_DEBUG_ALLOCATOR` is nonzero" },
+    Reference_Doc_Edit.{ .module = "Context",
+        .before = "compiler's built-in heap, which is the tracking debug allocator in debug builds",
+        .after = "compiler's built-in allocator, which is the tracking debug allocator only when `GLOSSO_DEBUG_ALLOCATOR` is nonzero and the ordinary heap otherwise" },
+    Reference_Doc_Edit.{ .module = "Bindgen",
+        .before = "Generation uses the embedded Clang frontend.",
+        .after = "Generation uses the Glosso C frontend behind `glosso cc`." },
+    Reference_Doc_Edit.{ .module = "Bindgen",
+        .before = "when that Clang run fails",
+        .after = "when the C frontend fails and the allowlist is empty" },
+    Reference_Doc_Edit.{ .module = "Bindgen",
+        .before = "a Clang run that failed",
+        .after = "a failed C frontend invocation" },
+    Reference_Doc_Edit.{ .module = "Bindgen",
+        .before = "adds Clang header directories",
+        .after = "adds C header search directories" },
+    Reference_Doc_Edit.{ .module = "Bindgen",
+        .before = "Selection requires Clang",
+        .after = "Selection requires the full C frontend" },
+    Reference_Doc_Edit.{ .module = "Bindgen",
+        .before = "report Clang's diagnostic",
+        .after = "report the C frontend's diagnostic" },
+    Reference_Doc_Edit.{ .module = "Bindgen",
+        .before = "captured Clang diagnostics",
+        .after = "captured C diagnostics" },
+    Reference_Doc_Edit.{ .module = "Compiler",
+        .before = "The code generator a nested compilation should use.",
+        .after = "The output requested from a nested compilation. `IL` emits textual gloqbe IL." },
+    Reference_Doc_Edit.{ .module = "Compiler",
+        .before = "What a profile build should leave on disk.",
+        .after = "What a profile build should leave on disk. `IL` selects textual gloqbe IL." },
+    Reference_Doc_Edit.{ .module = "Compiler",
+        .before = "The settings a `Build_Profile` applies to `compile_file` and `compile_source`.",
+        .after = "The settings a `Build_Profile` applies to `compile_file` and `compile_source`. Keep `memory_sanitizer` and `thread_sanitizer` false. gloqbe reports an unsupported sanitizer request if either is enabled." },
+    Reference_Doc_Edit.{ .module = "Compiler",
+        .before = "the `-O` flag, the sanitizer flags,",
+        .after = "the `-O` flag," },
+    Reference_Doc_Edit.{ .module = "Compiler",
+        .before = "an active target with no target triple",
+        .after = "an unrecognized target triple" },
+    Reference_Doc_Edit.{ .module = "Compiler",
+        .before = "Enables or disables the memory sanitizer for a profile build.",
+        .after = "Sets the memory sanitizer request on the profile. gloqbe rejects a build with this option enabled." },
+    Reference_Doc_Edit.{ .module = "Compiler",
+        .before = "Enables or disables the thread sanitizer for a profile build.",
+        .after = "Sets the thread sanitizer request on the profile. gloqbe rejects a build with this option enabled." },
+    Reference_Doc_Edit.{ .module = "Crypto/Aes",
+        .before = "Round-key XOR uses Simd(u8, 16), which LLVM lowers to native vectors where available and scalarizes on narrower targets.",
+        .after = "Round-key XOR operates on 16 byte lanes in `Simd(u8, 16)`." },
+    Reference_Doc_Edit.{ .module = "Crypto/ChaCha20",
+        .before = " LLVM maps that to the target's native vectors or safely scalarizes it.",
+        .after = "" },
+    Reference_Doc_Edit.{ .module = "Jump",
+        .before = "is lowered by the LLVM backend",
+        .after = "is implemented by the native backend" },
+    Reference_Doc_Edit.{ .module = "Math/Bit",
+        .before = " LLVM recognizes the branch-free helper idioms and selects target instructions when the output ISA provides them.",
+        .after = "" },
+    Reference_Doc_Edit.{ .module = "Math/Bit",
+        .before = "A branch-free SWAR reduction; LLVM recognizes the idiom and emits a population-count instruction where the output ISA has one.",
+        .after = "Computes the population count through parallel bitwise reductions within the word." },
+    Reference_Doc_Edit.{ .module = "Math/Complex",
+        .before = "Native LLVM uses x87 extended precision",
+        .after = "Native code uses x87 extended precision" },
+    Reference_Doc_Edit.{ .module = "Math/Complex",
+        .before = "Both the VM and the LLVM backend",
+        .after = "Both the VM and gloqbe" },
+    Reference_Doc_Edit.{ .module = "Math/Constants",
+        .before = "`f80` is LLVM's x86 extended-precision value:",
+        .after = "`f80` uses the x86 extended-precision format with" },
+    Reference_Doc_Edit.{ .module = "Prelude/Assembly",
+        .before = "The compiler translates them to the selected backend's constraint language; user code never embeds LLVM/GCC constraint strings.",
+        .after = "gloqbe outlines a general `#asm` block as a helper. The caller passes operands through stack storage, and the helper loads and stores the declared values." },
+    Reference_Doc_Edit.{ .module = "Simd",
+        .before = " LLVM receives a fixed vector and selects native instructions when the target has them, otherwise it legalizes/scalarizes.",
+        .after = "" },
+    Reference_Doc_Edit.{ .module = "Simd",
+        .before = "They use the ordinary `[]` and `[]=` operators and lower to LLVM extractelement/insertelement, with scalar VM implementations.",
+        .after = "They use the ordinary `[]` and `[]=` operators." },
+    Reference_Doc_Edit.{ .module = "Simd",
+        .before = "They support unaligned addresses; the LLVM lowering uses alignment 1.",
+        .after = "They support unaligned addresses." },
+    Reference_Doc_Edit.{ .module = "Simd",
+        .before = "A non-integer lane type is rejected by the LLVM backend when it lowers the operation and by the compile-time VM when it evaluates one, so `&`, `|`, `^`, `~`, `<<`, and `>>` are effectively integer-lane only.",
+        .after = "The bitwise operators `&`, `|`, `^`, `~`, `<<`, and `>>` require integer lanes." },
+    Reference_Doc_Edit.{ .module = "Simd",
+        .before = "The compiler implements this; the LLVM lowering is a null vector constant, so float lanes come out as `+0.0`.",
+        .after = "Floating-point lanes contain `+0.0`." },
+    Reference_Doc_Edit.{ .module = "Simd",
+        .before = "The address need not be aligned: the LLVM lowering emits one vector load with alignment 1, and the compile-time VM reads lane by lane.",
+        .after = "The load accepts unaligned addresses." },
+    Reference_Doc_Edit.{ .module = "VarArg",
+        .before = " The compiler lowers this to gloqbe's `vastart`.",
+        .after = "" },
+    Reference_Doc_Edit.{ .module = "VarArg",
+        .before = " Native code emits nothing for it; the VM forgets the list.",
+        .after = "" },
+    Reference_Doc_Edit.{ .module = "VarArg",
+        .before = " The compiler copies the target's `va_list` bytes.",
+        .after = "" },
+    Reference_Doc_Edit.{ .module = "VarArg",
+        .before = "The compiler implements the fetch itself, with the target's C variadic convention (gloqbe's `vaarg` only for the scalars it reads correctly).",
+        .after = "The compiler fetches the argument according to the target C calling convention." },
+];
+
+reference_correct_docs :: (module_name: str, value: str) -> str {
+    out := value;
+    owns_copy := false;
+    for edit: REFERENCE_DOC_EDITS {
+        if edit.module != module_name || reference_index_of(out, edit.before) < 0 continue;
+        next := out.replace(edit.before, edit.after);
+        if owns_copy out.free();
+        out = next;
+        owns_copy = true;
     }
-    return out.into_string();
+    return out;
 }
 
 reference_find_top_level_word :: (
@@ -1557,7 +1653,7 @@ reference_parse_file :: (
     source_path := reference_source_path(std_directory, path);
     module_index := reference_find_module(modules, module_name);
     if module_index < 0 {
-        module_summary := reference_correct_context_docs(
+        module_summary := reference_correct_docs(
             module_name,
             reference_module_summary(source),
         );
@@ -1576,7 +1672,7 @@ reference_parse_file :: (
         modules.push(module);
         module_index = modules.*.count - 1;
     } else if source_path.ends_with("/module.glo") {
-        summary := reference_correct_context_docs(
+        summary := reference_correct_docs(
             module_name,
             reference_module_summary(source),
         );
@@ -1679,7 +1775,7 @@ reference_parse_file :: (
                     header_left := header.text[0..header_separator].trim();
                     right := (header.text[
                         header_separator + header_separator_width..header.text.count]).trim();
-                    summary := reference_correct_context_docs(
+                    summary := reference_correct_docs(
                         module_name,
                         reference_previous_summary(source, cursor),
                     );

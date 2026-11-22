@@ -11,20 +11,11 @@ render_section_79 :: () {
     paragraph(
         0,
         #string,oneline
-            \\Every Glosso program runs at two times. Part of it runs while the
-            \\compiler builds the program: the values of constants, the conditions
-            \\of `#if`, the source that `#insert` adds and the build steps that a
-            \\top-level `#comptime` declares. The rest runs when the finished
-            \\program is started. Compile-time code is ordinary Glosso, executed
-            \\by the compiler's evaluator. Eligible top-level `#comptime` steps
-            \\run through a native JIT, with an interpreter as the fallback (see
-            \\Inside a Build: Stages and Caches), so one procedure can be called at
-            \\both times. This chapter
-            \\is the reference for compile-time evaluation: the forms of
-            \\`#comptime`, which code runs at compile time and at what point of the
-            \\build, what a compile-time value may be, and what compile-time code
-            \\can and cannot reach. Code That Runs at Compile Time introduces the
-            \\subject through examples.
+            \\Constants and value-producing `#comptime` expressions are evaluated during
+            \\checking. A top-level `#comptime` block runs as a build step after checking.
+            \\Eligible native x86-64 Windows and Linux builds can execute those steps
+            \\through the gloqbe-backed JIT. Cross builds and ineligible entries use the
+            \\interpreter.
     );
     code_block(
         1,
@@ -54,7 +45,7 @@ render_section_79 :: () {
             \\[constant] building TABLE
             \\[top-level block] TABLE is 42
             \\glosso: link when (target=x86_64-pc-linux-gnu, -O1)
-            \\glosso: done when  (backend=llvm, target=x86_64-pc-linux-gnu, -O1)
+            \\glosso: done when  (backend=exe, target=x86_64-pc-linux-gnu, -O1)
             \\[run time] TABLE is 42
     );
     paragraph(
@@ -239,7 +230,7 @@ render_section_79 :: () {
             \\   2  ret v1
             \\; ---- end seed ----
             \\glosso: link seed (target=x86_64-pc-linux-gnu, -O1)
-            \\glosso: done seed  (backend=llvm, target=x86_64-pc-linux-gnu, -O1)
+            \\glosso: done seed  (backend=exe, target=x86_64-pc-linux-gnu, -O1)
     );
     paragraph(
         29,
@@ -498,7 +489,7 @@ render_section_79 :: () {
             \\glosso: compile describe.glo (target=x86_64-pc-linux-gnu)
             \\[compile time] describe(s32)
             \\glosso: link describe (target=x86_64-pc-linux-gnu, -O1)
-            \\glosso: done describe  (backend=llvm, target=x86_64-pc-linux-gnu, -O1)
+            \\glosso: done describe  (backend=exe, target=x86_64-pc-linux-gnu, -O1)
             \\4
             \\4
     );
@@ -532,22 +523,18 @@ render_section_79 :: () {
     paragraph(
         56,
         #string,oneline
-            \\A `#comptime` declaration at the top level of a module runs after the
-            \\whole program has been checked and optimized, in the `comptime` step
-            \\of the progress display, and before machine code is generated. Each
-            \\declaration runs exactly once per build. The declarations of one file
-            \\run in the order they are written. The order between modules is not
-            \\specified, so a step that needs another step's result should call it
-            \\instead of counting on the order. The backend makes no difference:
-            \\building an object file or LLVM IR runs the same steps.
+            \\A top-level `#comptime` declaration is a build step. The compiler runs each
+            \\one once per invocation, including when generating an object. Put a
+            \\dependency between steps in an explicit procedure call. Relying on the
+            \\relative execution order of unrelated modules makes a build script fragile.
     );
     paragraph(
         57,
         #string,oneline
-            \\The artifact cache never restores a program that has a top-level
-            \\`#comptime` declaration, so its build steps run on every build.
-            \\Build Scripts and Compile-Time Arguments describes this and the other
-            \\builds that the cache does not store.
+            \\An eligible host build script can reuse its previously compiled JIT module.
+            \\The compiler still executes the build steps, so printing, file operations
+            \\and nested compilations take place again. A nested compilation can
+            \\independently reuse a cached output.
     );
     subheading(58, "What compile-time code can do");
     paragraph(
@@ -589,10 +576,10 @@ render_section_79 :: () {
         62,
         "text",
         #string
-            \\$ glosso compile layout.glo 2>/dev/null
+            \\$ glosso compile --target x86_64-linux-gnu --backend object layout.glo 2>/dev/null
             \\Linux X86_64: a Node is 16 bytes
-            \\$ glosso compile --target x86-linux-musl layout.glo 2>/dev/null
-            \\Linux X86: a Node is 8 bytes
+            \\$ glosso compile --target wasm32-wasi --backend object layout.glo 2>/dev/null
+            \\Wasm Wasm32: a Node is 8 bytes
     );
     subheading(63, "Stopping the build");
     paragraph(
@@ -665,15 +652,10 @@ render_section_79 :: () {
     paragraph(
         71,
         #string,oneline
-            \\Constant-result evaluation and top-level build steps run at
-            \\different points. A value computed while
-            \\checking is evaluated from the checked source, and its errors point
-            \\at the source. A top-level block runs after the program has been
-            \\translated to intermediate code; interpreted failures can include
-            \\a trace of the calls they were in. The difference also shows in what each can
-            \\run: labels and `goto` (see Labels, `goto`, and Non-Local Transfers)
-            \\are refused in a value computed while checking, while a top-level
-            \\block runs the same procedure. Inline assembly runs in neither.
+            \\A value needed during checking is evaluated from source. A top-level block
+            \\instead executes checked intermediate code, so it can run procedures that
+            \\use labels and `goto`. The interpreter cannot execute native assembly. Keep
+            \\assembly out of build steps that need to run on cross builds.
     );
     code_block(
         72,
@@ -700,13 +682,10 @@ render_section_80 :: () {
     paragraph(
         0,
         #string,oneline
-            \\Three directives act on the program while it is compiled. `#if`
-            \\chooses which code is compiled, `#assert` states a condition that
-            \\must hold, and `#compile_error` stops the build with a message. This
-            \\chapter describes all three, the constants `OUT` and `EXEC` that
-            \\their conditions usually test, and `#source_location`, which gives a
-            \\program the kind of location that a failed assertion reports. Code
-            \\That Runs at Compile Time shows them at work in a small program.
+            \\Use `#if` to choose source during compilation, `#assert` to check an
+            \\invariant and `#compile_error` to reject a selected configuration with a
+            \\message. `OUT` answers questions about the artifact being built. `EXEC`
+            \\selects services for the machine executing the code.
     );
     subheading(1, "`#if`");
     paragraph(
@@ -736,7 +715,7 @@ render_section_80 :: () {
             \\    }
             \\    #if OUT.cpu == {
             \\    case .X86_64;           print("x86-64\n");
-            \\    case .Aarch64, .Armv7;  print("arm\n");
+            \\    case .Aarch64;          print("arm64\n");
             \\    else;                   print("another cpu\n");
             \\    }
             \\}
@@ -835,15 +814,11 @@ render_section_80 :: () {
     paragraph(
         19,
         #string,oneline
-            \\The fields are members of the enums `Target_OS`, `Target_CPU` and
-            \\`Target_ABI`, listed in Target Triples and Cross Builds. The two
-            \\constants differ only in compile-time code of a cross build. Code
-            \\that asks what is being built, such as which library to link,
-            \\tests `OUT`; code that acts on the machine it runs on, such as
-            \\running a tool, tests `EXEC`, and the same procedure then does the
-            \\right thing in the program and at compile time. When the two views
-            \\differ, both branches of an `#if` on `EXEC` are checked and each
-            \\code keeps its own.
+            \\Both constants carry `.os`, `.cpu` and `.abi`. In code that runs during
+            \\compilation, `OUT` describes the requested output and `EXEC` describes the
+            \\host running the compiler. In the finished program `EXEC` matches `OUT`. Use
+            \\`OUT` when selecting an artifact and `EXEC` when choosing an
+            \\operating-system service for the code making the call.
     );
     subheading(20, "Static switches");
     paragraph(
@@ -1310,16 +1285,10 @@ render_section_81 :: () {
     paragraph(
         0,
         #string,oneline
-            \\A type can be used as a value. Its type is `type`: naming a type
-            \\gives such a value, which can be bound to a constant, compared,
-            \\passed to a parameter declared `T: type`, and asked questions about.
-            \\Type values exist while the program is compiled; they have no
-            \\run-time representation, and `size_of(type)` is `0`. The questions
-            \\are procedures of the `Meta` module, and the compiler answers them
-            \\with constants. This chapter covers type values, the queries about a
-            \\type as a whole, the queries that walk its fields, members and
-            \\variants, the code that reflection generates, and the one
-            \\description of a type that remains at run time.
+            \\A Glosso type can be passed to compile-time code as a value of type `type`.
+            \\Reflection can inspect fields, variants and layout. For a cross build,
+            \\layout queries describe the selected output target, so a generator can use
+            \\them without assuming the build machine's pointer size.
     );
     code_block(
         1,
@@ -1878,16 +1847,10 @@ render_section_82 :: () {
     paragraph(
         0,
         #string,oneline
-            \\A program can produce parts of its own source while it is compiled.
-            \\Three directives do this. `#code` turns a piece of Glosso syntax into
-            \\a value of the built-in type `Code`. `#insert` puts syntax into the
-            \\program where it stands, either from a `Code` value or from source
-            \\text held in a `str`. `#expand` declares a macro, a procedure whose
-            \\calls are replaced by a copy of its body. All three work at compile
-            \\time: the syntax they produce is checked and compiled as if it had
-            \\been written in place. Generic procedures and typeclasses cover most
-            \\needs for reusable code; these directives are for code whose text or
-            \\shape must itself be computed.
+            \\`#code` quotes syntax, `#insert` introduces generated code and `#expand`
+            \\makes a procedure act as a macro. Preserve the distinction between a value
+            \\computed while compiling, a quoted piece of syntax and the code that
+            \\eventually executes at the insertion site.
     );
     subheading(1, "Quoting code with `#code`");
     table_header(2, "Form   —   Quotes");
@@ -2556,16 +2519,10 @@ render_section_83 :: () {
     paragraph(
         0,
         #string,oneline
-            \\A quoted pattern, `#pattern P` written without a subject, is a
-            \\compile-time value of type `Pattern`. Coverage, Binding Forms, and
-            \\Pattern Constants describes how such values are made, named and
-            \\inserted into switches. The `Meta` module can also ask questions
-            \\about them: which names a pattern binds and with what types, which
-            \\cases a list of patterns leaves unmatched, and whether a pattern
-            \\matches anything that a list does not. The compiler answers with the
-            \\analysis it uses to check that a switch is exhaustive and that its
-            \\arms are reachable, so a program can run the same checks on patterns
-            \\that are not the arms of one switch.
+            \\An unbound `#pattern` expression can produce a compile-time `Pattern` value.
+            \\Reflection lets a generator inspect its bindings and ask about coverage
+            \\before inserting it into code. This is useful when several generated cases
+            \\must agree on the names available to each arm.
     );
     table_header(1, "Procedure   —   Answer");
     table_row(

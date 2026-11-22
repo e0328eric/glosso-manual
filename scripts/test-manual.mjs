@@ -20,11 +20,25 @@ for (const [source, staged] of [
 
 const { referenceIndex } = await import(
   `data:text/javascript;base64,${read("dist/reference-index.js").toString("base64")}`);
+const stdSummaries = [
+  ...referenceIndex.modules.map(module => module[1]),
+  ...referenceIndex.symbols.map(symbol => symbol[3]),
+].join("\n");
+assert.doesNotMatch(stdSummaries,
+  /embedded Clang frontend|Selection requires Clang|LLVM (?:lowers|recognizes|receives)|LLVM\/GCC constraint strings|llvm\.va_(?:start|end|copy)/i);
+for (const option of ["memory", "thread"]) {
+  const setter = referenceIndex.symbols.find(([name]) => name === `Build_Options.set_${option}_sanitizer`);
+  assert(setter && /rejects|unsupported|not supported/i.test(setter[3]),
+    `The ${option} sanitizer setter must describe what happens when it is enabled`);
+}
 assert(referenceIndex.manual[0][1].includes("This tutorial teaches Glosso by writing programs."),
   "Chapter search prose was overwritten when its text builder was reused");
-for (const [chapter, terms] of [[18, ["#module_params", "DYLIB_PREFIX"]],
+for (const [chapter, terms] of [[17, ["gloqbe", "GLOSSO_GLOQBE_TIMING"]],
+  [18, ["#module_params", "DYLIB_PREFIX"]],
   [54, ["#lazy", "first reaches a read", "result is cached"]],
-  [58, ["#specialize", "before the where clause", "exactly once"]]]) {
+  [58, ["#specialize", "before the where clause", "exactly once"]],
+  [86, ["#asm", ".intel_syntax noprefix"]],
+  [91, ["glosso cc", "--emit-gloqbe", "glosso ar"]]]) {
   for (const term of terms) assert(referenceIndex.manual[chapter][1].includes(term),
     `Chapter ${chapter} search index is missing ${term}`);
 }
@@ -487,6 +501,8 @@ for (const width of [390, 1280]) {
     if (index === 64) assert(text.includes("{1:x}") && text.includes("writef"), "Formatting chapter is stale");
     if (index === 73) assert(text.includes("Freeable") && text.includes("value_take"), "Ownership chapter is stale");
     if (index === 79) assert(text.includes("#comptime"), "Compile-time chapter is stale");
+    if (index === 86) assert(text.includes("inout(.Register)") && text.includes(".intel_syntax noprefix"), "Inline or standalone assembler example is missing");
+    if (index === 91) assert(text.includes("--emit-gloqbe") && text.includes("glosso ar"), "C compiler and archiver examples are missing");
   }
   for (let index = -1; index < referenceIndex.modules.length; index += 1) {
     instance.exports.glo_manual_select_module(index);

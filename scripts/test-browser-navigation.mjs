@@ -59,7 +59,7 @@ const redraw = async () => {
   await frame();
 };
 const indexes = [
-  { hash: "#/manual", title: "Language manual", link: "document.querySelector('#scene a[href=\"#/manual/6\"]')", item: "Source Text, Whitespace, and Comments" },
+  { hash: "#/manual", title: "Language manual", link: "document.querySelector('#scene a[href=\"#/manual/86\"]')", item: referenceIndex.manual[86][0] },
   { hash: "#/std", title: "Standard library", link: "[...document.querySelectorAll('#scene a')].find(link => link.textContent === 'Bindgen')", item: "Bindgen" },
 ];
 const symbolRoute = name => {

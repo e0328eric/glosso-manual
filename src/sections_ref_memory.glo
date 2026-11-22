@@ -11,19 +11,10 @@ render_section_70 :: () {
     paragraph(
         0,
         #string,oneline
-            \\An ordinary procedure can read and change a value named `context`
-            \\without importing or declaring it. The context holds the policies that
-            \\library code consults instead of taking them as parameters: the
-            \\allocator that serves memory, the arena for short-lived memory, the
-            \\sink for log records and the source of random numbers, together with
-            \\two fields that belong to the program. Each ordinary call inherits
-            \\the caller's active context. Changing a field affects the current
-            \\call and the procedures it then calls, including standard-library
-            \\code; returning does not change the caller's context. This chapter
-            \\describes the fields, the ways to change them, and the places where
-            \\the context is not available.
-            \\The allocators themselves are the subject of `Allocator` and
-            \\Allocation Procedures.
+            \\Every ordinary Glosso procedure starts with the caller's active `context`.
+            \\Assigning a field changes the value seen by this procedure and its later
+            \\callees. On return the caller still has its own field values. State reached
+            \\through a copied pointer, including an allocator's state, remains shared.
     );
     table_header(1, "Field   —   Type   —   In the default context");
     table_row(
@@ -150,9 +141,10 @@ render_section_70 :: () {
     paragraph(
         18,
         #string,oneline
-            \\Without an expression, `#push_context { ... }` installs the default
-            \\context, the one every thread starts with. It runs a piece of code
-            \\under known settings whatever its callers installed:
+            \\`#push_context { ... }` starts with the default services and zeroed user
+            \\slots. `#push_context context { ... }` instead starts from the currently
+            \\active fields. Both forms restore the enclosing context on an ordinary scope
+            \\exit.
     );
     code_block(
         19,
@@ -160,29 +152,27 @@ render_section_70 :: () {
         #string
             \\#import "Io";
             \\
-            \\change_index :: () {
-            \\    context.user_index = 99;
-            \\    print("callee {}\n", context.user_index);
-            \\}
-            \\
             \\main :: () {
             \\    context.user_index = 7;
-            \\    change_index();                       // the callee's assignment stays in that call
-            \\    print("outer {}\n", context.user_index);
+            \\    #push_context context {
+            \\        print("inherited {}\n", context.user_index);
+            \\        context.user_index = 99;
+            \\        print("scoped {}\n", context.user_index);
+            \\    }
             \\    #push_context {
             \\        print("default {}\n", context.user_index);
             \\    }
-            \\    print("outer again {}\n", context.user_index);
+            \\    print("restored {}\n", context.user_index);
             \\}
     );
     code_block(
         20,
         "text",
         #string
-            \\callee 99
-            \\outer 7
+            \\inherited 7
+            \\scoped 99
             \\default 0
-            \\outer again 7
+            \\restored 7
     );
     subheading(21, "Program state for callbacks: `user_ptr` and `user_index`");
     paragraph(
@@ -531,17 +521,10 @@ render_section_71 :: () {
     paragraph(
         0,
         #string,oneline
-            \\An allocator is a value: a procedure that serves memory requests and
-            \\a pointer to the state it works on. Every allocation the language and
-            \\the standard library make goes through one, usually the one in
-            \\`context.allocator` (see `#Context` and `context`), so replacing that
-            \\value redirects the allocations of a whole region of code without
-            \\changing a single call. This chapter describes the `Allocator` type
-            \\and its protocol, the standard allocators, the procedures that
-            \\allocate and release raw and typed memory, how to install an
-            \\allocator, how to write one, and the debug allocator that finds
-            \\leaks and bad releases. Owning and Freeing Memory introduces the
-            \\same ground step by step.
+            \\An `Allocator` pairs a procedure with its state pointer. `context.allocator`
+            \\supplies the default for many allocation calls, and an explicit allocator
+            \\lets a caller choose where a result lives. Give the creating allocator the
+            \\same allocation back when releasing or resizing it.
     );
     subheading(1, "The `Allocator` value");
     paragraph(
@@ -768,12 +751,12 @@ render_section_71 :: () {
     paragraph(
         41,
         #string,oneline
-            \\A standard-library procedure that allocates on the caller's behalf
-            \\usually takes a last parameter `allocator` whose default is
-            \\`context.allocator`: `format`, `str.clone`, `String_Builder.make_len_cap`
-            \\and the container constructors among them. A few path helpers
-            \\default to `context.temp_allocator` instead, and say so. A caller
-            \\that wants another allocator for one call passes it by name.
+            \\The `allocator` parameter on a standard-library function returning text
+            \\identifies the storage used for that result. The default on `format` and
+            \\`str.clone` is `context.allocator`. Some path helpers default to
+            \\`context.temp_allocator`. Check the default before deciding whether to free
+            \\the text individually or let an arena reclaim it. An `into_*` conversion can
+            \\transfer an existing buffer.
     );
     paragraph(
         42,
@@ -1216,14 +1199,10 @@ render_section_72 :: () {
     paragraph(
         0,
         #string,oneline
-            \\Much of what a program allocates is needed only briefly: a formatted
-            \\line, a path built for one system call, a C string for one foreign
-            \\call. `context.temp_allocator` serves such values from an arena, a
-            \\region that hands out memory by advancing an offset. Its blocks are
-            \\never released one by one. The arena is rewound as a whole instead,
-            \\and everything allocated after the rewind point is reclaimed at once.
-            \\This chapter describes the ways to rewind, what lives in the arena,
-            \\and how large it is.
+            \\A temporary arena is useful for formatted labels, converted paths and other
+            \\short-lived buffers. A mark records its current position, and a rewind
+            \\invalidates everything allocated after it. Clone a string into longer-lived
+            \\storage before returning it across that boundary.
     );
     paragraph(
         1,
@@ -1629,17 +1608,10 @@ render_section_73 :: () {
     paragraph(
         0,
         #string,oneline
-            \\Glosso releases nothing implicitly. There are no destructors and no
-            \\garbage collector: memory and other resources that a value holds stay
-            \\allocated until the program releases them with an explicit call. A
-            \\value that holds something to release is an owner, and the usual
-            \\pattern registers its release with `defer` on the line after it is
-            \\created, so that the release runs on every way out of the scope (see
-            \\Deferred Statements). This chapter gives the complete rules: which
-            \\types are owners, what a release does, how a type gets a release of
-            \\its own, and what happens to an owner when it is copied, passed,
-            \\returned or stored. Owning and Freeing Memory introduces them with a
-            \\running program.
+            \\Assigning an owner copies its descriptor. Both copies may now refer to the
+            \\same buffer or handle, so arrange one release for the resource. `Freeable`
+            \\defines release, `clone` can create independent ownership, and `value_take`
+            \\moves a resource out of a variable before its deferred cleanup runs.
     );
     code_block(
         1,
@@ -2402,16 +2374,10 @@ render_section_74 :: () {
     paragraph(
         0,
         #string,oneline
-            \\A dynamic array, a `String_Builder` and every container in the
-            \\`Container` modules keep their elements in memory they allocate: a
-            \\small descriptor that lives wherever the value lives, and a buffer on
-            \\the heap. The first half of this chapter is about that buffer: who
-            \\allocates and releases it, what happens to pointers into it when it
-            \\grows, and how elements go in and come out. The second half
-            \\describes two types built for particular lifetimes: the arena, which
-            \\releases many values in one step, and the pool, whose handles can
-            \\tell that the value they named is gone. Arrays, Views, Dynamic
-            \\Arrays, and Slicing introduces the array operations themselves.
+            \\Growing containers can move their backing buffers, invalidating previously
+            \\borrowed views. An arena groups allocations by lifetime, while a pool gives
+            \\each stored value a handle. Choose according to how elements are referenced
+            \\and when they will be released.
     );
     subheading(1, "The buffer of a dynamic array");
     paragraph(
@@ -3007,16 +2973,10 @@ render_section_75 :: () {
     paragraph(
         0,
         #string,oneline
-            \\Memory is not the only thing a program has to give back. Open files,
-            \\sockets, directory handles, memory mappings, loaded libraries and
-            \\child processes are resources of the operating system, and a handle
-            \\to one is a number or pointer that means nothing once the resource is
-            \\closed. Glosso treats them like memory: nothing closes them
-            \\implicitly, and the program closes each one exactly once. This
-            \\chapter describes the standard handle types, closing with and
-            \\without an error report, copies of handles, and how to make a
-            \\resource from a C library into an owner. The rules for owners in
-            \\general are in `Freeable`, Copies, and Ownership Transfer.
+            \\A file or directory handle has a lifetime separate from the bytes stored in
+            \\its Glosso wrapper. Call a fallible `close` explicitly when the caller needs
+            \\to know whether closing succeeded. Register cleanup on every earlier path
+            \\that can leave the resource open.
     );
     subheading(1, "Standard handles are owners");
     paragraph(
@@ -3050,7 +3010,7 @@ render_section_75 :: () {
             \\    library := "libm.so.6";              // hosted Linux with glibc
             \\    #if EXEC.os == .Windows library = "ucrtbase.dll";
             \\    #if EXEC.os == .Freebsd library = "libm.so.5";
-            \\    lib := Dynamic_Library.dynamic_library_open(library)?;
+            \\    lib := Dynamic_Library.open(library)?;
             \\    defer lib.close();                   // the error of a deferred close is dropped
             \\    sym := lib.symbol("cos")?;
             \\    print("found cos: {}\n", sym != null);
