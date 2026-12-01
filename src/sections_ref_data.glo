@@ -1236,7 +1236,12 @@ render_section_34 :: () {
         #string,oneline
             \\`#align(N)` raises the struct's alignment to at least `N` bytes, and
             \\the size is rounded up to the new alignment. `N` is an integer
-            \\literal, a power of two no greater than 268435456. An `N` below the
+            \\literal, a power of two no greater than 268435456. In a generic
+            \\struct it may be any compile-time expression, evaluated for each
+            \\instance: `struct #align(size_of(T) * 4) { value: $T; }` aligns
+            \\`Cell(s64)` to 32 bytes and `Cell(u8)` to 4; elsewhere anything but
+            \\a literal stops the build ("#align on a non-generic struct expects
+            \\an integer literal"). An `N` below the
             \\natural alignment changes nothing. On a `#packed #c_call` struct the
             \\alignment becomes exactly `N`, and the packed size is rounded up to
             \\it. A bit-packed struct keeps the alignment of its backing integer.
@@ -2479,8 +2484,9 @@ render_section_37 :: () {
     paragraph(
         58,
         #string,oneline
-            \\A tagged union is stored as an `ssize` tag followed by room for the
-            \\largest payload; `void` variants add nothing. The alignment is the
+            \\Unless it declares its tag type (see Tag types and variant tags
+            \\below), a tagged union is stored as an `ssize` tag followed by room
+            \\for the largest payload; `void` variants add nothing. The alignment is the
             \\larger of the tag's and the strictest payload's, and the payload
             \\starts at the first offset after the tag that suits it. Tagged unions
             \\take no layout directives: `union #packed` and `union #c_call` do not
@@ -2548,6 +2554,168 @@ render_section_37 :: () {
         #string
             \\raw    size=8 align=4
             \\tagged size=16 align=8
+    );
+    subheading(65, "Tag types and variant tags");
+    paragraph(
+        66,
+        #string,oneline
+            \\A type written after `union` is the tag type, as a type written after
+            \\`enum` is the backing type, and `Name :: tag;` gives a variant its tag.
+            \\The tags follow the rules of enum member values: a first variant
+            \\without `::` is 0, every other one is one more than the variant before
+            \\it, and each tag must fit the tag type. Unlike enum members, two
+            \\variants cannot share a tag. A variant without a payload may be
+            \\written `Name;` or `Name :: tag;`, short for `Name: void`. The tag is
+            \\what memory holds, so a union can follow the numbering of a file
+            \\format, a protocol or another language:
+    );
+    code_block(
+        67,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\#import "Meta";
+            \\
+            \\Token :: union u8 {
+            \\    Eof :: 0;
+            \\    Ident: str :: 7;
+            \\    Number: s64;      // 8
+            \\    Plus;             // 9
+            \\    Minus :: 20;
+            \\}
+            \\
+            \\main :: () {
+            \\    tokens: [4]Token = .[.Ident("x"), .Number(3), .Plus, .Minus];
+            \\    print("{} {} {} {}", cast(u8) tokens[0], cast(u8) tokens[1], cast(u8) tokens[2], cast(u8) tokens[3]);
+            \\    print("\n{} {}\n", variant_tag(Token, 0), variant_tag(Token, 4));
+            \\    first := tokens[0];
+            \\    print("{}\n", (cast(*u8) &first).*);
+            \\}
+    );
+    code_block(
+        68,
+        "text",
+        #string
+            \\7 8 9 20
+            \\0 20
+            \\7
+    );
+    paragraph(
+        69,
+        #string,oneline
+            \\`cast(u8) t` reads the tag a value holds; a cast to another integer
+            \\type converts it, as a cast of an enum member does, and the payload is
+            \\not touched. `variant_tag(T, i)` from the `Meta` module is the tag of
+            \\variant `i`, a compile-time `s64`. A union that declares no tag stores
+            \\an `ssize`, and its tags are the variant indices: 0, 1, 2 in
+            \\declaration order. A switch, `==` and every other test of the active
+            \\variant compare tags, so they cost the same whatever the numbering.
+    );
+    subheading(70, "An enum as the tag type");
+    paragraph(
+        71,
+        #string,oneline
+            \\When the type after `union` is an enum, its members are the tags: each
+            \\variant has the name of a member and takes that member's value, every
+            \\member has a variant, and the tag is stored as the enum's backing type.
+            \\The variants may come in any order, and none of them writes `::`.
+            \\`cast(Kind) value` reads the tag as the member it is:
+    );
+    code_block(
+        72,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\#import "Meta";
+            \\
+            \\Kind :: enum u16 { Empty; Circle :: 3; Square :: 5; }
+            \\
+            \\Shape :: union Kind {
+            \\    Circle: s64;
+            \\    Square: s64;
+            \\    Empty;
+            \\}
+            \\
+            \\main :: () {
+            \\    shapes: [3]Shape = .[.Square(4), .Circle(1), .Empty];
+            \\    for s: shapes print("{} {}\n", cast(Kind) s, cast(u16) s);
+            \\    print("size={} align={}\n", size_of(Shape), type_info(Shape).alignment);
+            \\}
+    );
+    code_block(
+        73,
+        "text",
+        #string
+            \\Square 5
+            \\Circle 3
+            \\Empty 0
+            \\size=16 align=8
+    );
+    subheading(74, "Exact layout and the zero value");
+    paragraph(
+        75,
+        #string,oneline
+            \\A union that declares its tag is laid out exactly: the tag first, then
+            \\room for the largest payload at the offset its alignment needs, and no
+            \\more. A union whose variants are all `void` is its tag alone. The zero
+            \\value of any union is all zero bytes, which is the variant whose tag is
+            \\0. When no variant has tag 0 it holds no variant, as the zero value of
+            \\an enum can name no member; a switch over it takes `else`, or stops the
+            \\program with "switch matched no case: undeclared union tag":
+    );
+    code_block(
+        76,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\#import "Meta";
+            \\
+            \\Message :: union u8 {
+            \\    Ping :: 1;
+            \\    Data: u32;   // 2
+            \\}
+            \\
+            \\Opcode :: union u8 { Nop; Halt; }
+            \\
+            \\main :: () {
+            \\    m: Message;
+            \\    if m == {
+            \\        case .Ping;    print("ping\n");
+            \\        case .Data(d); print("data {}\n", d);
+            \\        else;          print("no variant, tag {}\n", cast(u8) m);
+            \\    }
+            \\    print("{} {}\n", size_of(Message), size_of(Opcode));
+            \\}
+    );
+    code_block(
+        77,
+        "text",
+        #string
+            \\no variant, tag 0
+            \\8 1
+    );
+    paragraph(
+        78,
+        #string,oneline
+            \\The tag type is an integer type of at most 64 bits or an enum, and a
+            \\`#raw` union has no tag to declare. The other mistakes are reported as
+            \\follows:
+    );
+    code_block(
+        79,
+        "text",
+        #string
+            \\// Opcode :: union u8 { Push: s64 :: 255; Pop; }
+            \\error: union variant 'Pop': tag 256 does not fit u8 (0..255)
+            \\note: a variant without '::' is one more than the variant before it
+            \\// Message :: union u16 { Ping :: 1; Pong :: 1; }
+            \\error: union variant 'Pong' has tag 1, which variant 'Ping' already has
+            \\// Token :: union u8 { Eof = 0; }
+            \\error: union variant tags use '::', not '='
+            \\// Shape :: union Kind { Circle: s64; Square: s64; }
+            \\error: union Shape has no variant for 'Empty' of its tag type Kind
+            \\// Bits :: union #raw u8 { f: f32; i: u32; }
+            \\error: union #raw Bits has no tag, so it cannot declare a tag type or a variant's tag
     );
 }
 

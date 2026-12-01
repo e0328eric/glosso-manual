@@ -1076,7 +1076,7 @@ render_section_94 :: () {
             \\import_list   = "{" [ import_name { "," import_name } [ "," ] ] "}" ;
             \\module_params = "#module_params" "("
             \\                [ module_param { "," module_param } [ "," ] ] ")" ";" ;
-            \\module_param  = ident ( ":" type [ "=" expr ] | ":=" expr ) ;
+            \\module_param  = ident ( ":" type [ "=" default ] | ":=" default ) ;
             \\import_name   = ( name | op_name ) { "." ( name | op_name ) } ;
             \\
             \\named_decl    = decl_name "::" definition
@@ -1167,11 +1167,12 @@ render_section_94 :: () {
             \\param         = receiver                (* first parameter of a method *)
             \\              | "..."                   (* C variadic arguments, last *)
             \\              | "#empty" ":" type { "," type }
-            \\              | comptime_mark ident { "," ident } ":" type [ "=" expr ]
+            \\              | comptime_mark ident { "," ident } ":" type [ "=" default ]
             \\              | { "using" | "noalias" } [ "#lazy" ] value_param ;
             \\comptime_mark = "#comptime" [ "#lazy" ] | "#lazy" "#comptime" ;
-            \\value_param   = ident ":=" expr
-            \\              | ident { "," ident } ":" ( type | variadic ) [ "=" expr ] ;
+            \\value_param   = ident ":=" default
+            \\              | ident { "," ident } ":" ( type | variadic ) [ "=" default ] ;
+            \\default       = expr | "#caller_location" ;   (* the place of each call *)
             \\variadic      = "..." [ ident | "$" ident | "(" ident { "&&" ident } ")" ] ;
             \\receiver      = { "using" | "noalias" } [ "*" [ "const" ] ] "#self" ;
             \\
@@ -1182,13 +1183,15 @@ render_section_94 :: () {
             \\              | "#foreign" ( ident | string ) [ string ]
             \\              | "#magic" string
             \\              | "#specialize" ( block | expr )
-            \\              | "#c_call" | "#no_context" | "#must"
+            \\              | "#c_call" | callconv | "#no_context" | "#must"
             \\              | "#returns_twice" | "#dump" ;
             \\mode          = "left" | "right" | "assign" | "prefix" | "suffix" ;
+            \\callconv      = "#callconv" "(" "." convention ")" ;
+            \\convention    = "Glosso" | "C" | "Naked" | "SysV" | "Win64" ;
             \\
             \\fn_ptr_signature = "(" [ fn_ptr_param { "," fn_ptr_param }
             \\                   [ "," [ "..." ] ] ] ")" [ "->" type ]
-            \\                   { "#c_call" | "#no_context" } ;
+            \\                   { "#c_call" | callconv | "#no_context" } ;
             \\fn_ptr_param  = [ "noalias" ] ident ":" type ;
     );
     paragraph(
@@ -1200,7 +1203,11 @@ render_section_94 :: () {
             \\parameter's type, as in `x: $T`, never as a parameter name; a
             \\parameter `T: type` is a type parameter in its own right. `#self`,
             \\`*#self` and `*const #self` are accepted only as the first parameter
-            \\of a method in an inherent block. Procedure Declarations and
+            \\of a method in an inherent block. A default of `#caller_location` is
+            \\the `Source_Location` of each call, where `#source_location` would
+            \\give the default's own place. It must be the whole default:
+            \\`#caller_location.line` is an error, as is `#caller_location`
+            \\anywhere else. Procedure Declarations and
             \\Arguments, Variadic Procedures, `noalias`, `#lazy`, `#comptime`, and
             \\Type Parameters, and Directives That Modify Procedures explain these parts.
     );
@@ -1210,7 +1217,7 @@ render_section_94 :: () {
         "ebnf",
         #string
             \\struct_type   = "struct" { struct_directive } "{" { struct_item } "}" ;
-            \\struct_directive = "#packed" | "#align" "(" int_literal ")" | "#c_call"
+            \\struct_directive = "#packed" | "#align" "(" expr ")" | "#c_call"
             \\              | "#derive" class_list | "#specialize" ( block | expr )
             \\              | "#magic" string ;
             \\struct_item   = visibility ( "{" { struct_item } "}" | field ) | field ;
@@ -1219,10 +1226,12 @@ render_section_94 :: () {
             \\field_type    = type ;     (* may contain an inline struct_type,
             \\                              union_type, enum_type or enum_flags_type *)
             \\
-            \\union_type    = "union" { "#raw" | "#derive" class_list | "#magic" string }
+            \\union_type    = "union" { "#raw" | "#derive" class_list | "#magic" string
+            \\                        | type }  (* one type at most: the tag type *)
             \\                "{" { union_item } "}" ;
             \\union_item    = visibility ( "{" { union_item } "}" | variant ) | variant ;
-            \\variant       = [ "#from" ] ident ":" field_type ";" ;
+            \\variant       = [ "#from" ] ident [ ":" field_type ]
+            \\                [ "::" [ "-" ] int_literal ] ";" ;
             \\
             \\enum_type     = "enum" [ type ] { "#derive" class_list }
             \\                "{" { enum_item } "}" ;
@@ -1241,7 +1250,10 @@ render_section_94 :: () {
             \\Every member ends with `;`, the last one included, and a field
             \\declares one name. An enum member's value is an integer literal, a
             \\`#char` or a negative literal after `::`, never a named constant or an
-            \\expression. An aggregate holds no declarations other than its members.
+            \\expression. A struct's `#align` is an integer literal or, in a generic
+            \\struct, any compile-time expression, evaluated for each instantiation
+            \\as in `#align(size_of(T))`. An aggregate holds no declarations other
+            \\than its members.
             \\An inline aggregate type is accepted only within a field's type, as in
             \\`items: []struct { ... };`. See Struct Types, Field Order, Alignment,
             \\and Packing, Tagged and Untagged Unions, `enum` and `enum_flags`, and
@@ -1298,7 +1310,7 @@ render_section_94 :: () {
             \\              | "*" { "*" } { "const" | "volatile" } type_operand
             \\              | "[" "*" "]" { "const" | "volatile" } type_operand
             \\              | "[" "]" { "const" | "volatile" } type_operand
-            \\              | "[" ( ".." | int_literal | ident | "_" ) "]" type_operand
+            \\              | "[" ( ".." | "_" | expr ) "]" type_operand
             \\              | ( "#soa" | "#aos" ) type_operand
             \\              | "$" ident
             \\              | "#Never" | "#Self_Type" | "#Context"
@@ -1308,7 +1320,8 @@ render_section_94 :: () {
             \\              | type_name ;
             \\type_name     = name { "." ident } [ "(" [ type_arg { "," type_arg } ] ")" ]
             \\                { "." ident } ;
-            \\type_arg      = type | string ;
+            \\type_arg      = type | string     (* a plain string, no "c" or "b" *)
+            \\              | "." convention ;  (* Va_List(.Win64) *)
             \\paren_item    = [ "noalias" ] [ ident ":" ] type ;
             \\dimension     = [ "-" ] int_literal | ident ;
     );
@@ -1316,11 +1329,15 @@ render_section_94 :: () {
         34,
         #string,oneline
             \\Prefixes apply before `!`, so `?T!U` is `(?T)!U`, and `!` groups from
-            \\the right. `const` and `volatile` follow only `*`, `[*]` and `[]`. In
+            \\the right. `const` and `volatile` follow only `*`, `[*]` and `[]`. An
+            \\array count is a compile-time expression, as in `[COUNT * 2]u8`, and
+            \\`[_]T` takes its count from the initializer. In
             \\parentheses, one type is that type, a comma makes a tuple, and `->`
             \\makes a procedure type. In an expression, a type can stand as a value
             \\when it starts with `*`, `?` or `[`, is an `E!T`, or is a name or a
-            \\call such as `Box(s64)`; a tuple or procedure type cannot. Catalog of
+            \\call such as `Box(s64)`; a tuple or procedure type cannot. A calling
+            \\convention is a type argument of `VarArg`'s `Va_List` alone
+            \\(`Va_List(.Win64)`); the checker refuses it elsewhere. Catalog of
             \\Built-in Types lists the named types; Pointer Types, Arrays, Views,
             \\Dynamic Arrays, and Slicing, `?T` and `E!T`, and `#soa` and `#aos`
             \\Storage describe the constructors.
@@ -1547,9 +1564,9 @@ render_section_94 :: () {
     table_row(49, "After `name ::`   |   `#import` `#export` `#library` `#fn_ptr`");
     table_row(
         50,
-        "After a procedure's parameters   |   `#operator` `#inline` `#expand` `#foreign` `#magic` `#specialize` `#c_call` `#no_context` `#must` `#returns_twice` `#dump`"
+        "After a procedure's parameters   |   `#operator` `#inline` `#expand` `#foreign` `#magic` `#specialize` `#c_call` `#callconv` `#no_context` `#must` `#returns_twice` `#dump`"
     );
-    table_row(51, "Parameters   |   `#comptime` `#lazy` `#empty` `#self`");
+    table_row(51, "Parameters   |   `#comptime` `#lazy` `#empty` `#self` `#caller_location` (a default)");
     table_row(
         52,
         "After `struct`, `union`, `enum`, `distinct`   |   `#packed` `#align` `#c_call` `#specialize` (struct), `#raw` (union), `#derive`, `#magic`"

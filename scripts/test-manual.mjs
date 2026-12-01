@@ -169,10 +169,48 @@ for (const source of [
   'f :: (writable: *s64, readonly: *const s64, nested: **const s64, bytes: []const u8) {}',
   'main :: () { a: ?s64 = ?5; b := ?.(); c: ??s64 = ?null; d := ifx a != null ?a else null; }',
   'f :: (x: ?s64) -> ?s64 { if x == { case ?1..=9; return ?(x? + 1); case ?_; return null; case null; } #pattern ?v := x else { return null; }; return ?v; }',
+  'Token :: union u8 #derive(Show) { Eof :: 0; Ident: str :: 7; Number: s64; Plus; Minus :: 20; }',
+  'Shape :: union Kind { Circle: s64; Square: s64; Empty; }',
+  'Io_Error :: union #derive(Show) s32 { #from read: Read_Error :: 16#100; Closed :: -1; }',
+  'twice :: (x: s32) -> s32 #callconv(.C) { return x * 2; }',
+  'entry :: () #inline,never #callconv(.Win64) #no_context {}',
+  String.raw`add :: (a: s64, b: s64) -> s64 #callconv(.Naked) { #asm {
+    \\leaq (%rdi,%rsi), %rax
+    \\ret
+  } }`,
+  'Unary :: #fn_ptr (x: s32) -> s32 #callconv(.SysV) #no_context;',
+  'caller :: (at: Source_Location = #caller_location) -> Source_Location { return at; }',
+  'forward :: (value: s64, at := #caller_location) {}',
+  'Atomic :: struct #align(size_of(T)) { __value: $T; }',
+  '#public,unit { Matrix :: struct { rows: s64; } } main :: () { m: Matrix; grid: Matrix(f32, 4, 4); }',
+  '[(4)]u8 ::: instance Width { width :: (x: [4]u8) -> s64 { return 4; } }',
+  '[2 + 4]u16 ::: instance Width { width :: (x: [6]u16) -> s64 { return 6; } }',
+  'f :: (tag: s64) { if tag == { case 1; quoted :: #code if true return 10; else; return; } }',
+  'main :: () { print("{} {} {} {}\\n", a++b, a ++ b, a++, ++b); }',
+  'main :: () { total := a <.> b <.> c; same := x!=.None; }',
+  'a :: () -> s64 { if true leaked :: () -> s64 { return 7; } return 0; }',
+  "main :: () { for i: 0..4 k :: 5; for i: 0..n Num,,+ 1 {} x := a Num,,'mod' b; z := worker,,entry; }",
+  'total :: (n: s32, ...) -> s64 #callconv(.Win64) { list: Va_List(.Win64); list.start(); return arg(s64, &list); }',
+  'Op :: #fn_ptr (ap: *Va_List(.SysV)) -> s64; Other :: Va_List(.C);',
 ]) {
   const current = parser.parse(source);
   assert(!current.rootNode.hasError, "Current syntax did not parse: " + source);
   current.delete();
+}
+for (const source of [
+  'scale :: (x: s32) -> s32 #callconv(.Fastcall) { return x; }',
+  'Unary :: #fn_ptr (x: s32) -> s32 #callconv(C);',
+  'Token :: union u8 { Eof = 0; }',
+  'Token :: union u8 u16 { Eof; }',
+  'HERE :: #caller_location;',
+  'f :: (at: Source_Location = #caller_location.line) {}',
+  'Aligned :: struct #align() {}',
+  'Box(c"abc") ::: instance Show2 {}',
+  'read :: (ap: *Va_List(.Fastcall)) {}',
+]) {
+  const invalid = parser.parse(source);
+  assert(invalid.rootNode.hasError, "Invalid syntax still parses: " + source);
+  invalid.delete();
 }
 for (const source of [
   'f :: (value: $T) -> T #modify true { return value; }',
@@ -189,6 +227,32 @@ for (const source of [
   removed.delete();
 }
 const query = new Query(language, querySource);
+const conventions = parser.parse("twice :: (x: s32) -> s32 #callconv(.C) { return x * 2; }");
+const conventionCaptures = query.captures(conventions.rootNode);
+assert(conventionCaptures.some(capture =>
+  capture.node.text === "#callconv" && capture.name === "attribute"), "#callconv is not highlighted");
+assert(conventionCaptures.some(capture =>
+  capture.node.type === "calling_convention" && capture.name === "constant.builtin"),
+  "A calling convention is not highlighted");
+conventions.delete();
+const lists = parser.parse("read :: (ap: *Va_List(.Win64)) {}");
+assert(query.captures(lists.rootNode).some(capture =>
+  capture.node.type === "calling_convention" && capture.node.text === "Win64" &&
+  capture.name === "constant.builtin"), "A list's calling convention is not highlighted");
+lists.delete();
+const locations = parser.parse(
+  "caller :: (at: Source_Location = #caller_location) {} main :: () { m: Matrix; grid: Matrix(f32, 2, 2); }");
+const locationCaptures = query.captures(locations.rootNode);
+assert(locationCaptures.some(capture =>
+  capture.node.type === "caller_location_expression" && capture.name === "constant.builtin"),
+  "#caller_location is not highlighted");
+assert(locationCaptures.some(capture =>
+  capture.node.text === "Matrix" && capture.node.parent.type === "named_type" && capture.name === "type"),
+  "A Matrix that names a user type is not highlighted as a type");
+assert(locationCaptures.some(capture =>
+  capture.node.text === "Matrix" && capture.node.parent.type === "matrix_type" && capture.name === "type.builtin"),
+  "The builtin Matrix(...) is not highlighted as a builtin type");
+locations.delete();
 const specialization = parser.parse(`
 Box :: struct #specialize { T = s64; return true; } { value: $T; }
 integer_only :: (value: $T) -> T #specialize Is_Integer(T) { return value; }

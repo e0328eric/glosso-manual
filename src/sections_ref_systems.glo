@@ -272,6 +272,125 @@ render_section_84 :: () {
             \\[9, 7, 5, 3, 2, 1]
             \\closure called: true
     );
+    subheading(31, "Calling conventions: `#callconv`");
+    paragraph(
+        32,
+        #string,oneline
+            \\`#callconv(.Name)` after a procedure's parameters chooses its calling
+            \\convention, and after a `#fn_ptr` signature the convention of the
+            \\procedures it points to. `#c_call` is `#callconv(.C)`; a declaration
+            \\writes one or the other.
+    );
+    table_header(33, "Convention   —   What it means");
+    table_row(34, "`.Glosso`   |   The default: Glosso's own convention, which passes the implicit context. A `#foreign` procedure cannot have it.");
+    table_row(35, "`.C`   |   The target's C convention, without a context argument: the same as `#c_call`, `glo_` native name included.");
+    table_row(36, "`.SysV`   |   The x86-64 System V convention: `.C` on x86-64 Linux and the other System V targets; on x86-64 Windows the procedure is entered and called the System V way. Off x86-64 the build stops.");
+    table_row(37, "`.Win64`   |   The Microsoft x64 convention: `.C` on x86-64 Windows and UEFI; on the other x86-64 targets the procedure is entered and called the Microsoft way. Off x86-64 the build stops.");
+    table_row(38, "`.Naked`   |   No prologue and no epilogue: the body is inline assembly, entered by a caller that follows the C convention. See Inline Assembly, Object Files, and Intrinsics.");
+    paragraph(
+        39,
+        #string,oneline
+            \\`.SysV` and `.Win64` name the two C conventions of x86-64. Where one
+            \\is the target's C convention it is `.C`. Where it is the other, the
+            \\procedure is entered with it and every call of it calls that way:
+            \\arguments, results and records travel as that convention says, and
+            \\the procedure preserves the registers it promises (`.Win64` keeps rsi,
+            \\rdi and xmm6-xmm15 too). A `#fn_ptr` declared with the convention
+            \\holds such procedures, and a call through it calls that way, as code
+            \\built for Linux needs for UEFI's Microsoft x64 services, or a Windows
+            \\program for the callbacks of System V code; a `#fn_ptr` of another
+            \\convention does not hold them. A procedure of any
+            \\convention but `.Glosso` is called from Glosso like a `#c_call`
+            \\procedure. In C, `glosso cc` gives `__attribute__((ms_abi))` and
+            \\`__attribute__((sysv_abi))` the same meaning, and there a variadic
+            \\`ms_abi` function reads its arguments with `__builtin_ms_va_list`
+            \\(`__builtin_ms_va_start`, `__builtin_va_arg`), as Clang has it, and a
+            \\`sysv_abi` one with `__builtin_sysv_va_list`
+            \\(`__builtin_sysv_va_start`), as GCC has it.
+    );
+    code_block(
+        40,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\
+            \\Unary :: #fn_ptr (x: s32) -> s32 #callconv(.C);
+            \\
+            \\twice :: (x: s32) -> s32 #callconv(.C) {
+            \\    return x * 2;
+            \\}
+            \\
+            \\apply :: (f: Unary, x: s32) -> s32 {
+            \\    return f(x);
+            \\}
+            \\
+            \\main :: () {
+            \\    print("{} {}\n", twice(4), apply(twice, 21));
+            \\}
+    );
+    code_block(
+        41,
+        "text",
+        #string
+            \\8 42
+    );
+    paragraph(
+        42,
+        #string,oneline
+            \\A C variadic procedure of the other convention receives its varargs
+            \\laid out that convention's way and reads them through that
+            \\convention's list from `VarArg`: `Va_List(.Win64)` or
+            \\`Va_List(.SysV)`. Spelled with the target's own convention, or with
+            \\`.C`, the list is `Va_List` itself, so the procedure below runs on
+            \\every x86-64 target: Windows enters it with its C convention, Linux
+            \\with the other one. `start` takes the list of its procedure's
+            \\convention, `arg` reads either kind wherever the list is handed, and
+            \\the `v*printf` wrappers take only `Va_List`, the list the C library
+            \\reads.
+    );
+    code_block(
+        43,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\#import "VarArg";
+            \\
+            \\total :: (count: s32, ...) -> s64 #callconv(.Win64) {
+            \\    list: Va_List(.Win64);
+            \\    list.start();
+            \\    defer list.end();
+            \\    sum: s64 = 0;
+            \\    for i: 0..count sum += arg(s64, &list);
+            \\    return sum;
+            \\}
+            \\
+            \\main :: () {
+            \\    print("{}\n", total(3, cast(s64) 10, cast(s64) 20, cast(s64) 12));
+            \\}
+    );
+    code_block(
+        44,
+        "text",
+        #string
+            \\42
+    );
+    code_block(
+        45,
+        "text",
+        #string
+            \\// scale :: (x: s32) -> s32 #c_call #callconv(.C) { return x; }
+            \\error: #c_call and #callconv both choose the calling convention; keep one (#c_call is #callconv(.C))
+            \\// scale :: (x: s32) -> s32 #callconv(.Fastcall) { return x; }
+            \\error: unknown calling convention '.Fastcall'; expected .Glosso, .C, .Naked, .SysV or .Win64
+            \\// scale :: (x: s32) -> s32 #callconv(.Win64) { return x; }   (for aarch64-linux-musl)
+            \\error: #callconv(.Win64) is the Microsoft x64 convention, which aarch64-linux-musl does not call with: it is not an x86-64 target
+            \\// list: Va_List; list.start();   (in a #callconv(.Win64) procedure, for x86_64-linux-musl)
+            \\error: a Va_List cannot start this procedure's C varargs: it is entered with #callconv(.Win64), whose list is Va_List(.Win64)
+            \\// list: Va_List(.Win64);   (for aarch64-linux-musl)
+            \\error: Va_List(.Win64) is the list of the Microsoft x64 convention, which aarch64-linux-musl does not call with: it is not an x86-64 target
+            \\// magnitude :: (value: s32) -> s32 #callconv(.Glosso) #foreign libc "abs";
+            \\error: a #foreign procedure is called with the C convention; #callconv(.Glosso) does not apply
+    );
 }
 
 render_section_85 :: () {
@@ -417,6 +536,10 @@ render_section_85 :: () {
             \\Bindgen emits optional C pointers by default. A `_Nonnull` annotation gives a
             \\non-optional pointer. Inspect skipped declarations in the generated source
             \\when working with headers that use static helper functions or macros.
+            \\A function or callback typedef that the header declares
+            \\`__attribute__((ms_abi))` or `__attribute__((sysv_abi))`, the other
+            \\x86-64 convention than the target's, is bound with `#callconv(.Win64)`
+            \\or `#callconv(.SysV)`, the convention `glosso cc` builds it with.
     );
 }
 
@@ -627,6 +750,78 @@ render_section_86 :: () {
     code_block(
         36, "text", #string
             \\42
+    );
+    subheading(37, "Naked procedures");
+    paragraph(
+        38,
+        #string,oneline
+            \\A procedure declared `#callconv(.Naked)` has no prologue and no
+            \\epilogue: nothing saves a register, reserves a frame or returns. Its
+            \\body is its assembly - `#asm` blocks without operands and `#bytes`,
+            \\which `#if` may choose per target - and nothing else. A caller enters
+            \\it as it would a `#callconv(.C)` procedure, so the arguments are in
+            \\the registers and stack slots the target's C convention gives them,
+            \\and the assembly returns itself. A trap follows the body in case
+            \\control runs off its end. Entry points, trampolines and interrupt
+            \\handlers are written this way:
+    );
+    code_block(
+        39,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\
+            \\// x86-64: the C convention passes the first two integer arguments
+            \\// in rcx and rdx on Windows and in rdi and rsi elsewhere.
+            \\add :: (a: s64, b: s64) -> s64 #callconv(.Naked) {
+            \\    #if OUT.os == .Windows {
+            \\        #asm {
+            \\            \\leaq (%rcx,%rdx), %rax
+            \\            \\ret
+            \\        }
+            \\    } else {
+            \\        #asm {
+            \\            \\leaq (%rdi,%rsi), %rax
+            \\            \\ret
+            \\        }
+            \\    }
+            \\}
+            \\
+            \\main :: () {
+            \\    print("{}\n", add(40, 2));
+            \\}
+    );
+    code_block(
+        40,
+        "text",
+        #string
+            \\42
+    );
+    paragraph(
+        41,
+        #string,oneline
+            \\The x86-64 templates are AT&T syntax, as in every `#asm`; a block can
+            \\switch with `.intel_syntax noprefix`, and numeric local labels such
+            \\as `1:` and `jnz 1b` work across the blocks of one body. The function
+            \\is exactly that text and the trap after it. A naked procedure has the
+            \\native name and the pointer type of a `#callconv(.C)` one, is never
+            \\inlined, and is kept in every
+            \\build, used or not, since assembly elsewhere may be what enters it.
+            \\It cannot be generic, and WebAssembly, which has no inline assembly,
+            \\has no naked procedures.
+    );
+    code_block(
+        42,
+        "text",
+        #string
+            \\// answer :: () -> s32 #callconv(.Naked) { return 42; }
+            \\error: the body of a naked procedure is assembly: only #asm without operands and #bytes, chosen by #if
+            \\note: there is no prologue or epilogue, so the assembly returns itself (`ret`)
+            \\// bump :: (x: s64) -> s64 #callconv(.Naked) { #asm { ... v: in(.Register) = x; } }
+            \\error: the #asm of a naked procedure takes no operands: no frame holds them
+            \\note: the arguments are in the registers and stack slots the C convention gives them; read them there
+            \\// Handler :: #fn_ptr () #callconv(.Naked);
+            \\error: a procedure type has no body to be naked; a pointer to a naked procedure is #callconv(.C)
     );
 }
 

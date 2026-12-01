@@ -7,14 +7,26 @@ the current compiler: `#module_params`, import arguments and selectors
 comments (through `src/scanner.c`), `#public,unit` and `#public,to(...)`,
 `#matrix` literals, `#temp_scope`, read-only `*const T` pointers and views,
 `c"..."` and `b"..."` literals, suffix address-of (`value.&`), symbolic suffix
-operators such as `x!!`, `#align(N)` structs, `#specialize`, and
-`#meaningful { T,,foo; }` field requirements. Syntax the compiler rejects
+operators such as `x!!` beside binary ones (`a++b`, `a++`, `++b`), operators
+with an inner `.` (`a <.> b`), local declarations as braceless bodies
+(`if ready helper :: () {}`, also after a closed range: `for i: 0..4 k :: 5;`),
+qualified operators beside scoped names (`a Num,,+ b`, `worker,,entry`),
+`#align(size_of(T))` structs, `#specialize`,
+`#meaningful { T,,foo; }` field requirements, union tag types and variant tags
+(`Token :: union u8 { Eof :: 0; Ident: str :: 7; }`), `#callconv(.Name)` and
+calling conventions as type arguments (`ap: *Va_List(.Win64)`),
+`#caller_location` parameter defaults, `Matrix` and `Simd` as ordinary names
+unless `(` follows, instance heads such as `[(4)]u8 ::: instance ...`, and
+`quoted :: #code if c return 1;`. Syntax the compiler rejects
 (for example `#load`, `#memory` contracts or the `mut` qualifier) does not
 parse.
 
 Build in a staging directory so the sibling repository stays unchanged.
-Include `src/scanner.c`: the grammar uses it for comments and to distinguish
-symbolic suffix operators from infix operators. Omitting it leaves unresolved
+Include `src/scanner.c`: the grammar uses it for comments, to distinguish
+symbolic suffix operators from infix operators, to read `Matrix(` and `Simd(`
+as the builtin types, and to mark the scope of a qualified operator (a name
+before `,,` and an operator). It uses no libc, as the freestanding Wasm build
+needs. Omitting it leaves unresolved
 scanner exports and prevents web-tree-sitter from loading the parser.
 
 On Linux, use the installed Tree-sitter CLI and Clang:

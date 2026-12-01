@@ -47,6 +47,7 @@
   "#magic"
   "#foreign"
   "#c_call"
+  "#callconv"
   "#packed"
   "#align"
   "#link_section"
@@ -96,6 +97,7 @@
 (label_none_literal) @constant.builtin
 (context_expression) @constant.builtin
 (source_location_expression) @constant.builtin
+(caller_location_expression) @constant.builtin
 (context_type) @type.builtin
 (self_type) @type.builtin
 (never_type) @type.builtin
@@ -120,6 +122,7 @@
 (postfix_expression [".*" ".&"] @operator)
 (expression_statement [".*" ".&"] @operator)
 (enum_variant "-" @operator)
+(union_field "-" @operator)
 
 ; Types
 (named_type [
@@ -300,6 +303,7 @@
 
 (library_modifier) @attribute
 (inline_modifier) @attribute
+(calling_convention) @constant.builtin
 (string_modifier) @attribute
 (partial_directive) @attribute
 (pattern_rest) @operator
