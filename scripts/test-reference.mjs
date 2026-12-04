@@ -24,20 +24,21 @@ assert.deepEqual(modules.map(module => module.name), ["Fixture", "Source_Locatio
 const fixture = modules.find(module => module.name === "Fixture");
 assert.ok(fixture);
 const symbols = new Map(fixture.symbols.map(symbol => [symbol.name, symbol]));
-assert.equal(symbols.size, 27, "include public declarations, excluding private and unit declarations");
+assert.equal(symbols.size, 28, "include public declarations, excluding private, unit and recipient declarations");
 assert.equal(fixture.source_path, "std/Fixture.glo");
 assert.equal(fixture.summary, "Source-only fixture: tests the reference scanner, not Glosso type checking.");
 // Fixture imports Source_Location.glo; the imported declarations stay in their own module.
 for (const name of ["Source_Location", "HERE", "diagnostic"])
   assert(!symbols.has(name), `Imported declaration grouped under its importer: ${name}`);
 for (const name of [
-  "_private_helper", "__Private_Type", "_Private_Class", "hidden_method", "section_private",
-  "unmarked_private", "unit_private", "unit_grouped", "hidden_nested",
-  "Box.reveal", "Box.adjust", "Box.conceal", "Box.unit_method",
-]) assert(!symbols.has(name), `Private or unit declaration leaked: ${name}`);
-assert.equal(symbols.get("grouped").summary, "A public function inside a visibility group.");
-assert.equal(symbols.get("grouped").display_signature, "grouped :: ()");
-assert.ok(symbols.has("after_nested"), "nested private groups must restore public visibility");
+  "_private_helper", "__Private_Type", "_Private_Class", "hidden_method", "region_private",
+  "unit_private", "recipient_private", "branch_private",
+  "Box.reveal", "Box.conceal", "Box.unit_method",
+]) assert(!symbols.has(name), `Private, unit or recipient declaration leaked: ${name}`);
+assert.equal(symbols.get("region_public").summary, "A public function inside a visibility region.");
+assert.equal(symbols.get("region_public").display_signature, "region_public :: ()");
+assert.ok(symbols.has("after_private"), "#enable(public) after #disable(public) must make declarations public again");
+assert.ok(symbols.has("after_branch"), "a region set inside braces must end at their closing brace");
 for (const name of ["Box.make", "Box.get", "Box.copy_from", "Box.set", "Box.peek"]) {
   assert.equal(symbols.get(name).kind, "method");
   assert.equal(symbols.get(name).owner_typeclass, "");
@@ -55,7 +56,8 @@ assert.equal(symbols.get("Box.peek").function_info.parameters[0].value_type, "*c
 assert.deepEqual(symbols.get("Box.set").function_info.parameters[0], {
   name: "#self", value_type: "*Box", default_value: "", modifiers: ["receiver"], constraints: [],
 });
-assert.deepEqual(symbols.get("Box").type_info.fields.map(field => field.name), ["value", "exposed"]);
+assert.deepEqual(symbols.get("Box").type_info.fields.map(field => field.name), ["value", "label"],
+  "every field of a public struct is public");
 assert.equal(symbols.get("$T.inspect").kind, "method");
 assert.equal(symbols.get("$T.inspect").function_info.return_type, "str");
 assert.deepEqual(symbols.get("$T.inspect").function_info.where_clauses, ["Show(T)"]);
@@ -144,9 +146,9 @@ for (const name of ["Specialized_Box", "Field_Box"])
 
 const fixtureLines = readFileSync(join(root, "scripts/tests/reference-fixture/Fixture.glo"), "utf8").split(/\r?\n/);
 const fixtureLine = text => fixtureLines.findIndex(line => line.includes(text)) + 1;
-assert.equal(open.source_line, fixtureLine("#public open ::"));
+assert.equal(open.source_line, fixtureLine("open :: ("));
 assert.equal(symbols.get("Box.peek").source_line, fixtureLine("peek ::"));
-assert.equal(malloc.source_line, fixtureLine("#public c_malloc ::"));
+assert.equal(malloc.source_line, fixtureLine("c_malloc ::"));
 
 const locationModule = modules.find(module => module.name === "Source_Location");
 assert.ok(locationModule);
@@ -207,4 +209,4 @@ assert.deepEqual(trySymbols.get("Try").class_info.members.map(member => member.n
   "Output", "Residual", "from_output", "from_residual", "branch", "?",
 ]);
 
-console.log("Reference extraction checks passed: one module per source file, documentation across interleaved notes, visibility groups and unit visibility, C-string and byte-array literals, inherent methods, defaults, constraints, read-only and writable pointers, typed flags, function pointers, foreign declarations, source locations, and try(Target) operators.");
+console.log("Reference extraction checks passed: one module per source file, documentation across interleaved notes, visibility regions with unit and recipient audiences, C-string and byte-array literals, inherent methods, defaults, constraints, read-only and writable pointers, typed flags, function pointers, foreign declarations, source locations, and try(Target) operators.");

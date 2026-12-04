@@ -809,38 +809,19 @@ reference_aggregate_body_open :: (
     return -1;
 }
 
-// Aggregate members default to public, with the same nested visibility groups
-// as declarations. Preserve initializer braces while flattening visible groups.
-reference_public_members :: (body: str, default_public: bool = true) -> str {
+// Every member of an aggregate is as visible as the aggregate. Write each
+// member once, ended by `;`, keeping the braces of its initializer.
+reference_public_members :: (body: str) -> str {
     out := String_Builder.make_len_cap(0, body.count);
     cursor: ssize = 0;
     while cursor < body.count {
         while cursor < body.count && reference_is_space(body[cursor]) cursor += 1;
         if cursor >= body.count break;
         tail := body[cursor..body.count];
-        visible := default_public;
-        prefix: ssize = 0;
-        if tail.starts_with("#public,unit") { visible = false; prefix = 12; }
-        else if tail.starts_with("#private ") { visible = false; prefix = 9; }
-        else if tail.starts_with("#public ") { visible = true; prefix = 8; }
-        if prefix > 0 {
-            cursor += prefix;
-            while cursor < body.count && reference_is_space(body[cursor]) cursor += 1;
-            if cursor < body.count && body[cursor] == cast(u8)(#char "{") {
-                close := reference_matching_brace(body, cursor);
-                if close < 0 break;
-                out.write_string(reference_public_members(body[cursor + 1..close], visible));
-                cursor = close + 1;
-                continue;
-            }
-            tail = body[cursor..body.count];
-        }
         end := reference_top_level_index(tail, cast(u8)(#char ";"));
         if end < 0 end = tail.count;
-        if visible {
-            out.write_string(tail[0..end]);
-            out.write_string(";");
-        }
+        out.write_string(tail[0..end]);
+        out.write_string(";");
         cursor += end + 1;
     }
     return out.into_string();
@@ -1684,8 +1665,10 @@ reference_parse_file :: (
     cursor: ssize = 0;
     line_number: ssize = 1;
     depth: ssize = 0;
-    // Top-level declarations and inherent methods are private unless exported.
-    // Visibility groups nest and restore the enclosing default at their brace.
+    // Declarations and inherent methods are private until `#enable(public);`
+    // and again after `#disable(public);`. Only the plain region is public
+    // here: `,unit` and `,to(...)` reach a few modules, not every program. A
+    // region set inside braces ends at their closing brace.
     scope_declarations: [256]bool;
     scope_public: [256]bool;
     scope_class: [256]str;
@@ -1704,17 +1687,12 @@ reference_parse_file :: (
         declaration_depth := depth < 255 && scope_declarations[depth];
         owner_typeclass := scope_class[depth];
         owner_inherent := scope_inherent[depth];
-        visible := scope_public[depth];
-        if code.starts_with("#public,unit") {
-            visible = false;
-            code = code[12..code.count].trim();
-        } else if code.starts_with("#public ") {
-            visible = true;
-            code = code[8..code.count].trim();
-        } else if code.starts_with("#private ") {
-            visible = false;
-            code = code[9..code.count].trim();
+        if depth < 256 && (code.starts_with("#enable(public") || code.starts_with("#disable(public")) {
+            region := code;
+            while region.ends_with(";") region = region[0..region.count - 1].trim();
+            scope_public[depth] = region == "#enable(public)";
         }
+        visible := scope_public[depth];
         child_declarations := false;
         child_public := false;
         child_class := "";
@@ -1748,8 +1726,7 @@ reference_parse_file :: (
             is_inherent := instance_separator > 0 && !is_instance;
             if is_inherent {
                 child_declarations = true;
-                child_public = code_right.starts_with("#public") &&
-                    !code_right.starts_with("#public,unit");
+                child_public = visible;
                 child_inherent = reference_copy_string(left);
                 inherent_header := reference_header(source, cursor + reference_index_of(line, left));
                 where_at := reference_find_top_level_word(inherent_header.text, "where");

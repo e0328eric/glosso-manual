@@ -554,7 +554,7 @@ for (const width of [390, 1280]) {
       assert(!text.includes(removed), `Removed language feature ${removed} in chapter ${index}`);
     if (index === 0) assert(text.includes("main") && text.includes("print"), "The tutorial's first chapter is stale");
     if (index === 18) assert(text.includes("#module_params") && text.includes("DYLIB_PREFIX"), "Module parameters are missing");
-    if (index === 19) assert(text.includes("#public,unit") && text.includes("#public,to"), "Visibility chapter is stale");
+    if (index === 19) assert(text.includes("#enable(public,unit)") && text.includes("#enable(public,to("), "Visibility chapter is stale");
     if (index === 20) assert(text.includes("GLOSSO_COMPTIME_STEP_LIMIT"), "Compile-time execution budget is missing");
     if (index === 29) assert(text.includes("cstr") && text.includes("string16"), "String chapter is stale");
     if (index === 38) assert(text.includes("null"), "Optional chapter is stale");
