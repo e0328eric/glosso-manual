@@ -76,6 +76,7 @@ for (const [name, diagnostic] of [
   ["empty_parameter_order", "#empty parameters must appear before runtime parameters"],
   ["removed_address_star", "operator '*' expects a typed pointer"],
   ["invalid_alignment", "#align expects a positive power of two"],
+  ["old_align_parens", "write `#align N`, not `#align(N)`"],
   ["invalid_const_overflow", "constant arithmetic overflow"],
   ["invalid_float_literal", "out of range for f16"],
   ["non_exhaustive_switch", "non-exhaustive switch"],
