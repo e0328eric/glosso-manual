@@ -555,7 +555,9 @@ reference_header_ends_with :: (out: *String_Builder, suffix: str) -> bool {
 }
 
 reference_header_starts_braced_directive :: (out: *String_Builder) -> bool {
-    return reference_header_ends_with(out, "#specialize") ||
+    // A `where { ... }` block (which replaced `#specialize`) belongs to the
+    // header, as a `#meaningful { ... }` constraint does.
+    return reference_header_ends_with(out, "where") ||
            reference_header_ends_with(out, "#meaningful");
 }
 
@@ -801,7 +803,7 @@ reference_aggregate_body_open :: (
     open := first_open;
     while open >= 0 && open < source.count {
         prefix := source[declaration_start..open].trim();
-        if !prefix.ends_with("#specialize") && !prefix.ends_with("#meaningful") return open;
+        if !prefix.ends_with("where") && !prefix.ends_with("#meaningful") return open;
         close := reference_matching_brace(source, open);
         if close < 0 return -1;
         open = reference_index_of_byte_from(source, cast(u8)(#char "{"), close + 1);
@@ -1300,7 +1302,10 @@ reference_parse_where_clauses :: (
         clause_end := tail.count;
         if next >= 0 clause_end = next;
         clause := tail[clause_start..clause_end].trim();
-        if clause.count > 0 {
+        // A where block is code, not a constraint: show it elided.
+        if clause.starts_with("{") {
+            function.*.where_clauses.push(reference_copy_string("{ ... }"));
+        } else if clause.count > 0 {
             function.*.where_clauses.push(reference_copy_string(clause));
             constraints := reference_split_top_level_and(clause);
             for constraint: constraints
@@ -1328,23 +1333,14 @@ reference_return_type :: (tail: str) -> str {
         directive = end + next;
     }
     if directive >= 0 value = value[0..directive].trim();
-    where_index := reference_index_of(value, " where ");
+    where_index := reference_find_top_level_word(value, "where");
     if where_index >= 0 value = value[0..where_index].trim();
     if value.count == 0 return "void";
     return reference_copy_string(value);
 }
 
 reference_display_decorations :: (value: str) -> str {
-    // Keep directives such as #operator, but elide the modifier's code body.
-    marker := reference_find_top_level_word(value, "#specialize");
-    if marker < 0 return reference_normalize_space(value);
-    after := marker + "#specialize".count;
-    while after < value.count && reference_is_space(value[after]) after += 1;
-    if after < value.count && value[after] == cast(u8)(#char "{") {
-        close := reference_matching_brace(value, after);
-        if close >= 0 return reference_normalize_space(
-            tprint("{}{}", value[0..after], value[close + 1..value.count]));
-    }
+    // Directives such as #operator are kept; a where block is not among them.
     return reference_normalize_space(value);
 }
 

@@ -100,7 +100,7 @@ for (const [name, diagnostic] of [
   ["matrix_wrong_shape", "Matrix literal expects 2 row(s) and 3 column(s), got 1 row(s) and 6 column(s)"],
   ["matrix_ragged_rows", "#matrix literal row 2 has 2 column(s), expected 3"],
   ["matrix_missing_context", "#matrix literal requires a Matrix(T, Row, Col) context"],
-  ["matrix_array_conversion", "constraint failed for matrix_from_array"],
+  ["matrix_array_conversion", "arg type [6]f64 != [6]s64 in call matrix_from_array"],
 ]) {
   const rejected = compile(name, "object");
   assert.notEqual(rejected.status, 0, `${name}: invalid source compiled successfully`);

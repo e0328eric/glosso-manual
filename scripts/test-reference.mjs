@@ -130,15 +130,15 @@ assert.equal(malloc.function_info.return_type, "?*void");
 assert.equal(malloc.summary, "A foreign declaration keeps its directive after a nullable return type.");
 
 
-// Specialization code belongs to the signature, before the actual body.
+// A where block or constraint belongs to the signature, before the actual body.
 assert.equal(symbols.get("widen").display_signature,
-  "widen :: (value: $T) -> T #specialize");
+  "widen :: (value: $T) -> T");
 assert.equal(symbols.get("widen").function_info.return_type, "T");
 assert.equal(symbols.get("widen").summary, "Rebinds a type before compiling the body.");
 assert.equal(symbols.get("integer_only").display_signature,
-  "integer_only :: (value: $T) -> T #specialize Is_Integer(T)");
+  "integer_only :: (value: $T) -> T");
 assert.equal(symbols.get("read_foo").display_signature,
-  "read_foo :: (value: $T) -> s64 #specialize #meaningful { T,,foo; }");
+  "read_foo :: (value: $T) -> s64");
 assert.equal(symbols.get("read_foo").function_info.return_type, "s64");
 for (const name of ["Specialized_Box", "Field_Box"])
   assert.deepEqual(symbols.get(name).type_info.fields.map(field => [field.name, field.value_type]),

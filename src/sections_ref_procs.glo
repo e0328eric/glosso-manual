@@ -1916,11 +1916,10 @@ render_section_54 :: () {
     note(
         70,
         #string,oneline
-            \\The constant exists in the body only. The signature cannot use it,
-            \\so `squares :: (#comptime n: s64) -> [n]s64` is `error: array count
-            \\'n' is not compile-time known` at the call. Compute such a result
-            \\type in a `#specialize` block instead (see Directives That Modify
-            \\Procedures).
+            \\The signature can use the constant too: `squares :: (#comptime n:
+            \\s64) -> [n]s64` returns a `[n]s64`, and a later parameter `a: [n]s32`
+            \\takes only arrays of that length. A length taken from an argument
+            \\instead is a binder, `[$N]T` (see Generic Procedures and `where` Clauses).
     );
     table_header(71, "Declaration   —   Diagnostic");
     table_row(72, "`(#comptime #comptime n: s64)`   |   `duplicate #comptime parameter directive`");
@@ -2746,7 +2745,7 @@ render_section_55 :: () {
             \\of `T`, so no initializer is needed. A missing or inaccessible field
             \\makes the probe `false`. The requirement has no runtime value and
             \\is valid only inside `#meaningful`. It can constrain a generic
-            \\procedure through `where` or `#specialize`:
+            \\procedure through `where`:
     );
     code_block(
         68,
@@ -2758,7 +2757,7 @@ render_section_55 :: () {
             \\Without_Foo :: struct { bar: s64; }
             \\
             \\read_foo :: (value: $T) -> s64
-            \\#specialize #meaningful { T,,foo; } {
+            \\where #meaningful { T,,foo; } {
             \\    return value.foo;
             \\}
             \\
@@ -2927,10 +2926,135 @@ render_section_55 :: () {
             \\so it cannot be stored as a value: `f := larger;` is `error: generic
             \\function 'larger' needs a call context`, even when the variable has
             \\a function type. Lambdas and `#fn_ptr` Values shows how to pass one
-            \\of its copies. A `#specialize` block can compute or rewrite type
+            \\of its copies. A `where` block can compute or rewrite type
             \\parameters after the arguments are matched (see Directives That
             \\Modify Procedures), and methods of generic types are described in
             \\Inherent Methods, Member Access, and Call Syntax.
+    );
+    subheading(85, "Value and constructor binders");
+    paragraph(
+        86,
+        #string,oneline
+            \\`$` binds whatever its position holds, not only a type. In an array
+            \\length, `[$N]T` binds the length of the argument's type as a
+            \\`comptime_int`; `Simd($T, $N)` binds the lanes and `Matrix($T, $R,
+            \\$C)` the rows and columns. A name written again without `$` must be
+            \\equal, so `b: [N]T` takes only arrays of the same length and
+            \\`Matrix($T, $N, N)` only square matrices. A binder binds only a
+            \\whole count: `[$N + 1]T` is an error, and a value computed from a
+            \\binder is an output binder decided in a `where` block (see
+            \\Directives That Modify Procedures). A slice has no compile-time
+            \\length, so it does not match `[$N]T`.
+    );
+    code_block(
+        87,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\#import "Math/Matrix";
+            \\
+            \\// The length of the argument's type binds N; a later [N]T must match it.
+            \\dot :: (a: [$N]$T, b: [N]T) -> T where Num(T) {
+            \\    sum: T;
+            \\    for 0..N sum += a[it] * b[it];
+            \\    return sum;
+            \\}
+            \\
+            \\// A repeated binder checks an equal value: only square matrices fit.
+            \\size :: (m: Matrix($T, $N, N)) -> ssize { return N; }
+            \\
+            \\main :: () {
+            \\    a: [3]s64 = .[1, 2, 3];
+            \\    m: Matrix(f64, 4, 4);
+            \\    print("{} {}\n", dot(a, a), size(m));
+            \\}
+    );
+    code_block(
+        88,
+        "text",
+        #string
+            \\14 4
+    );
+    paragraph(
+        89,
+        #string,oneline
+            \\A struct or union can declare its parameters in a header,
+            \\`struct(T: type, #comptime N: s32 = 64)`, with defaults on the last
+            \\ones; its fields then name them without `$`. A parameter whose type
+            \\has no run-time representation (`type`, `comptime_int`) is
+            \\compile-time as written; any other is marked `#comptime`. Each set of
+            \\values is its own type, and an inherent block or a pattern binds
+            \\the values as it binds types. A float value is told apart by its
+            \\bits, so `0.0` and `-0.0` are two types.
+    );
+    code_block(
+        90,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\#import "Meta";
+            \\
+            \\Ring :: struct(T: type, #comptime N: s32 = 64) {
+            \\    items: [N]T;
+            \\    head: ssize;
+            \\}
+            \\Ring($T, $N) ::: {
+            \\    capacity :: (#self) -> ssize { return N; }
+            \\}
+            \\
+            \\main :: () {
+            \\    small: Ring(u8, 8);
+            \\    large: Ring(s64);
+            \\    print("{} {} {}\n", small.capacity(), large.capacity(), type_name(type_of(small)));
+            \\}
+    );
+    code_block(
+        91,
+        "text",
+        #string
+            \\8 64 Ring(u8, 8)
+    );
+    paragraph(
+        92,
+        #string,oneline
+            \\`$F(...)` binds a type constructor applied to as many arguments as
+            \\it has: `Box(s32)` gives `F = Box`, `?s32` gives `?_`, `[3]s32`
+            \\gives `[3]_`, and `$F($A, $B)` takes `Ring(s32, 8)` apart, while
+            \\`$F($A)` does not match it. The constructor's kind is its own, so
+            \\`$F($X)` also matches `Fixed_String(16)`, with `X` a
+            \\`comptime_int`. `F(B)` in the signature or the body applies it again,
+            \\and `where Functor(F)` asks for its instance. `$X/P` binds `X` and
+            \\then matches `P` against `X` when it is a type (`$M/Matrix($T, 2,
+            \\$N)` names the whole matrix type and its parts) or against its kind
+            \\when it is a constructor:
+    );
+    code_block(
+        93,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\#import "Meta";
+            \\
+            \\Box :: struct(T: type) { value: T; }
+            \\Fixed_String :: struct(N: comptime_int) { data: [N]u8; }
+            \\
+            \\// F binds the constructor; K names the kind of its argument.
+            \\remake :: (x: $F/(($K) -> type)($X), #comptime y: K) -> F(y) {
+            \\    out: F(y);
+            \\    return out;
+            \\}
+            \\
+            \\main :: () {
+            \\    b: Box(s32);
+            \\    s: Fixed_String(16);
+            \\    print("{} {}\n", type_name(type_of(remake(b, f64))), type_name(type_of(remake(s, 32))));
+            \\}
+    );
+    code_block(
+        94,
+        "text",
+        #string
+            \\Box(f64) Fixed_String(32)
     );
 }
 
@@ -4058,8 +4182,8 @@ render_section_58 :: () {
         0,
         #string,oneline
             \\Procedure directives control inlining, calling conventions, compile-time
-            \\specialization and other properties of a call. A `#specialize` block can
-            \\refine inferred type bindings before the `where` clause is checked. This
+            \\specialization and other properties of a call. A `where` block can
+            \\refine inferred type bindings before a `where` constraint is checked. This
             \\participates in checking and may run more than once for the same bindings.
     );
     code_block(
@@ -4095,7 +4219,7 @@ render_section_58 :: () {
     table_row(10, "`#dump`   |   Prints the procedure's intermediate code while compiling.");
     table_row(
         11,
-        "`#specialize`   |   Compile-time code that checks or computes type parameters for each call."
+        "`where { ... }`   |   Compile-time code that checks, decides or rebinds binders for each call; it replaced `#specialize`."
     );
     table_row(
         12,
@@ -4312,20 +4436,25 @@ render_section_58 :: () {
             \\glosso: link dump (target=x86_64-pc-linux-gnu, -O1)
             \\glosso: done dump  (backend=exe, target=x86_64-pc-linux-gnu, -O1)
     );
-    subheading(41, "`#specialize`: when specialization runs");
+    subheading(41, "`where` blocks: when specialization runs");
     paragraph(
         42,
         #string,oneline
-            \\`#specialize` attaches compile-time code to a procedure, usually a
-            \\generic one. It is written after the result type and before `where`.
-            \\After matching arguments and inferring type parameters, the compiler
-            \\runs it with those type bindings and the `#comptime` parameter values.
-            \\It runs before the `where` clause and before compiling the specialized
-            \\body. Ordinary runtime arguments are not evaluated by this step.
-            \\A block can assign type parameters and `return true` to accept the
-            \\call or `return false` to reject it; falling off the block also
-            \\accepts it. For a simple condition, write one expression instead:
-            \\`#specialize Is_Integer(T)` or `#specialize #meaningful { T,,foo; }`.
+            \\A `where { ... }` block attaches compile-time code to a procedure,
+            \\usually a generic one. It is written after the result type and the
+            \\other directives, before the body. After matching arguments and
+            \\inferring type parameters, the compiler runs it with those bindings
+            \\and the `#comptime` parameter values, before compiling the
+            \\specialized body; runtime arguments are not evaluated by this step.
+            \\Its statements mean what they mean anywhere else, so loops and `#if`
+            \\work and an expression statement such as `Is_Integer(T);` does
+            \\nothing. Three forms are special: `return false` rejects the call,
+            \\`R :: e` decides an output binder (a `$R` that only the result type
+            \\names), and `T = e` rebinds a binder the arguments bound. Falling off
+            \\the block accepts the call, unless an output binder is left
+            \\undecided. `where e` stays a plain constraint, and `where N :: e` is
+            \\the short form of a block with one definition. `#specialize`, which
+            \\this replaced, no longer exists.
     );
     code_block(
         43,
@@ -4334,32 +4463,28 @@ render_section_58 :: () {
             \\#import "Io";
             \\#import "Meta";
             \\
-            \\// R appears only in the result; #specialize computes it.
+            \\// R appears only in the result; the where block decides it.
             \\as_float :: (value: $T) -> $R
-            \\#specialize {
+            \\where {
             \\    if !Is_Numeric(T) return false;
-            \\    #if Is_Float(T) { R = T; } else { R = f64; }
-            \\    return true;
+            \\    #if Is_Float(T) { R :: T; } else { R :: f64; }
             \\}
             \\{
             \\    return cast(R) value;
             \\}
             \\
-            \\// The result's length depends on a #comptime parameter.
-            \\squares :: (#comptime count: s64) -> $R
-            \\#specialize {
-            \\    R = [count]s64;
-            \\    return true;
-            \\}
-            \\{
-            \\    result: R;
-            \\    for 0..count result[it] = it * it;
+            \\// A length binder: the result's length is computed from the argument's.
+            \\doubled :: (a: [$M]s64) -> [$N]s64 where N :: M * 2 {
+            \\    result: [N]s64;
+            \\    for 0..M result[it] = a[it];
+            \\    for 0..M result[M + it] = a[it] * 10;
             \\    return result;
             \\}
             \\
             \\main :: () {
             \\    print("{} {}\n", type_name(type_of(as_float(3))), type_name(type_of(as_float(cast(f32) 1.5))));
-            \\    s := squares(4);
+            \\    a: [2]s64 = .[1, 2];
+            \\    s := doubled(a);
             \\    print("{} {}\n", type_name(type_of(s)), s[3]);
             \\}
     );
@@ -4368,16 +4493,16 @@ render_section_58 :: () {
         "text",
         #string
             \\f64 f32
-            \\[4]s64 9
+            \\[4]s64 20
     );
     paragraph(
         45,
         #string,oneline
-            \\A `where` clause can only accept or reject a call; `#specialize` can also
-            \\decide types that the arguments do not determine, such as `R` above,
-            \\or a result type that depends on a `#comptime` parameter, which the
-            \\signature itself cannot name. A call that the code rejects reports
-            \\the `#specialize` block:
+            \\A `where e` constraint can only accept or reject a call; a `where`
+            \\block can also decide types and lengths that the arguments do not
+            \\determine, such as `R` and `N` above. The block runs at compile time,
+            \\so a rejection names the condition that led to its `return false`
+            \\and the binders that condition reads:
     );
     code_block(
         46,
@@ -4385,12 +4510,12 @@ render_section_58 :: () {
         #string
             \\// as_float("text");
             \\error: constraint failed for as_float
-            \\note: the #specialize constraint fails here: #specialize returned false
+            \\note: the where block fails here: where returned false because this condition is true, with T = str
     );
     paragraph(
         47,
         #string,oneline
-            \\When `#specialize` assigns a type parameter that a parameter's type
+            \\When a `where` block rebinds a type parameter that a parameter's type
             \\uses, the arguments are then converted to the new type as in an
             \\ordinary call. An `s8` argument widens to an `s64` parameter, but an
             \\`f64` is not accepted for one:
@@ -4403,9 +4528,8 @@ render_section_58 :: () {
             \\#import "Meta";
             \\
             \\widen :: (value: $T) -> T
-            \\#specialize {
+            \\where {
             \\    T = s64;
-            \\    return true;
             \\}
             \\{
             \\    return value;
@@ -4428,16 +4552,18 @@ render_section_58 :: () {
         #string
             \\// ratio: f64 = 1.5;  _ := widen(ratio);
             \\error: arg type f64 != s64 in call widen
-            \\note: #specialize changes the type of parameter 'value' from f64 to s64
+            \\note: where changes the type of parameter 'value' from f64 to s64
     );
     paragraph(
         51,
         #string,oneline
-            \\The standard library's `Math/Matrix` module uses `#specialize` to
-            \\compute the result types of matrix operations. A block may return
-            \\`.(false, "reason")` to include a reason in a failed-constraint
-            \\diagnostic. Type-field requirements inside `#meaningful` are
-            \\described in Generic Procedures and `where` Clauses.
+            \\`::` and `=` are not interchangeable: `R = e` on an output binder and
+            \\`T :: e` on a binder the arguments bound are rejected with a note
+            \\naming the right form. A block may return `false, "reason"` to give
+            \\its own reason in the diagnostic. Type-field requirements inside
+            \\`#meaningful` are described in Generic Procedures and `where`
+            \\Clauses, and the binders a signature can write - lengths, matrix
+            \\shapes, constructors - in Value and constructor binders (Generic Procedures and `where` Clauses).
     );
     paragraph(
         52,
@@ -4452,10 +4578,11 @@ render_section_58 :: () {
     paragraph(
         54,
         #string,oneline
-            \\A method can rewrite its own type parameters. The type parameters
+            \\A method can rebind its own type parameters. The type parameters
             \\of its owner and `#Self_Type` are fixed by receiver lookup, however,
-            \\and cannot be changed by `#specialize`. Here `U` belongs to `widen`,
-            \\while `T` belongs to `Box`. The `where` clause sees the rewritten `U`:
+            \\and cannot be changed by its `where` block. Here `U` belongs to
+            \\`widen`, while `T` belongs to `Box`. The `where` constraint after the
+            \\block sees the rebound `U`:
     );
     code_block(
         55,
@@ -4467,7 +4594,7 @@ render_section_58 :: () {
             \\Box :: struct { value: $T; }
             \\Box($T) ::: {
             \\    widen :: (#self, value: $U) -> U
-            \\    #specialize { U = s64; return true; }
+            \\    where { U = s64; }
             \\    where U == s64
             \\    { return value; }
             \\}
@@ -4488,16 +4615,16 @@ render_section_58 :: () {
     paragraph(
         57,
         #string,oneline
-            \\Assigning `T = s64` in this method instead would fail with
-            \\`#specialize cannot change inherent owner type binding 'T'`.
+            \\Rebinding `T = s64` in this method instead would fail with
+            \\`where cannot change inherent owner type binding 'T'`.
             \\Changing `#Self_Type` fails for the same reason. See Inherent
             \\Methods, Member Access, and Call Syntax for owner bindings.
     );
-    subheading(58, "`#specialize` on a generic struct");
+    subheading(58, "`where` on a generic struct");
     paragraph(
         59,
         #string,oneline
-            \\A generic struct takes `#specialize` between `struct` and its fields. The
+            \\A generic struct takes `where` between `struct` and its fields. The
             \\code runs for each set of type arguments the struct is used with,
             \\and can reject them or replace them:
     );
@@ -4508,13 +4635,12 @@ render_section_58 :: () {
             \\#import "Io";
             \\#import "Meta";
             \\
-            \\Counter :: struct #specialize Is_Integer(T) {
+            \\Counter :: struct where Is_Integer(T) {
             \\    value: $T;
             \\}
             \\
-            \\Wide :: struct #specialize {
+            \\Wide :: struct where {
             \\    #if Is_Integer(T) && size_of(T) < 8 { T = s64; }
-            \\    return true;
             \\} {
             \\    value: $T;
             \\}
@@ -4536,8 +4662,8 @@ render_section_58 :: () {
         "text",
         #string
             \\// c: Counter(f64);
-            \\error: #specialize returned false for struct Counter
-            \\note: #specialize returned false
+            \\error: where returned false for struct Counter
+            \\note: where returned false
     );
     subheading(63, "Directives on parameters");
     paragraph(
