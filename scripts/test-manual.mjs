@@ -36,7 +36,7 @@ assert(referenceIndex.manual[0][1].includes("This tutorial teaches Glosso by wri
 for (const [chapter, terms] of [[17, ["gloqbe", "GLOSSO_GLOQBE_TIMING"]],
   [18, ["#module_params", "DYLIB_PREFIX"]],
   [54, ["#lazy", "first reaches a read", "result is cached"]],
-  [58, ["#specialize", "before the where clause", "exactly once"]],
+  [58, ["where {", "before a where constraint is checked", "exactly once"]],
   [86, ["#asm", ".intel_syntax noprefix"]],
   [91, ["glosso cc", "--emit-gloqbe", "glosso ar"]]]) {
   for (const term of terms) assert(referenceIndex.manual[chapter][1].includes(term),
@@ -534,6 +534,11 @@ for (const width of [390, 1280]) {
   assert(indexText.includes("Language manual") && indexText.includes("Chapters"), "Language manual index is missing");
   const lastChapter = referenceIndex.manual.length - 1;
   assert(indexText.includes(referenceIndex.manual[lastChapter][0]), "Manual index omitted the final chapter");
+  // Chapter indexes are stable routes; the index page lists them in reading
+  // order, where Android Apps (98) follows chapter 89.
+  const readingOrder = [89, 98, 90].map(index => indexText.indexOf(referenceIndex.manual[index][0]));
+  assert(readingOrder.every(at => at >= 0) && readingOrder[0] < readingOrder[1] && readingOrder[1] < readingOrder[2],
+    "Manual index should list Android Apps between chapters 89 and 90");
   clickText(width, referenceIndex.manual[0][0]);
   assert.equal(instance.exports.glo_manual_get_section(), 0, "Manual index did not open its chapter");
   instance.exports.glo_manual_set_view(0);
@@ -543,6 +548,16 @@ for (const width of [390, 1280]) {
   const lastModule = referenceIndex.modules.length - 1;
   clickText(width, referenceIndex.modules[lastModule][0]);
   assert.equal(instance.exports.glo_manual_get_module(), lastModule, "Library index omitted modules beyond the old page limit");
+  instance.exports.glo_manual_select_section(89);
+  clickText(width, "Next chapter \u2192");
+  assert.equal(instance.exports.glo_manual_get_section(), 98, "The pager should go from chapter 89 to Android Apps");
+  clickText(width, "Next chapter \u2192");
+  assert.equal(instance.exports.glo_manual_get_section(), 90, "The pager should go from Android Apps to chapter 90");
+  clickText(width, "\u2190 Previous chapter");
+  assert.equal(instance.exports.glo_manual_get_section(), 98, "The pager should go back from chapter 90 to Android Apps");
+  instance.exports.glo_manual_select_section(97);
+  clickText(width, "Next chapter \u2192");
+  assert.equal(instance.exports.glo_manual_get_section(), 97, "The last chapter in reading order has no next chapter");
   for (let index = 0; index < referenceIndex.manual.length; index += 1) {
     instance.exports.glo_manual_select_section(index);
     assert.equal(instance.exports.glo_manual_get_section(), index);

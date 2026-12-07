@@ -8,7 +8,7 @@ import { fileURLToPath } from "node:url";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const compiler = process.argv[2] ? resolve(process.argv[2]) :
-  resolve(root, "../glosso-qbe/build/bin", process.platform === "win32" ? "glosso.exe" : "glosso");
+  resolve(root, "../glosso/build/bin", process.platform === "win32" ? "glosso.exe" : "glosso");
 const source = ["sections_ref_programs.glo", "sections_ref_systems.glo"]
   .map(file => readFileSync(join(root, "src", file), "utf8").replaceAll("\r\n", "\n")).join("\n");
 const blocks = new Map();
@@ -83,7 +83,7 @@ function checkElf(name, machine, kind) {
 try {
   stage("16:14", "glosso", "pair.glo");
   transcript("16:15");
-  transcript("16:18");
+  transcript("16:19");
   stage("17:11", "glosso", "twice.glo");
   transcript("17:12");
   assert.match(read("twice.ssa").toString(), /export function w \$glo_twice\(w %a0\)/);
@@ -92,21 +92,21 @@ try {
   stage("84:14", "c", "client.c");
   transcript("84:15");
 
-  stage("86:15", "asm", "answer.s");
-  stage("86:17", "c", "check.c");
+  stage("86:20", "asm", "answer.s");
+  stage("86:22", "c", "check.c");
   const crossX86 = process.arch !== "x64";
-  transcript("86:18", crossX86);
+  transcript("86:23", crossX86);
   if (crossX86) checkElf("check.exe", 62, 2);
 
   // Make the documented assembler reject one deliberately unknown mnemonic.
-  const invalid = blockAt("86:15", "asm").replace("mov eax, 42", "invalid_instruction eax, 42");
+  const invalid = blockAt("86:20", "asm").replace("mov eax, 42", "invalid_instruction eax, 42");
   writeFileSync(join(work, "invalid.s"), invalid);
   const rejected = run(compiler, ["cc", "--target=x86_64-windows-msvc", "-c", "invalid.s", "-o", "invalid.o"]);
   assert.notEqual(rejected.status, 0, "Invalid instruction assembled successfully");
   assert.match(rejected.stderr, /unknown instruction.*invalid_instruction/i);
 
-  stage("88:11", "glosso", "measure.glo");
-  transcript("88:12");
+  stage("88:14", "glosso", "measure.glo");
+  transcript("88:15");
   assert.equal(read("measure.obj").readUInt16LE(0), 0x8664, "Expected an AMD64 COFF object");
   checkElf("measure-arm.o", 183, 1);
   checkElf("measure-rv.o", 243, 1);
@@ -120,7 +120,7 @@ try {
   stage("91:4", "c", "temperature.c");
   stage("91:5", "c", "weather.c");
   transcript("91:6");
-  transcript("91:18");
+  transcript("91:21");
   assert.deepEqual([...read("temperature.wasm.o").subarray(0, 8)], [0, 97, 115, 109, 1, 0, 0, 0]);
   console.log("Toolchain checks passed for chapters 16, 17, 84, 86, 88, 89 and 91.");
 } finally {

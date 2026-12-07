@@ -1764,7 +1764,7 @@ render_section_36 :: () {
         #string
             \\$ glosso compile --run color.glo 2>&1 | tail -3
             \\Blue
-            \\color.glo:6:12: runtime check failed: the value is not a member of Color
+            \\project/color.glo:6:12: runtime check failed: the value is not a member of Color
             \\glosso: program exited with status 134
     );
     paragraph(
@@ -1782,9 +1782,11 @@ render_section_36 :: () {
         #string,oneline
             \\A variable of enum type that is not initialized holds 0, like any
             \\other zero-initialized value, whether or not a member has the value
-            \\0. A switch that names every member then matches nothing and stops
-            \\the program with "switch matched no case: undeclared enum value". An
-            \\`else;` arm handles every value that is not a member:
+            \\0. A switch that names every member then matches nothing. At `-O0`
+            \\and `-O1` it stops the program with "switch matched no case:
+            \\undeclared enum value"; at `-O2` and above it runs one of its arms,
+            \\which is undefined behavior. An `else;` arm handles every value that
+            \\is not a member, at every level:
     );
     code_block(
         21,
@@ -2168,7 +2170,7 @@ render_section_37 :: () {
         #string
             \\$ glosso compile --run unwrap.glo 2>&1 | tail -3
             \\5
-            \\unwrap.glo:6:40: union access: expected .Circle, but the value holds .Square
+            \\project/unwrap.glo:6:40: union access: expected .Circle, but the value holds .Square
             \\glosso: program exited with status 134
     );
     note(
@@ -2667,8 +2669,10 @@ render_section_37 :: () {
             \\more. A union whose variants are all `void` is its tag alone. The zero
             \\value of any union is all zero bytes, which is the variant whose tag is
             \\0. When no variant has tag 0 it holds no variant, as the zero value of
-            \\an enum can name no member; a switch over it takes `else`, or stops the
-            \\program with "switch matched no case: undeclared union tag":
+            \\an enum can name no member. A switch over it takes `else`. Without
+            \\`else`, it stops the program with "switch matched no case: undeclared
+            \\union tag" at `-O0` and `-O1`, and runs one of its arms at `-O2` and
+            \\above, which is undefined behavior:
     );
     code_block(
         76,
@@ -3487,29 +3491,65 @@ render_section_39 :: () {
     paragraph(
         23,
         #string,oneline
-            \\The shorthand removes exactly one pointer, and only in front of a
-            \\struct or a union. A pointer to a pointer, or a pointer to an array,
-            \\needs the explicit dereference: `pp.*.x`, `p.*.count`, `p.*[0]`.
-            \\The diagnostic does not mention the missing `.*`:
+            \\The shorthand also reaches the members of a string or an array. With
+            \\`name: *str` and `values: *[..]s64`, `name.count`, `values.data` and
+            \\`values.count = 0` need no `.*`:
     );
     code_block(
         24,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\
+            \\report :: (name: *str, values: *[..]s64, fixed: *[3]s64) {
+            \\    print("{} {} {} {}\n", name.count, values.count, fixed.count, values.data[0]);
+            \\    values.count = 0;
+            \\}
+            \\
+            \\main :: () {
+            \\    name := "glosso";
+            \\    values: [..]s64;
+            \\    defer values.free();
+            \\    values.push(7, 8);
+            \\    fixed: [3]s64;
+            \\    report(&name, &values, &fixed);
+            \\    print("{}\n", values.count);
+            \\}
+    );
+    code_block(
+        25,
+        "text",
+        #string
+            \\6 2 3 7
+            \\0
+    );
+    paragraph(
+        26,
+        #string,oneline
+            \\The shorthand removes exactly one pointer, and only in front of a
+            \\member. A pointer to a pointer needs the explicit dereference,
+            \\`pp.*.x`, and so does indexing through a pointer to an array,
+            \\`p.*[0]`. The diagnostic says what to write:
+    );
+    code_block(
+        27,
         "text",
         #string
             \\// pp: **Point;   n := pp.x;
             \\error: member of non-struct
+            \\help: 'pp' is a pointer (**Point); dereference it first: 'pp.*.x'
     );
     paragraph(
-        25,
+        28,
         #string,oneline
             \\Method calls are more lenient: a method that takes its receiver by
             \\pointer can be called on a value or on a pointer, and one that takes
             \\it by value can be called on a pointer. Inherent Methods, Member
             \\Access, and Call Syntax describes the receiver forms.
     );
-    subheading(26, "Read-only and volatile pointers");
+    subheading(29, "Read-only and volatile pointers");
     paragraph(
-        27,
+        30,
         #string,oneline
             \\`*const T` points at a `T` that may not be changed through this
             \\pointer. The value may still change through another, writable
@@ -3519,7 +3559,7 @@ render_section_39 :: () {
             \\pointer:
     );
     code_block(
-        28,
+        31,
         "text",
         #string
             \\// r: *const s64 = &x;   r.* = 2;
@@ -3529,7 +3569,7 @@ render_section_39 :: () {
             \\error: got *const s64, expected *s64
     );
     paragraph(
-        29,
+        32,
         #string,oneline
             \\The qualifier travels with field access: when `r` is a
             \\`*const Point`, `&r.x` is a `*const s64`. In a nested pointer type
@@ -3540,7 +3580,7 @@ render_section_39 :: () {
             \\`*const *const s64` or `**const s64`.
     );
     paragraph(
-        30,
+        33,
         #string,oneline
             \\`volatile` is a second qualifier. Every read and write through a
             \\`*volatile T` or `*const volatile T` is performed as written and is
@@ -3550,16 +3590,16 @@ render_section_39 :: () {
             \\forms implicitly. The reverse needs a cast, as for `const`: without the
             \\qualifier, the optimizer may merge or remove the accesses.
     );
-    subheading(31, "What a single pointer does not do");
+    subheading(34, "What a single pointer does not do");
     paragraph(
-        32,
+        35,
         #string,oneline
             \\A `*T` addresses exactly one value, so it has no arithmetic and no
             \\indexing. A run of values is addressed by a many-pointer `[*]T`,
             \\described below, or by a view `[]T`.
     );
     code_block(
-        33,
+        36,
         "text",
         #string
             \\// p := &x;   q := p + 1;
@@ -3569,14 +3609,14 @@ render_section_39 :: () {
             \\error: no operator '[]' for *s64, ssize
     );
     paragraph(
-        34,
+        37,
         #string,oneline
             \\Two pointers compare with `==` and `!=`, and by address with `<`,
             \\`<=`, `>` and `>=`. Formatting a pointer with `{}` prints its
             \\address in hexadecimal.
     );
     paragraph(
-        35,
+        38,
         #string,oneline
             \\A pointer does not own what it points at and does not keep it alive.
             \\Nothing stops a procedure from returning the address of one of its
@@ -3585,17 +3625,19 @@ render_section_39 :: () {
             \\`Freeable`, Copies, and Ownership Transfer explains who releases
             \\what.
     );
-    subheading(36, "Uninitialized pointers");
+    subheading(39, "Uninitialized pointers");
     paragraph(
-        37,
+        40,
         #string,oneline
             \\Because zero is not a valid `*T`, a pointer declared without a value
-            \\holds a different invalid address, with every bit set. Dereferencing
-            \\that address stops the program and names the location of the
-            \\dereference, at every optimization level:
+            \\holds a different invalid address, with every bit set. At `-O0` and
+            \\`-O1`, dereferencing that address stops the program and names the
+            \\location of the dereference. At `-O2` and above the check is not
+            \\compiled, and the dereference faults on the address itself; on Linux
+            \\the process ends with `SIGSEGV`, status 139:
     );
     code_block(
-        38,
+        41,
         "glosso",
         #string
             \\#import "Io";
@@ -3608,23 +3650,26 @@ render_section_39 :: () {
             \\}
     );
     code_block(
-        39,
+        42,
         "text",
         #string
             \\$ glosso compile --run uninit.glo 2>&1 | tail -3
             \\0xffffffffffffffff
-            \\uninit.glo:6:6: dereference of an uninitialized pointer
+            \\project/uninit.glo:6:6: dereference of an uninitialized pointer
             \\glosso: program exited with status 134
+            \\$ glosso compile -O2 --run uninit.glo 2>&1 | tail -2
+            \\0xffffffffffffffff
+            \\glosso: program exited with status 139
     );
     paragraph(
-        40,
+        43,
         #string,oneline
             \\The check catches only the untouched default. A pointer that was
             \\once valid and whose target has since gone away is not detected.
     );
-    subheading(41, "Many-pointers");
+    subheading(44, "Many-pointers");
     paragraph(
-        42,
+        45,
         #string,oneline
             \\A many-pointer `[*]T` holds the address of the first of an unknown
             \\number of consecutive `T` values. Like `*T` it is one machine word
@@ -3634,7 +3679,7 @@ render_section_39 :: () {
             \\`[*]const T` is the read-only form.
     );
     code_block(
-        43,
+        46,
         "glosso",
         #string
             \\#import "Io";
@@ -3658,31 +3703,31 @@ render_section_39 :: () {
             \\}
     );
     code_block(
-        44,
+        47,
         "text",
         #string
             \\21 30 21
             \\2 ssize
             \\10 21 30 40 50 
     );
-    table_header(45, "Expression   —   Meaning");
+    table_header(48, "Expression   —   Meaning");
     table_row(
-        46,
+        49,
         "`m[i]`   |   The element `i` places after `m`; a place that can be assigned when `m` is writable. `i` may be negative."
     );
-    table_row(47, "`m.*`, `*m`   |   The element `m` points at, the same as `m[0]`.");
+    table_row(50, "`m.*`, `*m`   |   The element `m` points at, the same as `m[0]`.");
     table_row(
-        48,
+        51,
         "`m + n`, `m - n`   |   A many-pointer `n` elements further or back; the byte offset is `n * size_of(T)`."
     );
-    table_row(49, "`m += n`, `m -= n`   |   Move `m` itself.");
+    table_row(52, "`m += n`, `m -= n`   |   Move `m` itself.");
     table_row(
-        50,
+        53,
         "`a - b`   |   The distance in elements, as `ssize`; both must point into the same run."
     );
-    table_row(51, "`==`, `!=`, `<`, `<=`, `>`, `>=`   |   Compare addresses.");
+    table_row(54, "`==`, `!=`, `<`, `<=`, `>`, `>=`   |   Compare addresses.");
     paragraph(
-        52,
+        55,
         #string,oneline
             \\The offset must be an `ssize`; an integer literal is one already,
             \\and a variable of another integer type needs a cast. The offset goes
@@ -3692,21 +3737,21 @@ render_section_39 :: () {
             \\that the pointer does not know:
     );
     code_block(
-        53,
+        56,
         "text",
         #string
             \\// m := values.data;   v := m[0..2];
             \\error: no operator '[]' for [*]s64, Range(ssize)
     );
-    subheading(54, "Where many-pointers come from");
+    subheading(57, "Where many-pointers come from");
     paragraph(
-        55,
+        58,
         #string,oneline
             \\Every counted sequence exposes its first element through the `.data`
             \\member, as a many-pointer whose qualifier matches the sequence:
     );
     code_block(
-        56,
+        59,
         "glosso",
         #string
             \\#import "Io";
@@ -3724,7 +3769,7 @@ render_section_39 :: () {
             \\}
     );
     code_block(
-        57,
+        60,
         "text",
         #string
             \\[*]s64
@@ -3733,7 +3778,7 @@ render_section_39 :: () {
             \\[*]const u8
     );
     paragraph(
-        58,
+        61,
         #string,oneline
             \\The pointer is only as valid as the storage behind it. A dynamic
             \\array that grows may move its elements, which leaves an earlier
@@ -3743,7 +3788,7 @@ render_section_39 :: () {
             \\handed to C (see `str`, `cstr`, and UTF-16 Text).
     );
     paragraph(
-        59,
+        62,
         #string,oneline
             \\Turning a pointer and a count back into a view is an intrinsic of
             \\the compiler. A program that receives both, for example from C, can
@@ -3751,7 +3796,7 @@ render_section_39 :: () {
             \\explains the mechanism.
     );
     code_block(
-        60,
+        63,
         "glosso",
         #string
             \\#import "Io";
@@ -3766,20 +3811,20 @@ render_section_39 :: () {
             \\}
     );
     code_block(
-        61,
+        64,
         "text",
         #string
             \\20 30 40 
     );
-    subheading(62, "Null and optional pointers");
+    subheading(65, "Null and optional pointers");
     paragraph(
-        63,
+        66,
         #string,oneline
             \\`*T`, `[*]T` and function pointers exclude the address zero, so none
             \\of them can hold `null`. The compiler says what to write instead:
     );
     code_block(
-        64,
+        67,
         "text",
         #string
             \\// p: *s64 = null;
@@ -3788,7 +3833,7 @@ render_section_39 :: () {
             \\note: then 'null' is the absent ?*s64
     );
     paragraph(
-        65,
+        68,
         #string,oneline
             \\`?*T` and `?[*]T` are optional pointers. Their absent value `null` is
             \\stored as address zero, the one value the plain pointer cannot have,
@@ -3797,7 +3842,7 @@ render_section_39 :: () {
             \\pointer converts to the optional one implicitly.
     );
     code_block(
-        66,
+        69,
         "glosso",
         #string
             \\#import "Io";
@@ -3821,14 +3866,14 @@ render_section_39 :: () {
             \\}
     );
     code_block(
-        67,
+        70,
         "text",
         #string
             \\1 2 3 
             \\true 8
     );
     paragraph(
-        68,
+        71,
         #string,oneline
             \\An optional pointer has to be unwrapped before it is used as a
             \\pointer, usually with a pattern as above or with a helper such as
@@ -3836,7 +3881,7 @@ render_section_39 :: () {
             \\and the optional does not convert back to a plain pointer:
     );
     code_block(
-        69,
+        72,
         "text",
         #string
             \\// p: ?*Node = &a;   x := p.value;
@@ -3847,16 +3892,16 @@ render_section_39 :: () {
             \\error: got ?*Node, expected *Node
     );
     paragraph(
-        70,
+        73,
         #string,oneline
             \\`p == null` and `p != null` test for absence directly. A cast from an
             \\integer to `?*T` accepts every value, zero included, and produces
             \\`null` for zero; it is the cast to use for an address that may be
             \\zero, such as one returned by a C function.
     );
-    subheading(71, "Conversions and casts");
+    subheading(74, "Conversions and casts");
     paragraph(
-        72,
+        75,
         #string,oneline
             \\A pointer to one type does not convert to a pointer to another type
             \\implicitly: `b: *u8 = p` with `p: *s64` is `error: got *s64, expected
@@ -3868,7 +3913,7 @@ render_section_39 :: () {
             \\that breaks a promise can be found by searching for `cast,`.
     );
     code_block(
-        73,
+        76,
         "glosso",
         #string
             \\#import "Io";
@@ -3888,7 +3933,7 @@ render_section_39 :: () {
             \\}
     );
     code_block(
-        74,
+        77,
         "text",
         #string
             \\44
@@ -3896,7 +3941,7 @@ render_section_39 :: () {
             \\true
     );
     paragraph(
-        75,
+        78,
         #string,oneline
             \\The first line is `44` because x86-64 stores the low byte first.
             \\`cast,pun` reads the memory as another type and `cast,addr` makes a
@@ -3906,7 +3951,7 @@ render_section_39 :: () {
             \\Conversion covers casts in general.
     );
     paragraph(
-        76,
+        79,
         #string,oneline
             \\A single pointer and a many-pointer describe different things, one
             \\value against a run of them, so neither converts to the other
@@ -3917,7 +3962,7 @@ render_section_39 :: () {
             \\it is what a C function that writes through a pointer parameter takes.
     );
     code_block(
-        77,
+        80,
         "glosso",
         #string
             \\#import "Io";
@@ -3932,13 +3977,13 @@ render_section_39 :: () {
             \\}
     );
     code_block(
-        78,
+        81,
         "text",
         #string
             \\1 3 2
     );
     paragraph(
-        79,
+        82,
         #string,oneline
             \\A cast from an integer to a plain pointer must not produce zero. A
             \\zero known at compile time is an error that suggests the optional
@@ -3947,7 +3992,7 @@ render_section_39 :: () {
             \\is not checked at higher levels.
     );
     code_block(
-        80,
+        83,
         "text",
         #string
             \\// p := cast(*s64) 0;
@@ -3955,9 +4000,9 @@ render_section_39 :: () {
             \\note: a plain pointer excludes zero - that is what gives ?T its niche, where null IS address 0
             \\note: cast to ?*s64 instead, which is total and yields null here
     );
-    subheading(81, "Cast modifiers");
+    subheading(84, "Cast modifiers");
     paragraph(
-        82,
+        85,
         #string,oneline
             \\A modifier allows one thing beyond a plain `cast(T)`. They are written
             \\after the keyword with commas and combine in any order, as in
@@ -3966,21 +4011,21 @@ render_section_39 :: () {
             \\and a modifier the cast does not need is a warning outside generic
             \\code. `acast` does only what a plain `cast(T)` does.
     );
-    table_header(83, "Modifier   —   What it allows");
-    table_row(84, "`const`   |   Drops `const` from the pointee.");
-    table_row(85, "`volatile`   |   Drops `volatile` from the pointee.");
-    table_row(86, "`align`   |   Raises the alignment the pointer promises (below). `-O0` and `-O1` check the address.");
-    table_row(87, "`pun`   |   Reads the memory as another type: a different pointee, `T**` as `void**`, or another function signature.");
-    table_row(88, "`addr`   |   Makes a pointer from an integer. A zero is refused as described above.");
+    table_header(86, "Modifier   —   What it allows");
+    table_row(87, "`const`   |   Drops `const` from the pointee.");
+    table_row(88, "`volatile`   |   Drops `volatile` from the pointee.");
+    table_row(89, "`align`   |   Raises the alignment the pointer promises (below). `-O0` and `-O1` check the address.");
+    table_row(90, "`pun`   |   Reads the memory as another type: a different pointee, `T**` as `void**`, or another function signature.");
+    table_row(91, "`addr`   |   Makes a pointer from an integer. A zero is refused as described above.");
     code_block(
-        89,
+        92,
         "text",
         #string
             \\// ro: *const u8; p := cast(*f32) ro;
             \\error: cast from *const u8 to *f32 changes the pointee and drops const; write cast,const,pun(*f32)
     );
     paragraph(
-        90,
+        93,
         #string,oneline
             \\Viewing a value as its bytes is a pun, and the Memory module has it
             \\with the length attached: `bytes_of(&value)` is a `[]const u8` of
@@ -3988,7 +4033,7 @@ render_section_39 :: () {
             \\writable `[]u8`.
     );
     code_block(
-        91,
+        94,
         "glosso",
         #string
             \\#import "Io";
@@ -4018,16 +4063,16 @@ render_section_39 :: () {
             \\}
     );
     code_block(
-        92,
+        95,
         "text",
         #string
             \\0.5 4
             \\4 44
             \\7
     );
-    subheading(93, "Pointer alignment");
+    subheading(96, "Pointer alignment");
     paragraph(
-        94,
+        97,
         #string,oneline
             \\A pointer promises its pointee's alignment. `#align N` written where
             \\the qualifiers go changes that promise: `*#align 16 f32`,
@@ -4040,7 +4085,7 @@ render_section_39 :: () {
             \\itself: `p: *u8 #align 16` places the pointer `p`.
     );
     code_block(
-        95,
+        98,
         "glosso",
         #string
             \\#import "Io";
@@ -4056,7 +4101,7 @@ render_section_39 :: () {
             \\}
     );
     code_block(
-        96,
+        99,
         "text",
         #string
             \\1.0 1 2
@@ -4225,7 +4270,7 @@ render_section_40 :: () {
         "text",
         #string
             \\$ glosso compile --run bounds.glo 2>&1 | tail -2
-            \\bounds.glo:6:19: runtime check failed: array.bounds
+            \\project/bounds.glo:6:19: runtime check failed: array.bounds
             \\glosso: program exited with status 134
     );
     paragraph(
@@ -4616,7 +4661,9 @@ render_section_40 :: () {
             \\Floating-point types do not, because a float range has no natural
             \\step, so `0.0..1.0` is `error: no operator '..' for f64, f64`. Mixing
             \\bound types is an error too: `a..b` with `a: u8` and `b: s64` is
-            \\`error: no operator '..' for u8, s64`. The forms without a start,
+            \\`error: no operator '..' for u8, s64`. A `for` header is the
+            \\exception: there the second bound converts to the first's type (see
+            \\`while`, `for`, and Unrolled Loops). The forms without a start,
             \\`..b` and `..=b`, also need `RangeOrigin`, which says where they
             \\begin; it is zero for integers.
     );
@@ -5140,7 +5187,7 @@ render_section_42 :: () {
     );
     table_header(1, "Literal   —   Builds   —   Described in");
     table_row(2, "`.{ ... }`, `T.{ ... }`   |   A struct   |   this chapter");
-    table_row(3, "`.[ ... ]`   |   A fixed array, or a constant view   |   this chapter");
+    table_row(3, "`.[ ... ]`, `T.[ ... ]`   |   A fixed array, or a constant view   |   this chapter");
     table_row(4, "`.( ... )`   |   A tuple   |   Tuple Types");
     table_row(
         5,
@@ -5374,9 +5421,44 @@ render_section_42 :: () {
             \\`.[1, 2.5]` fixes `ssize` first. Literal Typing and Type Conversion
             \\describes how untyped numbers settle on a type.
     );
-    subheading(37, "Array literals for views");
     paragraph(
+        37,
+        #string,oneline
+            \\`T.[a, b, c]` writes the element type in front of the literal, as
+            \\`T.{ ... }` writes a struct's type. Every element takes `T` as its
+            \\context and the literal is a `[N]T`, so `u8.[1, 2, 255]` is a `[3]u8`
+            \\and `Pair.[]` an empty `[0]Pair`. `T` can be any type, including an
+            \\array type:
+    );
+    code_block(
         38,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\#import "Meta";
+            \\
+            \\Pair :: struct { a: s64; b: s64; }
+            \\
+            \\TABLE :: Pair.[.{ 1, 2 }, .{ 3, 4 }];
+            \\
+            \\main :: () {
+            \\    bytes := u8.[1, 2, 255];
+            \\    none := Pair.[];
+            \\    rows := [2]s32.[.[1, 2], .[3, 4]];
+            \\    print("{} {} {}\n", type_name(type_of(TABLE)), type_name(type_of(bytes)), type_name(type_of(none)));
+            \\    print("{} {} {}\n", TABLE[1].b, bytes[2], rows[1][0]);
+            \\}
+    );
+    code_block(
+        39,
+        "text",
+        #string
+            \\[2]Pair [3]u8 [0]Pair
+            \\4 255 3
+    );
+    subheading(40, "Array literals for views");
+    paragraph(
+        41,
         #string,oneline
             \\An array literal also initializes a view when every element is a
             \\compile-time constant. The elements are then placed in storage that
@@ -5387,7 +5469,7 @@ render_section_42 :: () {
             \\lasts until the end of the surrounding expression.
     );
     code_block(
-        39,
+        42,
         "glosso",
         #string
             \\#import "Io";
@@ -5408,7 +5490,7 @@ render_section_42 :: () {
             \\}
     );
     code_block(
-        40,
+        43,
         "text",
         #string
             \\60
@@ -5416,14 +5498,14 @@ render_section_42 :: () {
             \\10
     );
     code_block(
-        41,
+        44,
         "text",
         #string
             \\// total(.[x, x + 1])
             \\error: slice literals require constant elements; for run-time values pass a temporary array '&.[...]', or use a fixed array or an allocated dynamic array
     );
     note(
-        42,
+        45,
         #string,oneline
             \\The static storage behind a view literal is one array for the whole
             \\program, not a fresh copy per evaluation. A writable view, as in
@@ -5432,7 +5514,7 @@ render_section_42 :: () {
             \\fresh each time.
     );
     paragraph(
-        43,
+        46,
         #string,oneline
             \\A dynamic array declared in a procedure cannot be initialized from a
             \\literal at all; declare it empty and `push` the elements, which
@@ -5440,21 +5522,20 @@ render_section_42 :: () {
             \\procedure is lowered, so the message names it:
     );
     code_block(
-        44,
+        47,
         "text",
         #string
             \\// d: [..]s64 = .[1, 2];
             \\error: while lowering demanded function 'main': runtime array literals require a fixed array, Simd, or Matrix context
     );
-    subheading(45, "Mixing up the brackets");
+    subheading(48, "Mixing up the brackets");
     paragraph(
-        46,
+        49,
         #string,oneline
-            \\The two bracket forms are not interchangeable, and only `.{ }` has a
-            \\qualified spelling:
+            \\The two bracket forms are not interchangeable:
     );
     code_block(
-        47,
+        50,
         "text",
         #string
             \\// v: Vec2 = .[1, 2];
@@ -5463,14 +5544,14 @@ render_section_42 :: () {
             \\// a: [2]s64 = .{1, 2};
             \\error: struct literal needs a type
             \\
-            \\// a := s64.[1, 2];
-            \\error: unexpected token '.['
+            \\// a: [2]s64 = s32.[1, 2];
+            \\error: array literal of s32 cannot initialize [2]s64, whose elements are s64
             \\
             \\// v: Simd(f32, 4) = .[1, 2, 3, 4];
             \\error: ordinary array literal .[...] cannot initialize Simd(f32, 4); use #simd .[...]
     );
     paragraph(
-        48,
+        51,
         #string,oneline
             \\A literal is a temporary value. Its fields can be read directly, as
             \\in `Vec2.{ 3, 4 }.x`, but it has no address: `&Vec2.{ 1, 2 }` is

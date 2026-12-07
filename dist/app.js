@@ -91,7 +91,7 @@ const manualSidebarGroups = [
   { title: "Memory and Ownership", sections: [70, 71, 72, 73, 74, 75] },
   { title: "Concurrency", sections: [76, 77, 78] },
   { title: "Metaprogramming", sections: [79, 80, 81, 82, 83] },
-  { title: "Platforms and Interop", sections: [84, 85, 86, 87, 88, 89, 90, 91] },
+  { title: "Platforms and Interop", sections: [84, 85, 86, 87, 88, 89, 98, 90, 91] },
   { title: "Appendices", sections: [92, 93, 94, 95, 96, 97] },
 ];
 

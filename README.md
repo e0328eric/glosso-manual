@@ -1,18 +1,18 @@
 # Glosso Manual
 
-This is the English manual for the gloqbe-based compiler in `../glosso-qbe`. The tutorial starts with a runnable Glosso program and ends with a word-frequency counter. The reference covers language rules, memory and concurrency, compile-time programming, and the native toolchain. The standard-library pages are generated from the same checkout's `std/` sources.
+This is the English manual for the gloqbe-based compiler in `../glosso`. The tutorial starts with a runnable Glosso program and ends with a word-frequency counter. The reference covers language rules, memory and concurrency, compile-time programming, and the native toolchain. The standard-library pages are generated from the same checkout's `std/` sources.
 
 The site renders with Glosso and Clay in freestanding WebAssembly. The language manual opens at `#/manual`. The standard library opens at `#/std`. Press `/` or Ctrl/Command+K to search chapters, declarations and function signatures.
 
 ## Build the site
 
-Keep `glosso-qbe` and `glosso-manual` beside each other. The following commands run from the manual repository, using the compiler built in the sibling checkout. Its build instructions are in `../glosso-qbe/README.md`. Use the same version of the compiler and library for the outer build, nested compilations and reference extraction.
+Keep `glosso` and `glosso-manual` beside each other. The following commands run from the manual repository, using the compiler built in the sibling checkout. Its build instructions are in `../glosso/README.md`. Use the same version of the compiler and library for the outer build, nested compilations and reference extraction.
 
 ### Windows PowerShell
 
 ```powershell
-$compiler = (Resolve-Path ../glosso-qbe/build/bin/glosso.exe).Path
-$env:GLOSSO_STD = (Resolve-Path ../glosso-qbe/std).Path
+$compiler = (Resolve-Path ../glosso/build/bin/glosso.exe).Path
+$env:GLOSSO_STD = (Resolve-Path ../glosso/std).Path
 & $compiler compile --cache-dir build/cache first.glo -- gen-reference $env:GLOSSO_STD
 & $compiler compile --cache-dir build/cache first.glo -- build
 ```
@@ -20,8 +20,8 @@ $env:GLOSSO_STD = (Resolve-Path ../glosso-qbe/std).Path
 ### Linux shell
 
 ```sh
-compiler=../glosso-qbe/build/bin/glosso
-export GLOSSO_STD="$(cd ../glosso-qbe/std && pwd)"
+compiler=../glosso/build/bin/glosso
+export GLOSSO_STD="$(cd ../glosso/std && pwd)"
 "$compiler" compile --cache-dir build/cache first.glo -- gen-reference "$GLOSSO_STD"
 "$compiler" compile --cache-dir build/cache first.glo -- build
 ```
@@ -49,11 +49,12 @@ GitHub Pages deploys the committed `dist/` directory. Rebuilding the local site 
 | Inline Assembly, Object Files, and Intrinsics | Bind Glosso values in `#asm`, assemble a standalone source file and link it to C. |
 | Target Triples and Cross Builds | Choose an ABI and inspect a COFF, ELF or Wasm object. |
 | Freestanding and WebAssembly Programs | Run a WASI command or instantiate a freestanding module in JavaScript. |
+| Android Apps | Build and sign an APK without the Android SDK, install it with `adb`, and handle the app's window and input events. |
 | Compiling C and Building Archives | Preprocess, compile and link C with `glosso cc`, inspect an archive and compile Windows resources. |
 
 ## Edit the manual
 
-The 98 chapter titles and their stable route indexes live in `src/section_catalog.glo`. The corresponding `render_section_N` procedures are grouped in `src/sections_*.glo`. Keep those names and the numbers used in `app.js` in sync when adding or moving chapters. Primitive-type links use the titles in `reference-links.js`.
+The 99 chapter titles and their stable route indexes live in `src/section_catalog.glo`. The corresponding `render_section_N` procedures are grouped in `src/sections_*.glo`. Keep those names and the numbers used in `app.js` in sync when adding or moving chapters. A new chapter takes the next free index, so existing routes keep working; `section_at` and `section_position` in the same file place it in the reading order that the index page and the previous/next buttons follow, and `manualSidebarGroups` in `app.js` places it in the sidebar. Primitive-type links use the titles in `reference-links.js`.
 
 Use the existing Clay primitives for paragraphs, subheadings, notes, tables and code blocks. Backticks mark inline code. Chapter code is written as a Glosso multiline string. Give a multi-file example a first-line filename such as `// geometry.glo` or `// sample.h`. Put expected stdout in the following `text` block. Mark an intentional nonzero exit with a line such as `// Exit: 2` in the example. A transcript starting with `$ ` can show shell commands and output together.
 
