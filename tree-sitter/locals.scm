@@ -49,20 +49,97 @@
   name: (identifier) @local.definition)
 (for_statement
   index: (identifier) @local.definition)
-(pattern_binding
-  name: (identifier) @local.definition)
-(pointer_pattern
-  name: (identifier) @local.definition)
+
+; Pattern bindings. A pattern is an expression in this grammar, so these are
+; the shapes that bind for certain: a bare name tested, bound or quoted by
+; `#pattern`, `?name` and `*name`, `name @ p`, and a payload argument such as
+; `.Some(x)`. A bare `case NAME;` is left out: it may name a constant.
+(pattern_arm
+  pattern: (identifier) @local.definition)
+(pattern_binding_expression
+  pattern: (identifier) @local.definition)
+(pattern_quote_expression
+  pattern: (identifier) @local.definition)
+(pattern_arm
+  pattern: (unary_expression
+    argument: (identifier) @local.definition))
+(pattern_binding_expression
+  pattern: (unary_expression
+    argument: (identifier) @local.definition))
+(pattern_quote_expression
+  pattern: (unary_expression
+    argument: (identifier) @local.definition))
+(pattern_case_clause
+  value: (unary_expression
+    argument: (identifier) @local.definition))
+(pattern_arm
+  pattern: (postfix_expression
+    arguments: (argument_list (identifier) @local.definition)))
+(pattern_binding_expression
+  pattern: (postfix_expression
+    arguments: (argument_list (identifier) @local.definition)))
+(pattern_quote_expression
+  pattern: (postfix_expression
+    arguments: (argument_list (identifier) @local.definition)))
+(pattern_case_clause
+  value: (postfix_expression
+    arguments: (argument_list (identifier) @local.definition)))
+((pattern_arm
+  pattern: (binary_expression
+    left: (identifier) @local.definition
+    operator: (operator) @_bind))
+  (#eq? @_bind "@"))
+((pattern_quote_expression
+  pattern: (binary_expression
+    left: (identifier) @local.definition
+    operator: (operator) @_bind))
+  (#eq? @_bind "@"))
+((pattern_case_clause
+  value: (binary_expression
+    left: (identifier) @local.definition
+    operator: (operator) @_bind))
+  (#eq? @_bind "@"))
 
 ; Resolve value uses, keeping member names out of the local value namespace.
 [
   (_expression/identifier)
   (_expression/code_splice_identifier)
   (_expression/non_hygienic_identifier)
-  (_pattern/code_splice_identifier)
-  (_pattern/non_hygienic_identifier)
   (self_expression)
 ] @local.reference
+
+; A prefix operator's operand, and the operands read the same way, bypass the
+; expression supertype.
+(unary_expression
+  argument: [
+    (identifier)
+    (code_splice_identifier)
+    (non_hygienic_identifier)
+  ] @local.reference)
+(cast_expression
+  value: [
+    (identifier)
+    (code_splice_identifier)
+    (non_hygienic_identifier)
+  ] @local.reference)
+(run_expression
+  value: [
+    (identifier)
+    (code_splice_identifier)
+    (non_hygienic_identifier)
+  ] @local.reference)
+(range_expression
+  end: [
+    (identifier)
+    (code_splice_identifier)
+    (non_hygienic_identifier)
+  ] @local.reference)
+(constant_pattern
+  value: [
+    (identifier)
+    (code_splice_identifier)
+    (non_hygienic_identifier)
+  ] @local.reference)
 
 ; Postfix bases bypass the expression supertype.
 (postfix_expression
@@ -90,18 +167,11 @@
     (non_hygienic_identifier)
   ] @local.reference)
 (postfix_expression
-  scope: [
-    (identifier)
-    (code_splice_identifier)
-    (non_hygienic_identifier)
-  ] @local.reference)
-(postfix_expression
   type: [
     (identifier)
     (code_splice_identifier)
     (non_hygienic_identifier)
   ] @local.reference)
-(qualified_operator scope: (identifier) @local.reference)
 (using_statement name: (identifier) @local.reference)
 (asm_output_operand target: (identifier) @local.reference)
 (structured_asm_output_operand target: (identifier) @local.reference)
