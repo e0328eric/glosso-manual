@@ -92,14 +92,14 @@ try {
   stage("84:14", "c", "client.c");
   transcript("84:15");
 
-  stage("86:20", "asm", "answer.s");
-  stage("86:22", "c", "check.c");
+  stage("86:21", "asm", "answer.s");
+  stage("86:23", "c", "check.c");
   const crossX86 = process.arch !== "x64";
-  transcript("86:23", crossX86);
+  transcript("86:24", crossX86);
   if (crossX86) checkElf("check.exe", 62, 2);
 
   // Make the documented assembler reject one deliberately unknown mnemonic.
-  const invalid = blockAt("86:20", "asm").replace("mov eax, 42", "invalid_instruction eax, 42");
+  const invalid = blockAt("86:21", "asm").replace("mov eax, 42", "invalid_instruction eax, 42");
   writeFileSync(join(work, "invalid.s"), invalid);
   const rejected = run(compiler, ["cc", "--target=x86_64-windows-msvc", "-c", "invalid.s", "-o", "invalid.o"]);
   assert.notEqual(rejected.status, 0, "Invalid instruction assembled successfully");
