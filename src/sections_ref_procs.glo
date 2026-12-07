@@ -1649,17 +1649,18 @@ render_section_54 :: () {
             \\
             \\UNUSED :: #comptime ignore_value(1 / 0);    // 1 / 0 is never evaluated
             \\USED :: #comptime double_value(21);
-            \\CALL_VALID :: #require { choose_constant(false, 1 / 0); };
+            \\// choose_constant(false, 1 / 0) is an error: the argument is required
+            \\// while the call is specialized.
             \\
             \\main :: () {
-            \\    print("{} {} {}\n", UNUSED, USED, CALL_VALID);
+            \\    print("{} {}\n", UNUSED, USED);
             \\}
     );
     code_block(
         46,
         "text",
         #string
-            \\7 42 false
+            \\7 42
     );
     paragraph(
         47,
@@ -1950,7 +1951,7 @@ render_section_54 :: () {
             \\
             \\identity :: (T: type, value: T) -> T { return value; }
             \\
-            \\filled :: (T: type, value: s64) -> [3]T {
+            \\filled :: (T: type, value: s64) -> [3]T where Cast(s64, T) {
             \\    out: [3]T;
             \\    for 0..3 out[it] = cast(T) value;
             \\    return out;
@@ -1958,7 +1959,7 @@ render_section_54 :: () {
             \\
             \\byte_count :: (#comptime T: type, count: s64) -> s64 { return size_of(T) * count; }
             \\
-            \\convert :: (value: s64, Target := f64) -> Target { return cast(Target) value; }
+            \\convert :: (value: s64, Target := f64) -> Target where Cast(s64, Target) { return cast(Target) value; }
             \\
             \\main :: () {
             \\    n := 7;
@@ -2334,7 +2335,7 @@ render_section_55 :: () {
             \\
             \\same :: (value: $T) -> T { return value; }
             \\zero :: () -> $R { value: R; return value; }
-            \\convert :: (value: $T) -> $R { return cast(R) value; }
+            \\convert :: (value: $T) -> $R where Cast(T, R) { return cast(R) value; }
             \\
             \\main :: () {
             \\    print("{}\n", type_name(type_of(same(s16, 3))));
@@ -2445,7 +2446,7 @@ render_section_55 :: () {
             \\#import "Io";
             \\#import "Meta";
             \\
-            \\describe :: (value: $T) -> str {
+            \\describe :: (value: $T) -> str where Reflect(T) {
             \\    #if Is_Float(T) return "a float";
             \\    else #if Is_Integer(T) return "an integer";
             \\    else return type_name(T);
@@ -2581,7 +2582,7 @@ render_section_55 :: () {
             \\hidden :: (x: $T) -> str where !Show(T) { return "(hidden)"; }
             \\number :: (x: $T) -> str where Is_Integer(T) || Is_Float(T) { return "number"; }
             \\
-            \\label :: (x: $T) -> str {
+            \\label :: (x: $T) -> str where Reflect(T) {
             \\    #if Show(T) return tprint("<{}>", x);
             \\    else return "(hidden)";
             \\}
@@ -2614,12 +2615,12 @@ render_section_55 :: () {
     paragraph(
         55,
         #string,oneline
-            \\A generic body is fully checked only for each set of types it is
-            \\called with, as described above. In addition, the compiler checks
-            \\every operator that the body applies to a type parameter against the
-            \\typeclasses named in the procedure's `where` clauses, once, at the
-            \\declaration. An operator that those typeclasses do not provide draws
-            \\a warning, even when the procedure is never called:
+            \\A generic body is checked once, at its declaration, against what its
+            \\`where` clauses promise, as Rust and Haskell check generic code: each
+            \\type parameter stands for any type the clauses admit. An operator, a
+            \\member or a call that the clauses do not promise is an error, even
+            \\when the procedure is never called. The calls then compile the body
+            \\for their own types, as described above:
     );
     code_block(
         56,
@@ -2639,29 +2640,32 @@ render_section_55 :: () {
         57,
         "text",
         #string
-            \\$ glosso compile --run total.glo
+            \\$ glosso compile total.glo
             \\glosso: compile total.glo (target=x86_64-pc-linux-gnu)
-            \\warning: no '+' for <T>: the where-clause only provides Show
+            \\error: no '+' for T: the where-clause only provides Show
             \\  --> total.glo:4:14
             \\  |
             \\4 |     return a + b;
             \\  |              ^
-            \\note: reported at the definition; add the class to the 'where' clause
-            \\glosso: link total (target=x86_64-pc-linux-gnu, -O1)
-            \\glosso: done total  (backend=exe, target=x86_64-pc-linux-gnu, -O1)
-            \\5
+            \\note: this generic body is checked once, at its definition, against what its 'where' clause promises
+            \\  --> total.glo:3:1
+            \\  |
+            \\3 | total :: (a: $T, b: T) -> T where Show(T) {
+            \\  | ^^^^^
+            \\help: '+' belongs to the class Add: add `where Add(T, T)` to the declaration
     );
     paragraph(
         58,
         #string,oneline
-            \\The program still compiles and runs, because `s64` has `+`; the
-            \\warning says that the clause does not promise it. A procedure without
-            \\any `where` clause gets the same warning, ending in "provides
-            \\nothing". The fix is to name the typeclass that owns the operator:
+            \\The program does not compile, although `s64`, the type of the call,
+            \\has `+`: the clause does not promise it. A procedure without any
+            \\`where` clause gets the same error, ending in "provides nothing". The
+            \\fix is to name the typeclass that owns the operator:
             \\`Add(T, T)` for `+`, `PartialEq(T, T)` for `==`, `PartialOrd(T, T)`
             \\for `<` and the other comparisons, or `Num(T)`, which covers `+`,
-            \\`-`, `*` and negation. Operator Declarations describes the
-            \\typeclasses behind the operators.
+            \\`-`, `*`, negation and integer literals. A member is promised by a
+            \\class's requirement block (Requirements, below). Operator
+            \\Declarations describes the typeclasses behind the operators.
     );
     code_block(
         59,
@@ -2689,15 +2693,15 @@ render_section_55 :: () {
     paragraph(
         61,
         #string,oneline
-            \\The check reports only what it can prove. A test in a `where` clause
-            \\that is not a typeclass test, such as a `Meta` predicate, promises
-            \\nothing the check can see, so it stays silent about the type parameters
-            \\that test mentions and still reports the others. A `#require` block is a
-            \\promise the check can read: the operators it applies, written in the
-            \\clause or in a `#concept` class the clause names, are provided. In the
-            \\true branch of `#if Add(T, T)` the class tested is evidence as well.
-            \\Calls, field accesses and other uses that are not operators are left to
-            \\the check of each copy.
+            \\The check uses every promise the clauses make. A `Meta` predicate is a
+            \\fact the body may assume: `where Is_Integer(T)` confines `T` to the
+            \\integer types, a closed family, so what the body does with such a `T`
+            \\is checked for each member when a call compiles it, as if each had an
+            \\instance of its own. A `#require` block promises the operators and
+            \\members it uses, written in the clause or in a class the clause names.
+            \\Asking about a type parameter with `#if` is a type case, which needs
+            \\`Reflect(T)` in the clause; in the true branch of `#if Add(T, T)` the
+            \\class tested is evidence.
     );
     code_block(
         62,
@@ -2711,11 +2715,11 @@ render_section_55 :: () {
             \\    return "ok";
             \\}
             \\
-            \\total :: (a: $T, b: $U) -> T where Show(T) && Is_Numeric(U) {
-            \\    return a - a;
+            \\halve :: (a: $T) -> T where Is_Integer(T) {
+            \\    return a / 2;
             \\}
             \\
-            \\label :: (value: $T) -> str {
+            \\label :: (value: $T) -> str where Reflect(T) {
             \\    #if Add(T, T) {
             \\        doubled := value + value;
             \\        return "adds";
@@ -2724,44 +2728,35 @@ render_section_55 :: () {
             \\}
             \\
             \\main :: () {
-            \\    print("{} {} {}\n", describe(1), total(3, 4), label(5));
+            \\    print("{} {} {}\n", describe(1), halve(9), label(5));
             \\}
     );
     code_block(
         63,
         "text",
         #string
-            \\$ glosso compile --run precheck.glo
-            \\glosso: compile precheck.glo (target=x86_64-pc-linux-gnu)
-            \\warning: no '-' for <T>: the where-clause only provides Show
-            \\  --> precheck.glo:10:14
-            \\   |
-            \\10 |     return a - a;
-            \\   |              ^
-            \\note: reported at the definition; add the class to the 'where' clause
-            \\glosso: link precheck (target=x86_64-pc-linux-gnu, -O1)
-            \\glosso: done precheck  (backend=exe, target=x86_64-pc-linux-gnu, -O1)
-            \\ok 0 adds
+            \\ok 4 adds
     );
     paragraph(
         64,
         #string,oneline
-            \\`describe` is not reported: its clause is satisfied by a test the check
-            \\cannot read. `total` is reported for `T` alone, because only `U` is
-            \\under a `Meta` predicate. `label` subtracts nothing outside its `#if
-            \\Add(T, T)` branch.
+            \\`describe` uses nothing of its value. `halve` divides a `T` that
+            \\`Is_Integer` confines to the integer types; the division is checked
+            \\for `s64` when `halve(9)` compiles it. `label` tests `Add(T, T)`
+            \\under `Reflect(T)`, and its true branch adds with the class it tested.
     );
-    subheading(65, "`#require`");
+    subheading(65, "Requirements: `#require` in a class");
     paragraph(
         66,
         #string,oneline
-            \\`#require` asks the compiler whether some code would type-check. It
-            \\takes a block, checks its statements in the current scope, and is
-            \\replaced by the compile-time constant `true` if they all pass and
-            \\`false` if any fails. The code is checked and then discarded; it is
-            \\never run, at compile time or at run time. The same block written in a
-            \\typeclass body is a requirement every witness of the class meets
-            \\(Typeclass Declarations and Instances).
+            \\`#require` states what code must type-check for a type. It is written
+            \\in a class body, and every instance of the class meets it: an instance
+            \\over concrete types is checked where it is declared, as Rust checks an
+            \\impl against its trait (Typeclass Declarations and Instances). A
+            \\requirement holds for a type only through an instance, so `#require` is
+            \\no expression of its own: `#require { ... }` outside a class is an
+            \\error that asks for a class. The code is checked and then discarded; it
+            \\is never run.
     );
     code_block(
         67,
@@ -2777,42 +2772,39 @@ render_section_55 :: () {
             \\    '+' :: (a: Vec, b: Vec) -> Vec { return .{ a.x + b.x, a.y + b.y }; }
             \\}
             \\
-            \\VEC_ADDS :: #require { p, q: Vec; p + q; };
-            \\PLAIN_ADDS :: #require { p, q: Plain; p + q; };
+            \\Addable :: typeclass(T: type) { #require(p: T, q: T) { r: T = p + q; } }
+            \\Vec ::: instance Addable {}
             \\
-            \\calls := 0;
-            \\count :: () -> s64 { calls += 1; return calls; }
+            \\double :: (v: $T) -> T where Addable(T) { return v + v; }
             \\
             \\main :: () {
-            \\    has_x := #require { v: Vec; v.x; count(); };
-            \\    has_z := #require { v: Vec; v.z; };
-            \\    print("{} {}\n", VEC_ADDS, PLAIN_ADDS);
-            \\    print("{} {} calls={}\n", has_x, has_z, calls);
+            \\    v := double(Vec.{ 1, 2 });
+            \\    print("{} {} {}\n", Addable(Vec), Addable(Plain), v.y);
             \\}
     );
     code_block(
         68,
         "text",
         #string
-            \\true false
-            \\true false calls=0
+            \\true false 4
     );
     note(
         69,
         #string,oneline
             \\`#require` was spelled `#meaningful` before the generic-constraints
             \\change of 2026-12-06. The old spelling is now `error: unexpected
-            \\directive 'meaningful'`.
+            \\directive 'meaningful'`. The expression form `#require { ... }` of
+            \\that change was removed the next day.
     );
     subheading(70, "Type-field requirements with `T,,foo`");
     paragraph(
         71,
         #string,oneline
-            \\When `T` is a type, `#require { T,,foo; }` tests whether `foo` is an
+            \\In a requirement, `T,,foo` with `T` a type requires that `foo` is an
             \\accessible field of that type. It does not construct a value of `T`, so
-            \\no initializer is needed. A missing or inaccessible field makes the
-            \\probe `false`. The requirement has no runtime value and is valid only
-            \\inside `#require`. It can constrain a generic procedure through `where`:
+            \\no initializer is needed. It has no runtime value and is valid only
+            \\inside `#require`. A class with such a requirement constrains a generic
+            \\procedure through `where`:
     );
     code_block(
         72,
@@ -2823,16 +2815,16 @@ render_section_55 :: () {
             \\With_Foo :: struct { foo: s64; }
             \\Without_Foo :: struct { bar: s64; }
             \\
-            \\read_foo :: (value: $T) -> s64
-            \\where #require { T,,foo; } {
+            \\Has_Foo :: typeclass(T: type) { #require(v: T) { T,,foo; n: s64 = v.foo; } }
+            \\With_Foo ::: instance Has_Foo {}
+            \\
+            \\read_foo :: (value: $T) -> s64 where Has_Foo(T) {
             \\    return value.foo;
             \\}
             \\
             \\main :: () {
-            \\    present := #require { With_Foo,,foo; };
-            \\    absent := #require { Without_Foo,,foo; };
             \\    record: With_Foo = .{ .foo = 42 };
-            \\    print("{} {} {}\n", present, absent, read_foo(record));
+            \\    print("{} {} {}\n", Has_Foo(With_Foo), Has_Foo(Without_Foo), read_foo(record));
             \\}
     );
     code_block(
@@ -2845,7 +2837,7 @@ render_section_55 :: () {
         74,
         #string,oneline
             \\The left side may also be a qualified type or a type-producing call, as
-            \\in `Module.Record,,foo` or `Box(s64),,foo`. The probe tests field
+            \\in `Module.Record,,foo` or `Box(s64),,foo`. The requirement tests field
             \\presence; using that field must still satisfy ordinary type rules. When
             \\the left side names a function, `worker,,entry` instead denotes its
             \\nonlocal label, just as `worker,,'entry` does. The compiler resolves the
@@ -2855,20 +2847,19 @@ render_section_55 :: () {
     paragraph(
         75,
         #string,oneline
-            \\Variables declared in the block exist only inside it. Without braces,
-            \\`#require` takes a single operand and binds as tightly as a unary
-            \\operator: `#require v.x == 3` is `(#require v.x) == 3`, which compares a
-            \\`bool` with a number. Write `#require { v.x == 3; }` to probe the whole
-            \\comparison.
+            \\Variables declared in the block exist only inside it. A typed
+            \\requirement - `n: s64 = v.foo;`, `r: T = p + q;` - also promises its
+            \\result to a generic body under the class: `value.foo` in `read_foo` is
+            \\an `s64` there, and `v + v` in `double` is a `T`.
     );
     paragraph(
         76,
         #string,oneline
-            \\A probe tests the code that a body actually writes, while a typeclass
-            \\test asks whether an instance exists. They can disagree. A `distinct`
+            \\A class with a requirement holds only for the types given an instance,
+            \\while a class's instances can also cover a whole family. A `distinct`
             \\type without derived operators (see Nominal Types with `distinct`) has
-            \\no `+` of its own, but the standard `Show` instance for floating point
-            \\covers it:
+            \\no `+` of its own, so an `Addable` instance for it would be rejected,
+            \\but the standard `Show` instance for floating point covers it:
     );
     code_block(
         77,
@@ -2878,8 +2869,10 @@ render_section_55 :: () {
             \\
             \\Meters :: distinct f64;
             \\
+            \\Addable :: typeclass(T: type) { #require(a: T, b: T) { a + b; } }
+            \\
             \\SHOWS :: Show(Meters);
-            \\ADDS :: #require { a, b: Meters; a + b; };
+            \\ADDS :: Addable(Meters);
             \\
             \\main :: () {
             \\    print("{} {}\n", SHOWS, ADDS);
@@ -2894,12 +2887,10 @@ render_section_55 :: () {
     paragraph(
         79,
         #string,oneline
-            \\A probe can test what no typeclass expresses, such as the presence of a
-            \\field or a call to an ordinary procedure. In a `where` clause, a probe
-            \\may be written directly and sees the procedure's parameters. To give it
-            \\a name, make it the requirement of a `#concept` class: the class holds
-            \\for every type the block type-checks for, needs no instance, and is
-            \\tested like any other class (Typeclass Declarations and Instances).
+            \\A requirement can ask for what no other class expresses, such as a
+            \\field. `either` below asks which of two classes holds - a type case - so
+            \\its `where` also gives `Reflect(T)` (Generic Procedures and `where`
+            \\Clauses); in the `else` branch, the other class holds:
     );
     code_block(
         80,
@@ -2910,14 +2901,16 @@ render_section_55 :: () {
             \\Left :: struct { left: s64; }
             \\Right :: struct { right: s64; }
             \\
-            \\Has_Left :: typeclass(T: type) #concept { #require { T,,left; } }
-            \\Has_Right :: typeclass(T: type) #concept { #require { T,,right; } }
+            \\Has_Left :: typeclass(T: type) { #require(v: T) { n: s64 = v.left; } }
+            \\Has_Right :: typeclass(T: type) { #require(v: T) { n: s64 = v.right; } }
+            \\Left ::: instance Has_Left {}
+            \\Right ::: instance Has_Right {}
             \\
             \\read_left :: (v: $T) -> s64 where Has_Left(T) {
             \\    return v.left;
             \\}
             \\
-            \\either :: (v: $T) -> s64 where Has_Left(T) || Has_Right(T) {
+            \\either :: (v: $T) -> s64 where (Has_Left(T) || Has_Right(T)) && Reflect(T) {
             \\    #if Has_Left(T) return v.left;
             \\    else return v.right;
             \\}
@@ -2937,9 +2930,9 @@ render_section_55 :: () {
     paragraph(
         82,
         #string,oneline
-            \\A failed probe in a `where` clause gives `constraint failed` with the
-            \\block's reason, and a class that does not hold says why, step by step.
-            \\On a terminal the reasons are drawn as a tree under the first note:
+            \\A class that does not hold says why, step by step, and an instance that
+            \\does not meet a requirement is rejected where it is declared. On a
+            \\terminal the reasons are drawn as a tree under the first note:
     );
     code_block(
         83,
@@ -2948,35 +2941,33 @@ render_section_55 :: () {
             \\// read_left(r), as above
             \\error: constraint failed for read_left
             \\note: 'Has_Left(Right)' does not hold
-            \\  └─ the implicit witness does not meet the requirement at main.glo:6: no field 'left' in 'Right'
-            \\// read_left(r) with `where #require { T,,left; }` written on line 9
-            \\error: constraint failed for read_left
-            \\note: the #require block at main.glo:9 is not met: no field 'left' in 'Right'
+            \\  └─ no instance matches
+            \\// Right ::: instance Has_Left {}
+            \\error: instance 'Right :: Has_Left' does not meet a requirement of its class
+            \\note: this #require block is not met: no field 'left' in 'Right'
     );
     paragraph(
         84,
         #string,oneline
-            \\In `#assert`, the compiler prints the block's first error (see `#if`,
-            \\`#assert`, and `#compile_error`):
+            \\In `#assert`, a class that does not hold gives its reasons too (see
+            \\`#if`, `#assert`, and `#compile_error`):
     );
     code_block(
         85,
         "text",
         #string
-            \\// #assert #require { p, q: Plain; p + q; }, "Plain does not support +";
+            \\// #assert Addable(Plain), "Plain does not support +";
             \\error: assertion failed: Plain does not support +
-            \\note: the #require block does not typecheck for these types
-            \\note: no operator '+' for Plain, Plain
+            \\note: 'Addable(Plain)' does not hold
+            \\note: - no instance matches
     );
     paragraph(
         86,
         #string,oneline
-            \\Nothing a probe does survives it. Generic procedures that it
-            \\instantiates are not compiled into the program unless real code calls
-            \\them too, and an error raised inside it, including one from
-            \\`#compile_error`, only makes the answer `false`. A generic procedure
-            \\that rejects unsuitable types with `#compile_error` can therefore still
-            \\be asked about:
+            \\A generic procedure may reject the types it cannot serve with
+            \\`#compile_error`. It asks about its type parameter, a type case, so its
+            \\`where` gives `Reflect(T)`; a class answers about a type without running
+            \\the procedure:
     );
     code_block(
         87,
@@ -2984,18 +2975,18 @@ render_section_55 :: () {
         #string
             \\#import "Io";
             \\
-            \\strict_left :: (v: $T) -> s64 {
-            \\    #if !#require { v.left; } #compile_error "needs a left field";
-            \\    return v.left;
-            \\}
-            \\
+            \\Has_Left :: typeclass(T: type) { #require(v: T) { n: s64 = v.left; } }
             \\Left :: struct { left: s64; }
+            \\Left ::: instance Has_Left {}
             \\
-            \\WORKS_FOR_S64 :: #require { n: s64; strict_left(n); };
+            \\strict_left :: (v: $T) -> s64 where Reflect(T) {
+            \\    #if !Has_Left(T) #compile_error "needs a left field";
+            \\    else return v.left;
+            \\}
             \\
             \\main :: () {
             \\    l: Left = .{ 4 };
-            \\    print("{} {}\n", WORKS_FOR_S64, strict_left(l));
+            \\    print("{} {}\n", Has_Left(s64), strict_left(l));
             \\}
     );
     code_block(
@@ -3724,71 +3715,152 @@ render_section_56 :: () {
             \\`(s64) -> s64` variable is `error: lambda return type is str, but
             \\the expected type is s64`.
     );
-    subheading(36, "No captures");
+    subheading(36, "Captures");
     paragraph(
         37,
         #string,oneline
             \\A lambda can use what exists independently of any call: top-level
-            \\constants, global variables, procedures and types. It cannot use
-            \\the local variables or parameters of the procedure it is written
-            \\in. A lambda is a plain code pointer, and there is no place in it to
-            \\carry a copy of a local. A local procedure has the same restriction
-            \\(see Procedure Declarations and Arguments).
+            \\constants, global variables, procedures and types. To use a local
+            \\variable or a parameter of the procedure it is written in, the
+            \\lambda names it in a capture list, `#capture(...)`, written after
+            \\the parameters and the result type. Captures work as C++ lambda
+            \\captures do:
     );
+    table_header(38, "Capture   —   What the closure holds   —   The name in the body");
+    table_row(39, "`x`   |   A copy, made when the lambda is evaluated   |   The copy; read-only unless the lambda is `#mutable`");
+    table_row(40, "`&x`   |   A pointer to `x`   |   `x` itself; writes reach the variable");
+    table_row(41, "`n = e`   |   The value of `e`, computed once   |   A new name");
+    table_row(42, "`#self`, `&#self`   |   The receiver, or a pointer to it   |   `#self`");
+    table_row(43, "`=`, `&`   |   Every other local the body uses, copied or pointed at   |   As for `x` and `&x`");
     code_block(
-        38,
+        44,
         "glosso",
         #string
             \\#import "Io";
             \\
-            \\SCALE :: 10;
-            \\offset := 3;
-            \\
             \\main :: () {
-            \\    scaled := |x: s64| x * SCALE + offset;
-            \\    print("{}\n", scaled(4));
-            \\    offset = 5;
-            \\    print("{}\n", scaled(4));
+            \\    limit: s64 = 10;
+            \\    total: s64 = 0;
+            \\    below := |x: s64| -> bool #capture(limit, &total) {
+            \\        total += x;
+            \\        return x < limit;
+            \\    };
+            \\    print("{} {} {}\n", below(3), below(20), total);
+            \\    start: s64 = 10;
+            \\    next := || -> s64 #capture(n = start) #mutable { n += 1; return n; };
+            \\    print("{} {} {}\n", next(), next(), next());
+            \\    copy := next;
+            \\    print("{} {}\n", copy(), next());
             \\}
     );
     code_block(
-        39,
+        45,
         "text",
         #string
-            \\43
-            \\45
+            \\true false 23
+            \\11 12 13
+            \\14 14
     );
     paragraph(
-        40,
+        46,
         #string,oneline
-            \\The global is read when the lambda runs, so the second call sees the
-            \\new value. Reading a local is an error. With a block body the
-            \\compiler says what happened; with an expression body the name is
-            \\not found:
+            \\The value of a capturing lambda is a closure: an anonymous struct with
+            \\one field per capture, made without a heap allocation. Copying a
+            \\closure copies its captures, so `copy` above goes on from 13 on its
+            \\own. As with C++'s `mutable`, only a `#mutable` lambda may change its
+            \\copies (`error: 'n' is captured by copy, and a lambda changes its
+            \\copies only when it is #mutable`), and a `#mutable` closure held in a
+            \\constant cannot be called. A lambda made in a loop copies each
+            \\iteration's values.
+    );
+    paragraph(
+        47,
+        #string,oneline
+            \\Using a local that the list does not name is an error that shows
+            \\both fixes:
     );
     code_block(
-        41,
+        48,
         "text",
         #string
-            \\// limit := 10;  f := |x: s64| -> bool { return x < limit; };
-            \\error: lambda captures local 'limit', but captured closures are not supported
-            \\help: pass the value as an explicit callback or context argument
-            \\
-            \\// limit := 10;  f := |x: s64| x < limit;
-            \\error: unbound 'limit'
+            \\// limit := 10;  f := |x: s64| -> bool #capture() { return x < limit; };
+            \\error: lambda uses the local 'limit', which is not in its capture list
+            \\help: copy it into the lambda: `#capture(limit)`
+            \\help: or point at it to change it: `#capture(&limit)`
     );
     paragraph(
-        42,
+        49,
         #string,oneline
-            \\The usual remedy is an extra parameter: a procedure that calls a
-            \\callback passes it the data it needs along with each element, and
-            \\the lambda receives that data as an argument. Inside an inherent
-            \\method, a lambda cannot use the method's `#self` either (`error:
-            \\#self requires a receiver parameter in an inherent method`).
+            \\Naming a constant or a global in the list is an error, because the
+            \\lambda sees it anyway; so is naming a parameter of the lambda or a
+            \\local the lambda declares. A listed capture that the body never uses
+            \\is a warning. In an inherent method, `#capture(#self)` copies the
+            \\receiver (for a `*#self` method, the pointer); without it, `#self` in
+            \\the lambda is `error: lambda uses #self, which is not in its capture
+            \\list`. A local procedure cannot capture; write a lambda instead.
     );
-    subheading(43, "Lambdas and named procedures together");
+    subheading(50, "Closures as values");
     paragraph(
-        44,
+        51,
+        #string,oneline
+            \\A closure is not a function pointer: passing one where `(s64) -> s64`
+            \\is expected is `error: a lambda with a capture list cannot become the
+            \\function pointer type (s64) -> s64`. A procedure takes a closure
+            \\through a binder whose pattern is a procedure type, `visit: $F/((s64)
+            \\-> void)`. The closure matches by its call signature, the procedure
+            \\gets an instance for each closure type, and each call is a direct
+            \\call. A capturing lambda passed straight to such a parameter takes
+            \\the types it leaves out from the pattern. Elsewhere a capturing
+            \\lambda without parameter types is generic: each list of argument
+            \\types it is called with, or the pattern of a binder it is passed to,
+            \\makes its code, as C++14 `auto` parameters do. A procedure returns a
+            \\closure through a result binder that its body decides, `-> $F/((s64)
+            \\-> s64)`, as C++ deduces `auto`. A closure that is a value only, such
+            \\as a call's result, can be called at once.
+    );
+    code_block(
+        52,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\
+            \\each_even :: (limit: s64, visit: $F/((s64) -> void)) {
+            \\    for i: 0..limit if i % 2 == 0 visit(i);
+            \\}
+            \\
+            \\make_adder :: (n: s64) -> $F/((s64) -> s64) {
+            \\    return |x: s64| #capture(n) x + n;
+            \\}
+            \\
+            \\main :: () {
+            \\    sum: s64 = 0;
+            \\    each_even(10, |n| #capture(&sum) { sum += n; });
+            \\    add5 := make_adder(5);
+            \\    print("{} {} {}\n", sum, add5(1), make_adder(7)(1));
+            \\}
+    );
+    code_block(
+        53,
+        "text",
+        #string
+            \\20 6 8
+    );
+    paragraph(
+        54,
+        #string,oneline
+            \\A closure that points at a local cannot outlive it. Returning it from
+            \\the procedure that owns the local, or storing it in a global or
+            \\through a pointer, is an error (`error: this closure points at the
+            \\local 'total' and cannot be returned`). Copy the value in instead, or
+            \\move an owner in with `#capture(names = value_take(&names))`: the
+            \\closure then owns it, and `free(&f)` releases it. A lambda written
+            \\inside a closure captures what it names of the closure's own captures
+            \\from the closure. `type_name` shows a closure type as
+            \\`#closure(file:line:column)`.
+    );
+    subheading(55, "Lambdas and named procedures together");
+    paragraph(
+        56,
         #string,oneline
             \\A lambda and a named procedure with the same signature produce the
             \\same kind of value, a pointer of type `(s64) -> s64` or of a named
@@ -3797,7 +3869,7 @@ render_section_56 :: () {
             \\convention, so it can be handed to C code.
     );
     code_block(
-        45,
+        57,
         "glosso",
         #string
             \\#import "Io";
@@ -3821,23 +3893,23 @@ render_section_56 :: () {
             \\}
     );
     code_block(
-        46,
+        58,
         "text",
         #string
             \\[7][3][36]
             \\4 7
     );
     paragraph(
-        47,
+        59,
         #string,oneline
             \\A lambda is a value computed when the program runs, not a
             \\compile-time constant: `HALVE :: |value: s64| value / 2;` is
             \\`error: a lambda is not a compile-time constant`. Declare a named
             \\procedure for that purpose, which is a constant.
     );
-    subheading(48, "Conversions");
+    subheading(60, "Conversions");
     paragraph(
-        49,
+        61,
         #string,oneline
             \\A procedure converts to a function type only if the parameter types
             \\and the result type are exactly the same. No conversion is applied to
@@ -3847,7 +3919,7 @@ render_section_56 :: () {
             \\do not matter.
     );
     code_block(
-        50,
+        62,
         "text",
         #string
             \\// Unary :: #fn_ptr(value: s64) -> s64;
@@ -3863,7 +3935,7 @@ render_section_56 :: () {
             \\error: cannot implicitly convert #fn_ptr(*s64, *const s64) to #fn_ptr(noalias *s64, *const s64) because their noalias parameter contracts differ
     );
     paragraph(
-        51,
+        63,
         #string,oneline
             \\A `#foreign` declaration has a plain function type unless `#c_call`
             \\is written on it too, as in `c_abs :: (x: s32) -> s32 #c_call
@@ -3873,9 +3945,9 @@ render_section_56 :: () {
             \\marker does not change how it is called (see Directives That Modify
             \\Procedures).
     );
-    subheading(52, "Procedures that cannot become pointers");
+    subheading(64, "Procedures that cannot become pointers");
     paragraph(
-        53,
+        65,
         #string,oneline
             \\A generic procedure is not one procedure until its types are known,
             \\so `f := larger;` is `error: generic function 'larger' needs a call
@@ -3890,9 +3962,9 @@ render_section_56 :: () {
             \\are not supported`) cannot become pointers either; a lambda that
             \\makes the call serves for them too.
     );
-    subheading(54, "Calling through a pointer");
+    subheading(66, "Calling through a pointer");
     paragraph(
-        55,
+        67,
         #string,oneline
             \\A call through a function pointer passes exactly the parameters of
             \\the function type, in order. Defaults belong to a procedure's
@@ -3902,7 +3974,7 @@ render_section_56 :: () {
             \\argument(s), got 1`.
     );
     note(
-        56,
+        68,
         #string,oneline
             \\Pass arguments to a function pointer by position. Argument names in
             \\such a call are not checked against the parameter names: with `op:
@@ -3910,14 +3982,14 @@ render_section_56 :: () {
             \\first argument and returns -4.
     );
     paragraph(
-        57,
+        69,
         #string,oneline
             \\Two function pointers compare equal with `==` when they refer to the
             \\same procedure.
     );
-    subheading(58, "Absent function pointers");
+    subheading(70, "Absent function pointers");
     paragraph(
-        59,
+        71,
         #string,oneline
             \\A function pointer always refers to a procedure; the zero address is
             \\not one of its values. A slot that may be empty has the optional type
@@ -3926,7 +3998,7 @@ render_section_56 :: () {
             \\hooks such as the procedure of an allocator.
     );
     code_block(
-        60,
+        72,
         "glosso",
         #string
             \\#import "Io";
@@ -3954,20 +4026,20 @@ render_section_56 :: () {
             \\}
     );
     code_block(
-        61,
+        73,
         "text",
         #string
             \\5 10
             \\8 8
     );
     paragraph(
-        62,
+        74,
         #string,oneline
             \\Assigning `null` to a plain function type is an error that points to
             \\the optional type:
     );
     code_block(
-        63,
+        75,
         "text",
         #string
             \\// f: Transform = null;
@@ -3976,7 +4048,7 @@ render_section_56 :: () {
             \\note: then 'null' is the absent ?#fn_ptr(s64) -> s64
     );
     paragraph(
-        64,
+        76,
         #string,oneline
             \\A cast turns an address into a function pointer. At `-O0` and `-O1`
             \\a zero address stops the program with "cast to fnptr of an address
@@ -3984,9 +4056,9 @@ render_section_56 :: () {
             \\holds an invalid address, and calling it crashes the program, so
             \\initialize it, or use `?Op` when there may be nothing to call.
     );
-    subheading(65, "Function pointers and C");
+    subheading(77, "Function pointers and C");
     paragraph(
-        66,
+        78,
         #string,oneline
             \\A C library that takes a callback expects the C calling convention,
             \\so the type is declared `#c_call` and the procedure passed to it is
@@ -4905,13 +4977,14 @@ render_section_58 :: () {
             \\specialized body; runtime arguments are not evaluated by this step.
             \\Its statements mean what they mean anywhere else, so loops and `#if`
             \\work and an expression statement such as `Is_Integer(T);` does
-            \\nothing. Three forms are special: `return false` rejects the call,
-            \\`R :: e` decides an output binder (a `$R` that only the result type
-            \\names), and `T = e` rebinds a binder the arguments bound. Falling off
-            \\the block accepts the call, unless an output binder is left
-            \\undecided. `where e` stays a plain constraint, and `where N :: e` is
-            \\the short form of a block with one definition. `#specialize`, which
-            \\this replaced, no longer exists.
+            \\nothing. The block decides only whether the procedure applies:
+            \\`return false` rejects the call, and falling off the block accepts
+            \\it; `where e` is the short form of a block that returns `e`. A type or
+            \\a length that the arguments do not determine is written in the
+            \\signature, as a compile-time procedure that returns a type or as
+            \\arithmetic on the binders, the way Rust's associated types and
+            \\Haskell's type families compute it; a block cannot decide or rebind a
+            \\binder. `#specialize`, which blocks replaced, no longer exists.
     );
     code_block(
         43,
@@ -4920,19 +4993,23 @@ render_section_58 :: () {
             \\#import "Io";
             \\#import "Meta";
             \\
-            \\// R appears only in the result; the where block decides it.
-            \\as_float :: (value: $T) -> $R
+            \\// The result type is computed in the signature, by a compile-time procedure.
+            \\Float_Of :: (T: type) -> type {
+            \\    #if Is_Float(T) return T;
+            \\    return f64;
+            \\}
+            \\
+            \\as_float :: (value: $T) -> Float_Of(T)
             \\where {
             \\    if !Is_Numeric(T) return false;
-            \\    #if Is_Float(T) { R :: T; } else { R :: f64; }
             \\}
             \\{
-            \\    return cast(R) value;
+            \\    return cast(Float_Of(T)) value;
             \\}
             \\
             \\// A length binder: the result's length is computed from the argument's.
-            \\doubled :: (a: [$M]s64) -> [$N]s64 where N :: M * 2 {
-            \\    result: [N]s64;
+            \\doubled :: (a: [$M]s64) -> [M * 2]s64 {
+            \\    result: [M * 2]s64;
             \\    for 0..M result[it] = a[it];
             \\    for 0..M result[M + it] = a[it] * 10;
             \\    return result;
@@ -4955,12 +5032,10 @@ render_section_58 :: () {
     paragraph(
         45,
         #string,oneline
-            \\A `where e` constraint can only accept or reject a call; a `where`
-            \\block can also decide types and lengths that the arguments do not
-            \\determine, such as `R` and `N` above. The block runs at compile time,
-            \\so a rejection names the condition that led to its `return false`,
-            \\the binders that condition reads, and, inside a loop, the values the
-            \\loop variables had:
+            \\A block says why it rejects a call. It runs at compile time, so a
+            \\rejection names the condition that led to its `return false`, the
+            \\binders that condition reads, and, inside a loop, the values the loop
+            \\variables had:
     );
     code_block(
         46,
@@ -4974,10 +5049,10 @@ render_section_58 :: () {
     paragraph(
         47,
         #string,oneline
-            \\When a `where` block rebinds a type parameter that a parameter's type
-            \\uses, the arguments are then converted to the new type as in an
-            \\ordinary call. An `s8` argument widens to an `s64` parameter, but an
-            \\`f64` is not accepted for one:
+            \\A block cannot change the types the arguments bound. A procedure that
+            \\takes many types and returns one says so in its signature: `widen`
+            \\takes any integer and returns an `s64`, and an `s8` argument widens
+            \\in its body:
     );
     code_block(
         48,
@@ -4986,11 +5061,7 @@ render_section_58 :: () {
             \\#import "Io";
             \\#import "Meta";
             \\
-            \\widen :: (value: $T) -> T
-            \\where {
-            \\    T = s64;
-            \\}
-            \\{
+            \\widen :: (value: $T) -> s64 where Is_Integer(T) {
             \\    return value;
             \\}
             \\
@@ -5010,19 +5081,20 @@ render_section_58 :: () {
         "text",
         #string
             \\// ratio: f64 = 1.5;  _ := widen(ratio);
-            \\error: arg type f64 != s64 in call widen
-            \\note: where changes the type of parameter 'value' from f64 to s64
+            \\error: constraint failed for widen
+            \\note: `Is_Integer(T)` is false, with T = f64
     );
     paragraph(
         51,
         #string,oneline
-            \\`::` and `=` are not interchangeable: `R = e` on an output binder and
-            \\`T :: e` on a binder the arguments bound are rejected with a note
-            \\naming the right form. A block may return `false, "reason"` to give
-            \\its own reason in the diagnostic. Type-field requirements inside
-            \\`#require` are described in Generic Procedures and `where`
-            \\Clauses, and the binders a signature can write - lengths, matrix
-            \\shapes, constructors - in Value and constructor binders (Generic Procedures and `where` Clauses).
+            \\A block that assigns a binder, `T = e`, or defines one, `R :: e`, is
+            \\rejected where it does so (`error: a where block cannot rebind 'T'`,
+            \\`cannot decide 'R'`), and the message names the signature form to use
+            \\instead. A block may return `false, "reason"` to give its own reason in
+            \\the diagnostic. Type-field requirements inside `#require` are
+            \\described in Generic Procedures and `where` Clauses, and the binders a
+            \\signature can write - lengths, matrix shapes, constructors - in Value
+            \\and constructor binders (Generic Procedures and `where` Clauses).
     );
     paragraph(
         52,
@@ -5037,11 +5109,10 @@ render_section_58 :: () {
     paragraph(
         54,
         #string,oneline
-            \\A method can rebind its own type parameters. The type parameters
-            \\of its owner and `#Self_Type` are fixed by receiver lookup, however,
-            \\and cannot be changed by its `where` block. Here `U` belongs to
-            \\`widen`, while `T` belongs to `Box`. The `where` constraint after the
-            \\block sees the rebound `U`:
+            \\A method's `where` works as a procedure's. The type parameters of its
+            \\owner and `#Self_Type` are fixed by receiver lookup; its own are
+            \\constrained like any other. Here `U` belongs to `widen`, while `T`
+            \\belongs to `Box`:
     );
     code_block(
         55,
@@ -5052,10 +5123,7 @@ render_section_58 :: () {
             \\
             \\Box :: struct { value: $T; }
             \\Box($T) ::: {
-            \\    widen :: (#self, value: $U) -> U
-            \\    where { U = s64; }
-            \\    where U == s64
-            \\    { return value; }
+            \\    widen :: (#self, value: $U) -> s64 where Is_Integer(U) { return value; }
             \\}
             \\
             \\main :: () {
@@ -5074,18 +5142,19 @@ render_section_58 :: () {
     paragraph(
         57,
         #string,oneline
-            \\Rebinding `T = s64` in this method instead would fail with
-            \\`where cannot change inherent owner type binding 'T'`.
-            \\Changing `#Self_Type` fails for the same reason. See Inherent
-            \\Methods, Member Access, and Call Syntax for owner bindings.
+            \\A method's `where` block cannot rebind its own binders, its owner's
+            \\`T` or `#Self_Type` either. See Inherent Methods, Member Access, and
+            \\Call Syntax for owner bindings.
     );
     subheading(58, "`where` on a generic struct");
     paragraph(
         59,
         #string,oneline
             \\A generic struct takes `where` between `struct` and its fields. The
-            \\code runs for each set of type arguments the struct is used with,
-            \\and can reject them or replace them:
+            \\code runs for each set of type arguments the struct is used with, and
+            \\can reject them. A type the arguments do not give is computed where
+            \\the struct is used, by a compile-time procedure, as for a procedure's
+            \\result:
     );
     code_block(
         60,
@@ -5098,15 +5167,15 @@ render_section_58 :: () {
             \\    value: $T;
             \\}
             \\
-            \\Wide :: struct where {
-            \\    #if Is_Integer(T) && size_of(T) < 8 { T = s64; }
-            \\} {
-            \\    value: $T;
+            \\// The stored type is computed by a compile-time procedure, not rebound.
+            \\Widened :: (T: type) -> type {
+            \\    #if Is_Integer(T) && size_of(T) < 8 return s64;
+            \\    return T;
             \\}
             \\
             \\main :: () {
             \\    c: Counter(u8);
-            \\    w: Wide(s8);
+            \\    w: Counter(Widened(s8));
             \\    print("{} {}\n", type_name(type_of(c.value)), type_name(type_of(w.value)));
             \\}
     );

@@ -98,13 +98,13 @@ render_section_59 :: () {
             \\`#minimal` states which members an instance must define, as
             \\described below, and may appear once. `#derive` names the macro that
             \\writes an instance when a type asks for one (see `#derive`).
-            \\`#concept` makes the class structural: it holds without an instance
-            \\for every type that meets its requirements (Structural classes, below).
-            \\A trailing comma after the last parameter is allowed. A `where` may be
-            \\a block, as on a procedure. A class has no output binders, so its
-            \\block only accepts or rejects the arguments, and defining or rebinding
-            \\a parameter there is an error. `Small` below is structural, so it
-            \\holds for every type its block accepts:
+            \\`#concept` lets an instance leave out the methods the type already
+            \\has (Structural classes, below). A trailing comma after the last
+            \\parameter is allowed. A `where` may be a block, as on a procedure. A
+            \\class has no output binders, so its block only accepts or rejects the
+            \\arguments, and defining or rebinding a parameter there is an error. A
+            \\class holds only for the types with an instance; `Small` below has one
+            \\for every type, so it holds for every type its block accepts:
     );
     code_block(
         8,
@@ -113,7 +113,8 @@ render_section_59 :: () {
             \\#import "Io";
             \\#import "Meta";
             \\
-            \\Small :: typeclass (T: type) where { if size_of(T) > 8 return false; } #concept {}
+            \\Small :: typeclass (T: type) where { if size_of(T) > 8 return false; } {}
+            \\$T ::: instance Small {}
             \\
             \\main :: () {
             \\    print("{} {}\n", Small(s32), Small([4]s64));
@@ -129,7 +130,7 @@ render_section_59 :: () {
         10,
         "text",
         #string
-            \\// Bad :: typeclass (T: type) where { T = s64; } #concept {}
+            \\// Bad :: typeclass (T: type) where { T = s64; } {}
             \\error: the where block of typeclass 'Bad' cannot define or rebind its parameter 'T': a class decides only whether its arguments are acceptable
     );
     subheading(11, "Class parameters");
@@ -176,9 +177,10 @@ render_section_59 :: () {
         #string
             \\#import "Io";
             \\
-            \\Wide :: typeclass (N: comptime_int) #concept {
+            \\Wide :: typeclass (N: comptime_int) {
             \\    #require { #assert N >= 4; }
             \\}
+            \\$N ::: instance Wide {}
             \\
             \\fourth :: (a: [$N]u8) -> u8 where Wide(N) { return a[3]; }
             \\
@@ -461,12 +463,15 @@ render_section_59 :: () {
     paragraph(
         61,
         #string,oneline
-            \\A `#require` block in a class body states what every witness of the
-            \\class must meet, as a `#require` probe does for a single type (Generic
-            \\Procedures and `where` Clauses). Its parameters are values of the types
-            \\the block talks about; the class parameters and the associated types are
-            \\in scope, and a class method the block calls is the witness's own. An
-            \\instance over concrete types is checked where it is declared:
+            \\A `#require` block in a class body states what every instance of the
+            \\class must meet, and what a generic body under the class may then use.
+            \\Its parameters are values of the types the block talks about; the class
+            \\parameters and the associated types are in scope, and a class method
+            \\the block calls is the instance's own. A requirement holds for a type
+            \\only through an instance, so a `#require` block outside a class is an
+            \\error: put it in a class and give the types instances. An instance over
+            \\concrete types is checked where it is declared, as Rust checks an impl
+            \\against its trait:
     );
     code_block(
         62,
@@ -523,14 +528,13 @@ render_section_59 :: () {
     paragraph(
         67,
         #string,oneline
-            \\A class declared `#concept` holds without an instance for every type
-            \\that meets it. Such a class has one witness more than its instances: the
-            \\implicit witness, less specific than any instance. It holds when the
-            \\class's `where` holds, its requirements are met, every associated member
-            \\has a default, and the type has its own inherent method for every class
-            \\method without a body, with the same receiver form (value or pointer)
-            \\and the same parameter and result types. A call through the implicit
-            \\witness reaches that inherent method:
+            \\A class declared `#concept` holds, as every class does, only for the
+            \\types with an instance. Its instances may leave out the methods the type
+            \\already has: each class method without a body forwards to the type's
+            \\own inherent method of the same name, with the same receiver form
+            \\(value or pointer) and the same parameter and result types, as a derive
+            \\would write it. An empty instance takes them all, and is checked where
+            \\it is declared:
     );
     code_block(
         68,
@@ -547,6 +551,7 @@ render_section_59 :: () {
             \\Words ::: {
             \\    len :: (#self) -> ssize { return #self.n; }
             \\}
+            \\Words ::: instance Sized {}
             \\
             \\Legacy :: struct { size: ssize; }
             \\Legacy ::: instance Sized {
@@ -570,11 +575,10 @@ render_section_59 :: () {
     paragraph(
         70,
         #string,oneline
-            \\`Words` has its own `len`, so `Sized(Words)` holds with no instance.
-            \\`Legacy` has no `len`; its instance is an adapter that supplies one, and
-            \\the members an adapter leaves out are filled by the same rules:
-            \\`is_empty` is the default body. `s64` has neither, so a call with one
-            \\fails with the reason:
+            \\`Words` has its own `len`, so its empty instance takes it. `Legacy` has
+            \\no `len`; its instance supplies one, and `is_empty` is the class's
+            \\default body. `s64` has no instance, so a call with one fails with the
+            \\reason:
     );
     code_block(
         71,
@@ -583,15 +587,14 @@ render_section_59 :: () {
             \\// twice(cast(s64) 1)
             \\error: constraint failed for twice
             \\note: 'Sized(s64)' does not hold
-            \\  └─ no instance matches, and the implicit witness of the #concept class does not hold: 's64' has no inherent method 'len' taking #self
+            \\  └─ no instance matches: a #concept class holds only for types with an instance; `s64 ::: instance Sized {}` would take the members the type already has
     );
     paragraph(
         72,
         #string,oneline
-            \\`#concept(e)` adds a condition the implicit witness alone must meet; an
-            \\explicit instance is not subject to it. A negative instance still
-            \\excludes a type the condition admits. A class with no members is a name
-            \\for a condition:
+            \\`#concept(e)` adds a condition every instance must meet. A negative
+            \\instance still excludes a type the condition admits. A class with no
+            \\members and a blanket instance is a name for a condition:
     );
     code_block(
         73,
@@ -601,6 +604,7 @@ render_section_59 :: () {
             \\#import "Meta";
             \\
             \\Plain_Data :: typeclass (T: type) #concept(Is_Struct(T) || Is_Numeric(T)) {}
+            \\$T ::: instance Plain_Data {}
             \\
             \\Point :: struct { x: s64; y: s64; }
             \\Session :: struct { id: s64; }
@@ -619,23 +623,25 @@ render_section_59 :: () {
     paragraph(
         75,
         #string,oneline
-            \\A `#concept` class takes no `#minimal`, since an adapter defines what it
-            \\wants and the rules fill the rest (`error: #minimal has no meaning on
-            \\the #concept class 'Counted'`). An operator cannot be a member: write it
-            \\in a `#require` block or as a superclass such as `where Add(T, T)`. A
-            \\method without a receiver of a class parameter's type, such as `empty ::
-            \\() -> T;`, needs a default body. The standard library's combined stream
-            \\classes, such as `Read_Writer` and `Write_Flusher` in `Io`, are
-            \\`#concept` classes over the primitive contracts.
+            \\A `#concept` class takes no `#minimal`, since an instance defines what it
+            \\wants and the type's own methods fill the rest (`error: #minimal has no
+            \\meaning on the #concept class 'Counted'`). An operator cannot be a
+            \\member: write it in a `#require` block or as a superclass such as
+            \\`where Add(T, T)`. A method without a receiver of a class parameter's
+            \\type, such as `empty :: () -> T;`, needs a default body. The standard
+            \\library's combined stream classes, such as `Read_Writer` and
+            \\`Write_Flusher` in `Io`, are ordinary classes: a stream opts in with an
+            \\empty instance.
     );
     paragraph(
         76,
         #string,oneline
-            \\A class method may have binders of its own. An inherent method is its
-            \\witness when the signatures are the same up to the names of those
+            \\A class method may have binders of its own. An inherent method fills an
+            \\instance when the signatures are the same up to the names of those
             \\binders, matched in the order they appear: `Pair`'s `(f: (s64) -> $C) ->
             \\[..]C` stands for the class's `(f: (s64) -> $B) -> [..]B`, while
-            \\`Flipped` takes the procedure the other way round and is no witness:
+            \\`Flipped` takes the procedure the other way round, so its instance would
+            \\be rejected where it is declared, and it has none:
     );
     code_block(
         77,
@@ -656,6 +662,7 @@ render_section_59 :: () {
             \\        return out;
             \\    }
             \\}
+            \\Pair ::: instance Mappable {}
             \\
             \\Flipped :: struct { a: s64; }
             \\Flipped ::: {
@@ -699,8 +706,12 @@ render_section_59 :: () {
         #string,oneline
             \\The head says which types the instance covers. It is a type, written
             \\as in a declaration, in which `$Name` introduces a variable at its
-            \\first occurrence. One program can mix exact heads with heads that
-            \\cover whole families:
+            \\first occurrence. An instance is declared in the ownership unit of its
+            \\class or of a type of its head, as Rust's orphan rule asks (a pointer to
+            \\the unit's type counts as its own): `u8 ::: instance Show` in a program
+            \\is `error: orphan instance`, and a program wraps the type in a struct
+            \\of its own. One program can mix exact heads with heads that cover whole
+            \\families:
     );
     code_block(
         83,
@@ -1591,8 +1602,9 @@ render_section_60 :: () {
             \\accepts. `Sorted` sets the member to `Ordered`, so the class's `where
             \\Elem_Ok(B)` reads as `where Ordered(B)` for it, and its `cmap` states
             \\that. `Box` keeps the default `Anything`, a `#concept` class with no
-            \\requirements; a class that always holds counts as no condition, so
-            \\`Box`'s `cmap` has no `where`:
+            \\requirements whose blanket instance makes it hold for every type; a
+            \\class that always holds counts as no condition, so `Box`'s `cmap` has
+            \\no `where`:
     );
     code_block(
         37,
@@ -1602,7 +1614,9 @@ render_section_60 :: () {
             \\#import "Typeclass";
             \\
             \\Anything :: typeclass (T: type) #concept {}
+            \\$T ::: instance Anything {}
             \\Ordered :: typeclass (T: type) where Eq(T) && PartialOrd(T, T) #concept {}
+            \\$T ::: instance Ordered where Eq(T) && PartialOrd(T, T) {}
             \\
             \\Constrained_Functor :: typeclass (F: (type) -> type) {
             \\    Elem_Ok: Typeclass(type) : Anything;
@@ -1712,7 +1726,7 @@ render_section_60 :: () {
             \\Collection :: typeclass (C: type) {
             \\    Elem :: type;
             \\    With :: (B: type) -> type;
-            \\    map_all :: (c: C, f: (Elem) -> $B) -> With(B);
+            \\    map_all :: (c: C, f: (Elem) -> $B) -> With(B) where Reflect(B);
             \\}
             \\
             \\Bit_Set :: struct { bits: u64; }
@@ -1722,7 +1736,7 @@ render_section_60 :: () {
             \\        if B == bool return Bit_Set;
             \\        return [..]B;
             \\    }
-            \\    map_all :: (c: Bit_Set, f: (bool) -> $B) -> With(B) {
+            \\    map_all :: (c: Bit_Set, f: (bool) -> $B) -> With(B) where Reflect(B) {
             \\        #if B == bool {
             \\            out: Bit_Set;
             \\            for i: 0..8 if f(((c.bits >> cast(u64) i) & 1) == 1) out.bits |= cast(u64) 1 << cast(u64) i;
@@ -1862,12 +1876,12 @@ render_section_60 :: () {
         #string,oneline
             \\Although the instance is declared for the bare constructor, the
             \\question is usually asked of an applied type: `Functor(Pair(s64))`
-            \\holds, and a generic procedure takes the applied type as an ordinary
-            \\type parameter, as `twice` does below. The bare form `Functor(Pair)`
-            \\asks about the constructor itself, and so does a section with a hole
-            \\written as a value, such as `Functor(?_)`. A parameter binds the
-            \\constructor with a constructor binder, as `(fa: $F($A))` does with
-            \\`where Functor(F)` (see Value and constructor binders).
+            \\holds. The bare form `Functor(Pair)` asks about the constructor
+            \\itself, and so does a section with a hole written as a value, such as
+            \\`Functor(?_)`. A generic procedure binds the constructor with a
+            \\constructor binder, as `twice` below does with `(container:
+            \\$F(s64))` and `where Functor(F)`, so that its body can use `fmap` at
+            \\`F` (see Value and constructor binders).
     );
     code_block(
         59,
@@ -1879,7 +1893,7 @@ render_section_60 :: () {
             \\Ident :: struct #derive(Functor) { value: $A; }
             \\Pair :: struct #derive(Functor) { first: $A; second: A; }
             \\
-            \\twice :: (container: $T, f: (s64) -> s64) -> T where Functor(T) {
+            \\twice :: (container: $F(s64), f: (s64) -> s64) -> F(s64) where Functor(F) {
             \\    return fmap(fmap(container, f), f);
             \\}
             \\
@@ -2017,8 +2031,9 @@ render_section_60 :: () {
             \\A requirement with a compile-time parameter must hold for every value of
             \\it: `#require(A: type) where C(A) { ... }` is checked once, with `A` an
             \\arbitrary type that is assumed to meet `C`, and nothing else about `A`
-            \\may be used. `Lifts` below asks whether a constructor keeps a class:
-            \\`Box` shows whenever its element shows, `Plain` never does:
+            \\may be used. `Lifts` below says that a constructor keeps a class:
+            \\`Box`'s instance is checked where it is declared, since `Box` shows
+            \\whenever its element shows; `Plain` has no instance:
     );
     code_block(
         74,
@@ -2037,6 +2052,7 @@ render_section_60 :: () {
             \\        return show(&value.v, out);
             \\    }
             \\}
+            \\(Box, Show) ::: instance Lifts {}
             \\Plain :: struct (T: type) { v: T; }
             \\
             \\main :: () {
@@ -2065,7 +2081,8 @@ render_section_60 :: () {
             \\`b.inner.len()` is an `ssize`, because `Has_Len` writes `n: ssize =
             \\p.len();`; a field written `T,, x` and an `#assert` fact are assumed the
             \\same way. Under `where Show(A)` the same block fails, since `Show`
-            \\promises no `len`:
+            \\promises no `len`: `Box ::: instance Unpromised {}` would be rejected
+            \\where it is written, so `Box` has no instance of it:
     );
     code_block(
         78,
@@ -2092,6 +2109,8 @@ render_section_60 :: () {
             \\Unpromised :: typeclass (F: (type) -> type) #concept {
             \\    #require(A: type, b: F(A)) where Show(A) { n: ssize = b.inner.len(); }
             \\}
+            \\Box ::: instance Len_Lifts {}
+            \\Box ::: instance Small_Lifts {}
             \\
             \\main :: () {
             \\    print("{} {} {}\n", Len_Lifts(Box), Small_Lifts(Box), Unpromised(Box));
@@ -2592,18 +2611,19 @@ render_section_61 :: () {
     bullet(
         23,
         #string,oneline
-            \\Of the positive instances that survive, the most specific is chosen;
-            \\among heads that match the same types, the one whose constraints
-            \\entail the others' (Choosing by constraints, below). If no single one
-            \\wins, the question is ambiguous and an error is reported. If none
-            \\survives, the class does not hold, unless it is a `#concept` class
-            \\whose implicit witness holds (Typeclass Declarations and Instances).
+            \\Of the positive instances that survive, the one with the most specific
+            \\head is chosen, as Haskell chooses; a `where` test of a type's kind,
+            \\such as `Is_Integer(T)`, is part of the head (Choosing by kind, below).
+            \\If no single one wins, the question is ambiguous and an error is
+            \\reported. If none survives, the class does not hold.
     );
     bullet(
         24,
         #string,oneline
-            \\The chosen witness must meet the class's `#require` blocks; if it does
-            \\not, the class does not hold, and no other witness is tried.
+            \\An instance with binders in its head must meet the class's `#require`
+            \\blocks where it is used; if it does not, the class does not hold, and
+            \\no other instance is tried. An instance over concrete types was checked
+            \\where it is declared.
     );
     subheading(25, "Specificity");
     paragraph(
@@ -2695,19 +2715,18 @@ render_section_61 :: () {
             \\both is ambiguous. Code that must also build for 32-bit targets
             \\should not rely on either behaviour.
     );
-    subheading(34, "Choosing by constraints");
+    subheading(34, "Choosing by kind");
     paragraph(
         35,
         #string,oneline
-            \\When the most specific heads match the same types, the instance whose
-            \\`where` constraints entail every other's is chosen, as C++20 ranks
-            \\constrained overloads. The constraints are read as a conjunction of
-            \\clauses over atoms: a class application is an atom and brings its
-            \\superclasses along; a `#concept` class with no explicit instance stands
-            \\for what it asks; a predicate whose body is a single `return e;`, such
-            \\as `Is_Numeric`, stands for `e`; any other test is an atom by its text.
-            \\One constraint entails another when each clause of the other contains a
-            \\whole clause of the first:
+            \\Instances are chosen by their heads only, as in Haskell: what the rest
+            \\of a `where` implies is never compared. A `where` test of a binder's
+            \\kind or type - `Is_Integer(T)`, which is `__meta_type_kind(T) ==
+            \\.Integer`, or `T == c32` - is part of the head: `$T where
+            \\Is_Integer(T)` stands for one instance per integer type, which Haskell
+            \\writes one by one and Rust generates with a macro. Of two heads with the
+            \\same pattern, the one whose kind tests admit fewer types is the more
+            \\specific:
     );
     code_block(
         36,
@@ -2740,14 +2759,15 @@ render_section_61 :: () {
     paragraph(
         38,
         #string,oneline
-            \\`Is_Integer(T)` is `__meta_type_kind(T) == .Integer` and `Is_Numeric(T)`
-            \\is `Is_Integer(T) || Is_Float(T)`, so for `s8` the first entails the
-            \\second and wins. A predicate with several statements is an opaque atom,
-            \\and two such predicates are still ambiguous; so are constraints neither
-            \\of which entails the other, such as the Prelude's `Is_Integer(T) ||
-            \\Is_Simd(T)` against a program's `Is_Numeric(T)`. Overlapping inherent
-            \\blocks are chosen between by the same rules where a method is called
-            \\(Inherent Methods, Member Access, and Call Syntax).
+            \\`Is_Numeric(T)` is `Is_Integer(T) || Is_Float(T)`, so for `s8` the first
+            \\head is the more specific. Two instances whose heads are the same - the
+            \\same pattern and kind tests that admit the same types - are `error:
+            \\overlapping instances` where they are declared, however their other
+            \\constraints differ; heads whose kind tests overlap without one
+            \\containing the other are ambiguous where a type both admit is asked
+            \\about. Overlapping inherent blocks are chosen between by the same rules
+            \\where a method is called (Inherent Methods, Member Access, and Call
+            \\Syntax).
     );
     subheading(39, "Recursive questions");
     paragraph(
@@ -2795,15 +2815,18 @@ render_section_61 :: () {
     paragraph(
         46,
         #string,oneline
-            \\The clause does not change how the body is checked. A generic body is
-            \\checked once for each set of types it is instantiated with, so its
-            \\calls to class methods are resolved for the actual types either way.
-            \\What the constraint changes is where the error appears: without it, a
-            \\type with no instance fails inside the body, with a note pointing
-            \\back to the call; with it, the call itself is rejected and the body
-            \\is never instantiated for that type. A procedure that should work
-            \\for every type, and use a class only where it can, tests for
-            \\evidence with `#if` instead:
+            \\The clause is also all the body may use. A generic body is checked
+            \\once, at its definition, with each type parameter standing for any
+            \\type the clause admits, as Rust and Haskell check generic code: it
+            \\may call the class's methods, use the operators of the classes it
+            \\names, and read the members their requirement blocks promise. A body
+            \\that uses anything else is an error at the definition, whether or not
+            \\anything calls it (`error: no '+' for T: the where-clause only
+            \\provides nothing`, with a help line naming the class to add). The
+            \\calls then compile the body for their own types. A procedure that
+            \\should work for every type, and use a class only where it can, asks
+            \\with `#if`; reading a type parameter that way is a type case, which
+            \\the clause allows with `Reflect(T)`:
     );
     code_block(
         47,
@@ -2821,7 +2844,7 @@ render_section_61 :: () {
             \\    describe :: (value: Port) -> str { return tprint("port {}", value.number); }
             \\}
             \\
-            \\label :: (value: $T) -> str {
+            \\label :: (value: $T) -> str where Reflect(T) {
             \\    #if Describe(T) return describe(value);
             \\    else return "(no description)";
             \\}
@@ -2857,8 +2880,7 @@ render_section_61 :: () {
             \\question is answered: an argument of the wrong kind, a superclass that
             \\does not hold, the instances whose condition failed (with the
             \\condition's own reasons below it), a negative instance that excludes the
-            \\type, an implicit witness that does not hold, or a requirement the
-            \\witness does not meet. On a terminal the reasons are drawn as a tree;
+            \\type, or a requirement an instance does not meet. On a terminal the reasons are drawn as a tree;
             \\otherwise each is a note, indented by its depth:
     );
     code_block(
@@ -2931,6 +2953,7 @@ render_section_61 :: () {
             \\    for i: 0..field_count(T) if !C(field_type(T, i)) return false;
             \\}
             \\#concept {}
+            \\($T, $C) ::: instance All_Fields {}
             \\
             \\Describe :: typeclass (T: type) { describe :: (x: T) -> str; }
             \\s32 ::: instance Describe { describe :: (x: s32) -> str { return "s32"; } }
@@ -4535,9 +4558,10 @@ render_section_65 :: () {
     paragraph(
         56,
         #string,oneline
-            \\An instance can also extend the prelude's handling of results. This
-            \\one lets `main` return `E!u8`, using the value as the status on
-            \\success and reporting the error with status 100 on failure:
+            \\An instance for a result type belongs beside the class or the type
+            \\(see Instance declarations), so a program cannot add one for `E!u8`; it
+            \\declares a result of its own. This one exits with the value of `.Exit`
+            \\and reports `.Error` with status 100:
     );
     code_block(
         57,
@@ -4545,25 +4569,27 @@ render_section_65 :: () {
         #string
             \\#import "Typeclass";
             \\
-            \\$E!u8 ::: instance Termination where Error(E) {
-            \\    termination_status :: (value: E!u8) -> s32 {
+            \\Failed :: struct {}
+            \\Failed ::: instance Error {
+            \\    report_error :: (error: Failed) { ("tool").error_report_line("failed"); }
+            \\}
+            \\
+            \\// A result of the program's own: `E!u8` belongs to the prelude.
+            \\Status :: union { Exit: u8; Error: Failed; }
+            \\Status ::: instance Termination {
+            \\    termination_status :: (value: Status) -> s32 {
             \\        if value == {
-            \\            case .Ok(status); return status;
-            \\            case .Err(error);
+            \\            case .Exit(status); return status;
+            \\            case .Error(error);
             \\                report_error(error);
             \\                return 100;
             \\        }
             \\    }
             \\}
             \\
-            \\Failed :: struct {}
-            \\Failed ::: instance Error {
-            \\    report_error :: (error: Failed) { ("tool").error_report_line("failed"); }
-            \\}
-            \\
-            \\main :: () -> Failed!u8 {
-            \\    if get_cmdline_args().count > 1 return .Err(.{});
-            \\    return 7;
+            \\main :: () -> Status {
+            \\    if get_cmdline_args().count > 1 return .Error(.{});
+            \\    return .Exit(7);
             \\}
     );
     code_block(
@@ -4734,7 +4760,7 @@ render_section_66 :: () {
             \\
             \\Pair :: struct { a: $T; b: T; }
             \\
-            \\(Pair($T), Pair(T)) ::: instance Add where Add(T, T) {
+            \\(Pair($T), Pair(T)) ::: instance Add where Add(T, T) && Add(T, T).Output == T {
             \\    Output :: Pair(T);
             \\    '+' :: (l: Pair(T), r: Pair(T)) -> Pair(T) {
             \\        return .{ l.a + r.a, l.b + r.b };
