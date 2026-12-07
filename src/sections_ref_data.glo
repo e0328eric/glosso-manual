@@ -1158,12 +1158,12 @@ render_section_34 :: () {
             \\
             \\main :: () {
             \\    f := Flags.{ true, 10, -3 };
-            \\    print("Flags size={} byte={}\n", size_of(Flags), (cast(*u8) &f).*);
+            \\    print("Flags size={} byte={}\n", size_of(Flags), (cast,pun(*u8) &f).*);
             \\    f.mode = 2;
             \\    f.level -= 1;
-            \\    print("ready={} mode={} level={} byte={}\n", f.ready, f.mode, f.level, (cast(*u8) &f).*);
+            \\    print("ready={} mode={} level={} byte={}\n", f.ready, f.mode, f.level, (cast,pun(*u8) &f).*);
             \\    a := Attribute.{ .Green, .Blue };
-            \\    print("Attribute size={} byte={}\n", size_of(Attribute), (cast(*u8) &a).*);
+            \\    print("Attribute size={} byte={}\n", size_of(Attribute), (cast,pun(*u8) &a).*);
             \\    print("Wide size={} align={}\n", size_of(Wide), type_info(Wide).alignment);
             \\}
     );
@@ -2596,7 +2596,7 @@ render_section_37 :: () {
             \\    print("{} {} {} {}", cast(u8) tokens[0], cast(u8) tokens[1], cast(u8) tokens[2], cast(u8) tokens[3]);
             \\    print("\n{} {}\n", variant_tag(Token, 0), variant_tag(Token, 4));
             \\    first := tokens[0];
-            \\    print("{}\n", (cast(*u8) &first).*);
+            \\    print("{}\n", (cast,pun(*u8) &first).*);
             \\}
     );
     code_block(
@@ -3547,7 +3547,8 @@ render_section_39 :: () {
             \\not merged with other accesses or removed by the optimizer. It is
             \\meant for memory that something other than the program also reads
             \\or writes, such as device registers. A `*T` converts to the volatile
-            \\forms implicitly.
+            \\forms implicitly. The reverse needs a cast, as for `const`: without the
+            \\qualifier, the optimizer may merge or remove the accesses.
     );
     subheading(31, "What a single pointer does not do");
     paragraph(
@@ -3859,10 +3860,12 @@ render_section_39 :: () {
         #string,oneline
             \\A pointer to one type does not convert to a pointer to another type
             \\implicitly: `b: *u8 = p` with `p: *s64` is `error: got *s64, expected
-            \\*u8`. `cast` converts between any two pointer types, and between a
-            \\pointer and an integer. `*void` is the type-erased pointer: any
-            \\writable pointer converts to it, and it converts back to any pointer
-            \\type, both without a cast. `*void` has no arithmetic.
+            \\*u8`. `*void` is the type-erased pointer: any writable pointer converts
+            \\to it, and it converts back to any pointer type, both without a cast.
+            \\`*void` has no arithmetic. A plain `cast(T)` changes a pointer's shape,
+            \\recovers the type a `*void` erased, and turns a pointer into an integer.
+            \\Anything more is named after `cast` as a modifier, so every conversion
+            \\that breaks a promise can be found by searching for `cast,`.
     );
     code_block(
         73,
@@ -3872,7 +3875,7 @@ render_section_39 :: () {
             \\
             \\main :: () {
             \\    value: u32 = 16#11223344;
-            \\    bytes := cast(*u8) &value;         // the first byte in memory
+            \\    bytes := cast,pun(*u8) &value;     // the first byte in memory
             \\    print("{x}\n", bytes.*);
             \\
             \\    erased: *void = &value;            // any pointer converts to *void
@@ -3880,7 +3883,7 @@ render_section_39 :: () {
             \\    print("{x}\n", back.*);
             \\
             \\    address := cast(usize) back;       // pointer to integer
-            \\    again := cast(*u32) address;       // and back again
+            \\    again := cast,addr(*u32) address;  // and back again
             \\    print("{}\n", again == back);
             \\}
     );
@@ -3895,11 +3898,12 @@ render_section_39 :: () {
     paragraph(
         75,
         #string,oneline
-            \\The first line is `44` because x86-64 stores the low byte first. A
-            \\cast is not checked against the layout of the types involved, and it
-            \\can also remove `const`; the program is responsible for the result
-            \\being meaningful. Literal Typing and Type Conversion covers casts in
-            \\general.
+            \\The first line is `44` because x86-64 stores the low byte first.
+            \\`cast,pun` reads the memory as another type and `cast,addr` makes a
+            \\pointer from an integer; neither is checked against the layout of the
+            \\types involved, so the program is responsible for the result being
+            \\meaningful. The modifiers are listed below. Literal Typing and Type
+            \\Conversion covers casts in general.
     );
     paragraph(
         76,
@@ -3908,7 +3912,9 @@ render_section_39 :: () {
             \\value against a run of them, so neither converts to the other
             \\implicitly: `p: *s64 = m` is `error: got [*]s64, expected *s64`.
             \\`cast` converts in both directions. Adding `const` needs no cast,
-            \\for either shape.
+            \\for either shape. The address of a variable as a run of one element is
+            \\written `&!x`, or `x.&!` after it, which gives a `[*]T` without a cast;
+            \\it is what a C function that writes through a pointer parameter takes.
     );
     code_block(
         77,
@@ -3949,15 +3955,111 @@ render_section_39 :: () {
             \\note: a plain pointer excludes zero - that is what gives ?T its niche, where null IS address 0
             \\note: cast to ?*s64 instead, which is total and yields null here
     );
+    subheading(81, "Cast modifiers");
     paragraph(
-        81,
+        82,
         #string,oneline
-            \\Code that reinterprets pointers often, such as a binding to a C
-            \\library, can relax the implicit conversion rule for a stretch of
-            \\source with `#enable(pointer_punning)`. Inside it, pointers of
-            \\different pointee types and shapes convert without a cast, but a
-            \\read-only pointer still does not become writable. See Feature Gates
-            \\and Runtime Checks.
+            \\A modifier allows one thing beyond a plain `cast(T)`. They are written
+            \\after the keyword with commas and combine in any order, as in
+            \\`cast,pun,const(*f32) p` or `p.cast,pun,const(*f32)`. A cast that needs
+            \\a modifier it does not name is an error that spells the cast to write,
+            \\and a modifier the cast does not need is a warning outside generic
+            \\code. `acast` does only what a plain `cast(T)` does.
+    );
+    table_header(83, "Modifier   —   What it allows");
+    table_row(84, "`const`   |   Drops `const` from the pointee.");
+    table_row(85, "`volatile`   |   Drops `volatile` from the pointee.");
+    table_row(86, "`align`   |   Raises the alignment the pointer promises (below). `-O0` and `-O1` check the address.");
+    table_row(87, "`pun`   |   Reads the memory as another type: a different pointee, `T**` as `void**`, or another function signature.");
+    table_row(88, "`addr`   |   Makes a pointer from an integer. A zero is refused as described above.");
+    code_block(
+        89,
+        "text",
+        #string
+            \\// ro: *const u8; p := cast(*f32) ro;
+            \\error: cast from *const u8 to *f32 changes the pointee and drops const; write cast,const,pun(*f32)
+    );
+    paragraph(
+        90,
+        #string,oneline
+            \\Viewing a value as its bytes is a pun, and the Memory module has it
+            \\with the length attached: `bytes_of(&value)` is a `[]const u8` of
+            \\`size_of(T)` bytes, padding included, and `bytes_of_mut(&value)` a
+            \\writable `[]u8`.
+    );
+    code_block(
+        91,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\#import "Memory";
+            \\
+            \\frexp :: (x: f64, exponent: ?[*]s32) -> f64 {
+            \\    if exponent == {
+            \\    case ?out; out[0] = 4;
+            \\    case null;
+            \\    }
+            \\    return x / 16.0;
+            \\}
+            \\
+            \\main :: () {
+            \\    e: s32 = 0;
+            \\    m := frexp(8.0, &!e);              // [*]s32 widens to ?[*]s32
+            \\    print("{} {}\n", m, e);
+            \\
+            \\    value: u32 = 16#11223344;
+            \\    bytes := bytes_of(&value);
+            \\    print("{} {x}\n", bytes.count, bytes[0]);
+            \\
+            \\    readonly: *const u32 = &value;
+            \\    writable := cast,const(*u32) readonly;
+            \\    writable.* = 7;
+            \\    print("{}\n", value);
+            \\}
+    );
+    code_block(
+        92,
+        "text",
+        #string
+            \\0.5 4
+            \\4 44
+            \\7
+    );
+    subheading(93, "Pointer alignment");
+    paragraph(
+        94,
+        #string,oneline
+            \\A pointer promises its pointee's alignment. `#align N` written where
+            \\the qualifiers go changes that promise: `*#align 16 f32`,
+            \\`[*]#align 1 u32`, `[]#align 16 u8`. `N` is a power of two written as
+            \\an integer, a name or a parenthesized expression. A stricter alignment
+            \\converts to a looser one implicitly; the reverse is `cast,align`. An
+            \\under-aligned pointer such as `*#align 1 u32` reads a value out of a
+            \\byte buffer at any offset, and arithmetic on it keeps the promise. The
+            \\`#align` written after a declaration's type still aligns the variable
+            \\itself: `p: *u8 #align 16` places the pointer `p`.
+    );
+    code_block(
+        95,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\
+            \\main :: () {
+            \\    lanes: [4]f32 #align 16 = .[1.0, 2.0, 3.0, 4.0];
+            \\    wide := cast,align(*#align 16 f32) &lanes[0];  // checked at -O0 and -O1
+            \\    loose: *f32 = wide;                            // a stricter promise converts
+            \\
+            \\    bytes: [9]u8 = .[0, 1, 0, 0, 0, 2, 0, 0, 0];
+            \\    words := cast,pun([*]#align 1 u32) &bytes[1];
+            \\    print("{} {} {}\n", loose.*, words[0], words[1]);
+            \\}
+    );
+    code_block(
+        96,
+        "text",
+        #string
+            \\1 1 2
     );
 }
 
@@ -5318,7 +5420,7 @@ render_section_42 :: () {
         "text",
         #string
             \\// total(.[x, x + 1])
-            \\error: while lowering demanded function 'main': slice literals require constant elements; use a fixed array or an allocated dynamic array for runtime values
+            \\error: slice literals require constant elements; for run-time values pass a temporary array '&.[...]', or use a fixed array or an allocated dynamic array
     );
     note(
         42,
