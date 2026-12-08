@@ -4,14 +4,14 @@ The query files and Wasm parser are used by the manual's browser highlighter.
 They are built from the sibling `../tree-sitter-glosso` grammar, which follows
 the current compiler: `#module_params`, import arguments and selectors
 (`M :: #import "M"(COUNT = 4) { a, Class };`), nested block
-comments (through `src/scanner.c`), `#public,unit` and `#public,to(...)`,
+comments (through `src/scanner.c`), `#enable(public,unit)` and `#enable(public,to(...))`,
 `#matrix` literals, `#temp_scope`, read-only `*const T` pointers and views,
 `c"..."` and `b"..."` literals, suffix address-of (`value.&`), symbolic suffix
 operators such as `x!!` beside binary ones (`a++b`, `a++`, `++b`), operators
 with an inner `.` (`a <.> b`), local declarations as braceless bodies
 (`if ready helper :: () {}`, also after a closed range: `for i: 0..4 k :: 5;`),
-qualified operators beside scoped names (`a Num,,+ b`, `worker,,entry`),
-`#align(size_of(T))` structs, `#specialize`,
+scoped names (`worker,,entry`),
+`#align size_of(T)` structs, `#specialize`,
 `#meaningful { T,,foo; }` field requirements, union tag types and variant tags
 (`Token :: union u8 { Eof :: 0; Ident: str :: 7; }`), `#callconv(.Name)` and
 calling conventions as type arguments (`ap: *Va_List(.Win64)`),
@@ -23,9 +23,9 @@ parse.
 
 Build in a staging directory so the sibling repository stays unchanged.
 Include `src/scanner.c`: the grammar uses it for comments, to distinguish
-symbolic suffix operators from infix operators, to read `Matrix(` and `Simd(`
-as the builtin types, and to mark the scope of a qualified operator (a name
-before `,,` and an operator). It uses no libc, as the freestanding Wasm build
+symbolic suffix
+operators from infix operators and to read `Matrix(` and `Simd(` as the builtin
+types. It uses no libc, as the freestanding Wasm build
 needs. Omitting it leaves unresolved
 scanner exports and prevents web-tree-sitter from loading the parser.
 

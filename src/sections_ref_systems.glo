@@ -621,7 +621,7 @@ render_section_86 :: () {
     table_row(10, "`n: out(.Register, .Early_Clobber);`   |   An output is written before the block finishes reading its inputs.");
     table_row(11, "`clobber: rcx, .Memory;`   |   Declare an additional overwritten register and memory effects.");
     table_row(12, "`n: in(.Memory) = expr;`   |   Pass the value in memory. `.Memory`, `.Address`, `.Register_Or_Memory`, `.Register_Or_Immediate`, `.Register_Memory_Or_Immediate` and `.Any` describe values the instruction only reads, so they are for inputs only.");
-    table_row(13, "`n: in(.Immediate) = 5;`   |   Write a compile-time integer into the instruction: `$5` in AT&T syntax, `5` in Intel syntax and on AArch64 and RISC-V 64. `.Constant` does the same. The value can be a literal, a named constant or a `cast` of one; a value the program computes is a compile error. Input only.");
+    table_row(13, "`n: in(.Immediate) = 5;`   |   Write a compile-time integer into the instruction: `$5` in AT&T syntax, `5` in Intel syntax and on AArch64 and RISC-V 64. The value can be a literal, a named constant or a `cast` of one; a value the program computes is a compile error. `.Immediate` also takes the address of a global (`&table`) or a procedure, which the linker fills in: `$table` in AT&T syntax, `offset table` in Intel syntax, the bare name on AArch64 and RISC-V 64 (for `adrp`, `bl`, `la`), and `{n:c}` writes the bare name on x86-64 too, as in `leaq {n:c}(%rip)`. The address of an element at a compile-time index or of a field of a global (`&table[2]`, `&pair.second`) is the symbol plus the place's byte offset in the target's layout, `table+16` and `pair+8` as GCC writes them; an index the program computes, a bit field of a `#packed` struct, and a place behind a pointer or in a slice, a dynamic array, a union or a tuple are compile errors. `.Constant` takes only the number. Input only.");
     table_row(14, "`.Byte_Register`, `.Floating_Register`, `.Vector_Register`, `.Predicate_Register`   |   Other register classes, for inputs and outputs. A class that the target lacks is a compile error.");
     paragraph(
         15,
@@ -789,7 +789,7 @@ render_section_86 :: () {
             \\standard-library procedure whenever it already exposes the operation.
     );
     subheading(39, "Positional operands in assembly strings");
-    paragraph(40, "The string form writes outputs, inputs and clobbers in three colon-separated lists. In this x86-64 example `$0` is the output, `$1` and `$2` are the two inputs, and `cc` declares a change to the condition codes. The constraint strings must be supported by the target lowering. An input constrained by `\"i\"` or `\"n\"`, or by a range letter of the CPU such as x86-64's `\"J\"` (0 to 63), is a compile-time integer written into the instruction, as with `.Immediate`; a value outside the letter's range is an error that says which values it takes. The multiline form above gives the same operands names.");
+    paragraph(40, "The string form writes outputs, inputs and clobbers in three colon-separated lists. In this x86-64 example `$0` is the output, `$1` and `$2` are the two inputs, and `cc` declares a change to the condition codes. The constraint strings must be supported by the target lowering. An input constrained by `\"i\"` or `\"n\"`, or by a range letter of the CPU such as x86-64's `\"J\"` (0 to 63), is a compile-time integer written into the instruction, as with `.Immediate`; a value outside the letter's range is an error that says which values it takes. `\"i\"`, like `.Immediate`, also takes a global's or procedure's address (and so do x86-64's `\"e\"` and `\"Z\"`, and AArch64's and RISC-V's `\"s\"` and `\"S\"`, as in GCC); `\"n\"` does not. The multiline form above gives the same operands names.");
     code_block(
         41, "glosso", #string
             \\#import "Io";
@@ -1387,6 +1387,71 @@ render_section_89 :: () {
             \\$ glosso ld -T boot.ld -o boot.elf boot.o
             \\$ glosso link /subsystem:efi_application /entry:glo_efi_main /nodefaultlib /out:firmware.efi firmware.obj
     );
+    paragraph(
+        21,
+        #string,oneline
+            \\Build kernel and firmware code with `--no-std`. Such a build keeps the
+            \\standard library's Prelude, as Rust's `#![no_std]` keeps `core`: the
+            \\operators, `?T`, `E!T`, `for` and the typeclasses work, and nothing of
+            \\the hosted runtime is linked. Its default context starts empty, with no
+            \\allocator, temporary arena, logger or random generator, and an
+            \\allocation through it fails the runtime check `context.allocator` (on
+            \\bare metal, a trap). The program installs its own services first thing
+            \\at its entry point:
+    );
+    code_block(
+        22,
+        "glosso",
+        #string
+            \\#import "Context";
+            \\
+            \\Bump :: struct { base: [*]u8; capacity: ssize; used: ssize; }
+            \\
+            \\Bump ::: instance Allocator_Impl {
+            \\    allocate :: (a: *Bump, size: ssize, alignment: ssize) -> ?[*]u8 {
+            \\        start := (a.used + alignment - 1) & ~(alignment - 1);
+            \\        if size < 0 || start > a.capacity - size return null;
+            \\        a.used = start + size;
+            \\        return &!a.base[start];
+            \\    }
+            \\    deallocate :: (a: *Bump, memory: [*]u8, size: ssize, alignment: ssize) {}
+            \\}
+            \\
+            \\heap_storage: [1 << 20]u8;
+            \\kernel_heap: Bump;
+            \\
+            \\serial_log :: (data: ?*void, level: Logger_Level, text: *void, len: ssize) {
+            \\    // Write the `len` bytes at `text` to the serial port.
+            \\}
+            \\
+            \\kernel_main :: () {
+            \\    ready: [..]u32;           // allocated in kernel_heap
+            \\    ready.push(1, 2, 3);
+            \\}
+            \\
+            \\kmain :: () #c_call {
+            \\    kernel_heap.base = &!heap_storage[0];
+            \\    kernel_heap.capacity = heap_storage.count;
+            \\    kernel := default_context();          // empty in a --no-std build
+            \\    kernel.allocator = kernel_heap.allocator();
+            \\    kernel.logger.procedure = serial_log;
+            \\    set_default_context(kernel);          // later #c_call entries start from it
+            \\    kernel_main();
+            \\}
+    );
+    paragraph(
+        23,
+        #string,oneline
+            \\`set_default_context` replaces the context that every later `#c_call`
+            \\entry, such as an interrupt handler, starts from, and the one
+            \\`#push_context { }` installs; `default_context()` returns a copy of it.
+            \\Replace it before another thread or an interrupt can enter the
+            \\program. A `--no-std` program may import `Context` and nothing else of
+            \\the standard library. Linked without a script that names an entry, a
+            \\`--no-main` image only warns, as GNU ld does, and starts at address 0;
+            \\name the entry with `ENTRY` in the script or with `--linker-arg -e
+            \\--linker-arg glo_kmain`.
+    );
 }
 
 render_section_90 :: () {
@@ -1652,7 +1717,11 @@ render_section_91 :: () {
             \\headers, startup objects and libraries for its ABI. For `wasm32-wasi`,
             \\`glosso cc` links hosted C programs itself, with wasi-libc and the compiler
             \\builtins the link needs; `-nostartfiles`, `-nodefaultlibs`, `-nolibc` and
-            \\`-nostdlib` leave parts of that runtime out.
+            \\`-nostdlib` leave parts of that runtime out. On the Linux GNU targets
+            \\`glosso cc` makes position-independent executables by default, as GCC
+            \\and Clang do, and `-no-pie` links one at a fixed address; for the musl
+            \\targets, whose programs are static, `-static-pie` makes a static
+            \\position-independent executable.
     );
     paragraph(
         23,

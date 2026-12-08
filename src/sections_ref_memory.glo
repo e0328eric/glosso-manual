@@ -45,7 +45,12 @@ render_section_70 :: () {
             \\`context.random_generator` unless they are given a generator.
             \\`log_message` from `Context` sends records through `context.logger`.
             \\Nothing in the standard library reads `user_ptr` or `user_index`;
-            \\those two slots belong to the program.
+            \\those two slots belong to the program. In a `--no-std` build the
+            \\default context holds none of the services in the table: every field
+            \\starts zeroed until the program installs its own with
+            \\`set_default_context` (see Build objects for firmware and bare metal).
+            \\A record logged through a zero logger is discarded, and an allocation
+            \\through a zero allocator fails the runtime check `context.allocator`.
     );
     subheading(9, "Reading and changing fields");
     paragraph(
@@ -141,8 +146,9 @@ render_section_70 :: () {
     paragraph(
         18,
         #string,oneline
-            \\`#push_context { ... }` starts with the default services and zeroed user
-            \\slots. `#push_context context { ... }` instead starts from the currently
+            \\`#push_context { ... }` starts with the default context: the default
+            \\services and zeroed user slots, or what `set_default_context`
+            \\installed. `#push_context context { ... }` instead starts from the currently
             \\active fields. Both forms restore the enclosing context on an ordinary scope
             \\exit.
     );
@@ -398,8 +404,9 @@ render_section_70 :: () {
         #string,oneline
             \\The restriction is on the name, not on the machinery. Callees of
             \\`#no_context` still inherit the caller's context. A `#c_call` entry
-            \\instead uses the default context, since its C caller passes none;
-            \\procedures it calls inherit that default context.
+            \\instead uses the default context (the default services, or what the
+            \\program installed with `set_default_context`), since its C caller
+            \\passes none; procedures it calls inherit that default context.
             \\`#push_allocator`, which does not name `context`, is accepted; and a
             \\`#push_context` block installs a context and makes the name usable
             \\again inside it:
@@ -1116,7 +1123,8 @@ render_section_71 :: () {
             \\Code that has no way to report a failure stops the program instead:
             \\a dynamic array that cannot grow fails with `runtime check failed:
             \\array.push.allocation` at every optimization level, and `format` with
-            \\`array.reserve.allocation`. `Allocator_Error` names the kinds of
+            \\`array.reserve.allocation`. At `-O0` and `-O1` the line begins with the
+            \\position of the `push` or `format` call in your code. `Allocator_Error` names the kinds of
             \\failure for APIs that want to return one; nothing in the `Context`
             \\module returns it.
     );
@@ -1128,9 +1136,11 @@ render_section_71 :: () {
             \\anything but `0` while a program is compiled, the program's default
             \\`context.allocator` is the debug allocator, at every optimization
             \\level. It records where each block was allocated and released, checks
-            \\loads and stores through pointers against released blocks, guards
-            \\the bytes past the end of each block, and prints a report on
-            \\standard error when the program ends, including through `exit`:
+            \\every load and store through a pointer, and the bytes that copies,
+            \\comparisons, atomics and system calls read or write, against released
+            \\blocks and against guard bytes on both sides of each live block, and
+            \\prints a report on standard error when the program ends, including
+            \\through `exit`:
     );
     code_block(
         78,
@@ -1178,16 +1188,24 @@ render_section_71 :: () {
         85,
         "`invalid free`, `invalid realloc`   |   `free at:` or `realloc at:`, for a pointer the allocator never handed out"
     );
+    table_row(89, "`realloc of freed memory`   |   `allocated at:`, `freed at:`, `realloc at:`");
     table_row(
         86,
-        "`heap buffer overflow past a N-byte block`   |   `allocated at:`, `freed at:`: a write past the end of the block, found when it is released"
+        "`heap buffer overflow past a N-byte block`, `heap buffer underflow before a N-byte block`   |   `allocated at:`, `used at:` for an access outside the block's bytes, found where it happens; `allocated at:`, `freed at:` for a write the checks did not see, such as one from C code, found when the block is released"
     );
-    table_row(87, "`N allocator error(s)`   |   the count, printed last");
+    table_row(
+        87,
+        "`N allocator error(s)`   |   the count, printed last, followed by `and M more at places already reported` when faults repeated"
+    );
     paragraph(
         88,
         #string,oneline
-            \\Faults do not stop the program and do not change its exit status.
-            \\The report is printed once per process; `debug_allocator_report_leaks()`
+            \\A fault is reported once per place, the calls that led to it outside
+            \\the standard library: a loop over a released array is one report, and
+            \\so is a `print` of a released string, which reads it at several lines
+            \\of std. Repeats only add to the count on the last line. Faults do not
+            \\stop the program and do not change its exit status. The final report,
+            \\the leaks and the count, is printed once per process; `debug_allocator_report_leaks()`
             \\prints it early, after which nothing more is reported. A run stopped
             \\by a failed runtime check or `#assert` prints the report after the
             \\check's message. Memory from the
@@ -2948,19 +2966,20 @@ render_section_74 :: () {
         #string
             \\// h := p.insert(41);  _ := p.remove(h);  print("{}\n", p.at(h).*);
             \\$ glosso compile --run stale_handle.glo 2>&1 | tail -2
-            \\std/Container/Pool.glo:271:9: runtime check failed: pool.handle
+            \\project/stale_handle.glo:9:19: runtime check failed: pool.handle
             \\glosso: program exited with status 134
-            \\$ glosso compile -O2 --run stale_handle.glo 2>&1 | tail -1
+            \\$ glosso compile -O2 --run stale_handle.glo 2>&1 | tail -2
+            \\runtime check failed: pool.handle
             \\glosso: program exited with status 134
     );
     paragraph(
         70,
         #string,oneline
             \\`at`, `at_mut` and `get2_mut` stop the program at every optimization
-            \\level, but the `runtime check failed` line is printed only at `-O0`
-            \\and `-O1`; at `-O2` and above the program aborts without a message.
-            \\The position in the line is the check inside the `Container/Pool`
-            \\module, not the call of `at`.
+            \\level with the `runtime check failed` line. At `-O0` and `-O1` it
+            \\begins with the position of the call of `at` in your code, the first
+            \\caller outside the standard library, as Rust's `#[track_caller]`
+            \\reports a panic in a library; from `-O2` the line has no position.
             \\Code that expects stale handles uses `get`, `get_mut` or `contains`
             \\and handles `null`.
     );

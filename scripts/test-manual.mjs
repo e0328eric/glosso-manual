@@ -131,19 +131,24 @@ Configured :: #import "counter.glo"(10, STEP = 2) { advance_count };
 Geometry :: #import "geometry.glo" { Point };
 #export "shapes.glo" { Circle };
 /* an outer comment /* with a nested one */ still a comment */
-#public Counter :: struct { value: s64; #private cached: s64; }
-Aligned :: struct #align(32) { value: s32; }
-Packed :: struct #packed #align(2) { value: s32; }
+#enable(public);
+Counter :: struct { value: s64; cached: s64; }
+#disable(public);
+Aligned :: struct #align 32 { value: s32; }
+Packed :: struct #packed #align 2 { value: s32; }
 Rows :: struct { items: []struct { v: s64; }; }
 libc :: #library "c";
 copy_c :: (value: [*]const u8) -> ?[*]u8 #foreign libc "strdup";
-Counter ::: #public {
+Counter ::: {
     make :: () -> #Self_Type { return .{ .value = 0, .cached = 0 }; }
     read :: (#self) -> s64 { return #self.value; }
     increment :: (*#self) { #self.value += 1; }
 }
-#public,unit { shared :: () { value := Counter.make(); value.increment(); } }
-#public,to("reader.glo") Reader_Only :: struct { value: s64; }
+#enable(public,unit);
+shared :: () { value := Counter.make(); value.increment(); }
+#enable(public,to("reader.glo"));
+Reader_Only :: struct { value: s64; }
+#disable(public);
 cleanup :: () {
     values: [..]s64;
     defer values.free();
@@ -181,15 +186,15 @@ for (const source of [
   'Unary :: #fn_ptr (x: s32) -> s32 #callconv(.SysV) #no_context;',
   'caller :: (at: Source_Location = #caller_location) -> Source_Location { return at; }',
   'forward :: (value: s64, at := #caller_location) {}',
-  'Atomic :: struct #align(size_of(T)) { __value: $T; }',
-  '#public,unit { Matrix :: struct { rows: s64; } } main :: () { m: Matrix; grid: Matrix(f32, 4, 4); }',
+  'Atomic :: struct #align size_of(T) { __value: $T; }',
+  '#enable(public,unit) Matrix :: struct { rows: s64; } #disable(public) main :: () { m: Matrix; grid: Matrix(f32, 4, 4); }',
   '[(4)]u8 ::: instance Width { width :: (x: [4]u8) -> s64 { return 4; } }',
   '[2 + 4]u16 ::: instance Width { width :: (x: [6]u16) -> s64 { return 6; } }',
   'f :: (tag: s64) { if tag == { case 1; quoted :: #code if true return 10; else; return; } }',
   'main :: () { print("{} {} {} {}\\n", a++b, a ++ b, a++, ++b); }',
   'main :: () { total := a <.> b <.> c; same := x!=.None; }',
   'a :: () -> s64 { if true leaked :: () -> s64 { return 7; } return 0; }',
-  "main :: () { for i: 0..4 k :: 5; for i: 0..n Num,,+ 1 {} x := a Num,,'mod' b; z := worker,,entry; }",
+  "main :: () { for i: 0..4 k :: 5; for i: 0..n {} z := worker,,entry; }",
   'total :: (n: s32, ...) -> s64 #callconv(.Win64) { list: Va_List(.Win64); list.start(); return arg(s64, &list); }',
   'Op :: #fn_ptr (ap: *Va_List(.SysV)) -> s64; Other :: Va_List(.C);',
 ]) {
@@ -198,7 +203,6 @@ for (const source of [
   current.delete();
 }
 for (const source of [
-  'scale :: (x: s32) -> s32 #callconv(.Fastcall) { return x; }',
   'Unary :: #fn_ptr (x: s32) -> s32 #callconv(C);',
   'Token :: union u8 { Eof = 0; }',
   'Token :: union u8 u16 { Eof; }',
@@ -206,7 +210,6 @@ for (const source of [
   'f :: (at: Source_Location = #caller_location.line) {}',
   'Aligned :: struct #align() {}',
   'Box(c"abc") ::: instance Show2 {}',
-  'read :: (ap: *Va_List(.Fastcall)) {}',
 ]) {
   const invalid = parser.parse(source);
   assert(invalid.rootNode.hasError, "Invalid syntax still parses: " + source);
@@ -219,6 +222,13 @@ for (const source of [
   '#load "fragment.glo";',
   '#import,only (sqrt) "Math/Core";',
   '#public(unit) shared :: () {}',
+  'Box :: struct #specialize { T = s64; return true; } { value: $T; }',
+  'read_foo :: (value: $T) -> s64 #specialize #meaningful { T,,foo; } { return value.foo; }',
+  'main :: () { has_field := #meaningful { Box(s64),,value; }; }',
+  'main :: () { total := 1 Num,,+ 2; }',
+  "main :: () { x := a Num,,'mod' b; }",
+  '#public Counter :: struct { value: s64; }',
+  'Counter :: struct { value: s64; #private cached: s64; }',
   '#memory { reads(source) } view :: (source: []const u8) {}',
   'cleanup :: () { #on_drop_error(resource, error) { report(error); } }',
 ]) {
@@ -232,13 +242,13 @@ const conventionCaptures = query.captures(conventions.rootNode);
 assert(conventionCaptures.some(capture =>
   capture.node.text === "#callconv" && capture.name === "attribute"), "#callconv is not highlighted");
 assert(conventionCaptures.some(capture =>
-  capture.node.type === "calling_convention" && capture.name === "constant.builtin"),
-  "A calling convention is not highlighted");
+  capture.node.parent?.type === "calling_convention" && capture.node.text === "C" &&
+  capture.name === "constant"), "A calling convention is not highlighted");
 conventions.delete();
 const lists = parser.parse("read :: (ap: *Va_List(.Win64)) {}");
 assert(query.captures(lists.rootNode).some(capture =>
-  capture.node.type === "calling_convention" && capture.node.text === "Win64" &&
-  capture.name === "constant.builtin"), "A list's calling convention is not highlighted");
+  capture.node.parent?.type === "calling_convention" && capture.node.text === "Win64" &&
+  capture.name === "constant"), "A list's calling convention is not highlighted");
 lists.delete();
 const locations = parser.parse(
   "caller :: (at: Source_Location = #caller_location) {} main :: () { m: Matrix; grid: Matrix(f32, 2, 2); }");
@@ -250,29 +260,22 @@ assert(locationCaptures.some(capture =>
   capture.node.text === "Matrix" && capture.node.parent.type === "named_type" && capture.name === "type"),
   "A Matrix that names a user type is not highlighted as a type");
 assert(locationCaptures.some(capture =>
-  capture.node.text === "Matrix" && capture.node.parent.type === "matrix_type" && capture.name === "type.builtin"),
-  "The builtin Matrix(...) is not highlighted as a builtin type");
+  capture.node.text === "Matrix" && capture.node.parent.type === "generic_type" && capture.name === "type"),
+  "Matrix(...) is not highlighted as a type");
 locations.delete();
-const specialization = parser.parse(`
-Box :: struct #specialize { T = s64; return true; } { value: $T; }
-integer_only :: (value: $T) -> T #specialize Is_Integer(T) { return value; }
-read_foo :: (value: $T) -> s64 #specialize #meaningful { T,,foo; } { return value.foo; }
+const scopedNames = parser.parse(`
 main :: () {
-  has_field := #meaningful { Box(s64),,value; Module.Record,,foo; };
   target := worker,,entry;
   quoted := worker,,'entry;
 }
 `);
-assert(!specialization.rootNode.hasError, "Specialization and field probes did not parse");
-const specializationCaptures = query.captures(specialization.rootNode);
-assert.equal(specializationCaptures.filter(capture =>
-  capture.node.text === "#specialize" && capture.name === "attribute").length, 3);
-assert(specializationCaptures.some(capture =>
-  capture.node.parent?.type === "scoped_name_suffix" &&
-  capture.node.text === "foo" && capture.name === "property"));
-assert(specializationCaptures.some(capture =>
-  capture.node.text === "'entry" && capture.name === "label"));
-specialization.delete();
+assert(!scopedNames.rootNode.hasError, "Scoped label names did not parse");
+const scopedCaptures = query.captures(scopedNames.rootNode);
+for (const label of ["entry", "'entry"])
+  assert(scopedCaptures.some(capture =>
+    capture.node.parent?.type === "nonlocal_label_suffix" &&
+    capture.node.text === label && capture.name === "label"), `Unhighlighted label: ${label}`);
+scopedNames.delete();
 
 for (const source of [
   'm: Matrix(s64, 2, 3) = #matrix .[1, 2, 3; 4, 5, 6];',
@@ -310,7 +313,7 @@ for (const literal of prefixedLiterals.rootNode.descendantsOfType(["c_string_lit
 prefixedLiterals.delete();
 assert.equal(query.captures(tree.rootNode).filter(capture =>
   capture.node.text === "#source_location" && capture.name === "constant.builtin").length, 2);
-for (const directive of ["#public", "#private", "#import", "#export", "#module_params", "#temp_scope"])
+for (const directive of ["#enable", "#disable", "#import", "#export", "#module_params", "#temp_scope"])
   assert(query.captures(tree.rootNode).some(capture =>
     capture.node.text === directive && capture.name === "attribute"), `${directive} is not highlighted`);
 assert(query.captures(tree.rootNode).some(capture =>
@@ -364,7 +367,6 @@ probe :: (value: Carrier) {
   explicit := '?'(Target, value);
   local := #try { value? };
   for i: 0..count lengths[order[i]] = 1;
-  qualified := value math,,+ other;
 }
 `);
 assert(!tryOperators.rootNode.hasError, "Try-aware operators or range loops did not parse");
