@@ -575,7 +575,8 @@ render_section_86 :: () {
             \\This example doubles a signed 64-bit value on x86-64. The two references to
             \\`{result}` name the same register. `inout` loads it from a local before the
             \\instruction and stores its new value back afterwards. Addition changes the
-            \\CPU flags, so the block declares a condition-code clobber.
+            \\CPU flags, so the block declares a condition-code clobber. The x86 family's
+            \\instructions are Intel syntax, as NASM and FASM write them.
     );
     code_block(
         3,
@@ -587,7 +588,7 @@ render_section_86 :: () {
             \\    #if OUT.cpu == .X86_64 {
             \\        result := n;
             \\        #asm {
-            \\            \\addq {result}, {result}
+            \\            \\add {result}, {result}
             \\            result: inout(.Register);
             \\            clobber: .Condition_Codes;
             \\        }
@@ -610,9 +611,12 @@ render_section_86 :: () {
         #string,oneline
             \\Start each assembly line with `\\`, then declare the named operands,
             \\followed by an optional `clobber` clause. Write `{name}` where an operand
-            \\belongs and `{{` or `}}` for literal braces. On x86-64, the Glosso template
-            \\uses AT&T operand order, source first. For example, `subq {amount},
-            \\{total}` subtracts the amount from the total.
+            \\belongs and `{{` or `}}` for literal braces. On x86-64 and 32-bit x86 the
+            \\template is Intel syntax as NASM and FASM write it: the destination first,
+            \\registers and numbers bare (`eax`, `5`), no mnemonic suffix, memory in
+            \\brackets with a size keyword where nothing else gives the size (`mov dword
+            \\[{p}], 1`), and `;` or `#` starting a comment. For example, `sub {total},
+            \\{amount}` subtracts the amount from the total.
     );
     table_header(6, "Operand   —   Use");
     table_row(7, "`n: in(.Register) = expr;`   |   Read the value of a Glosso expression.");
@@ -621,7 +625,7 @@ render_section_86 :: () {
     table_row(10, "`n: out(.Register, .Early_Clobber);`   |   An output is written before the block finishes reading its inputs.");
     table_row(11, "`clobber: rcx, .Memory;`   |   Declare an additional overwritten register and memory effects.");
     table_row(12, "`n: in(.Memory) = expr;`   |   Pass the value in memory. `.Memory`, `.Address`, `.Register_Or_Memory`, `.Register_Or_Immediate`, `.Register_Memory_Or_Immediate` and `.Any` describe values the instruction only reads, so they are for inputs only.");
-    table_row(13, "`n: in(.Immediate) = 5;`   |   Write a compile-time integer into the instruction: `$5` in AT&T syntax, `5` in Intel syntax and on AArch64 and RISC-V 64. The value can be a literal, a named constant or a `cast` of one; a value the program computes is a compile error. `.Immediate` also takes the address of a global (`&table`) or a procedure, which the linker fills in: `$table` in AT&T syntax, `offset table` in Intel syntax, the bare name on AArch64 and RISC-V 64 (for `adrp`, `bl`, `la`), and `{n:c}` writes the bare name on x86-64 too, as in `leaq {n:c}(%rip)`. The address of an element at a compile-time index or of a field of a global (`&table[2]`, `&pair.second`) is the symbol plus the place's byte offset in the target's layout, `table+16` and `pair+8` as GCC writes them; an index the program computes, a bit field of a `#packed` struct, and a place behind a pointer or in a slice, a dynamic array, a union or a tuple are compile errors. `.Constant` takes only the number. Input only.");
+    table_row(13, "`n: in(.Immediate) = 5;`   |   Write a compile-time integer into the instruction: `5` (`$5` in an `.att_syntax` stretch). The value can be a literal, a named constant or a `cast` of one; a value the program computes is a compile error. `.Immediate` also takes the address of a global (`&table`) or a procedure, which the linker fills in: its bare name, as NASM writes an address (`mov eax, {n}`; `lea rax, [rip + {n}]` in position-independent x86-64 code; `adrp`, `bl` and `la` on AArch64 and RISC-V 64), `$table` in an `.att_syntax` stretch, where `{n:c}` writes the bare name, as in `leaq {n:c}(%rip)`. The address of an element at a compile-time index or of a field of a global (`&table[2]`, `&pair.second`) is the symbol plus the place's byte offset in the target's layout, `table+16` and `pair+8` as GCC writes them; an index the program computes, a bit field of a `#packed` struct, and a place behind a pointer or in a slice, a dynamic array, a union or a tuple are compile errors. `.Constant` takes only the number. Input only.");
     table_row(14, "`.Byte_Register`, `.Floating_Register`, `.Vector_Register`, `.Predicate_Register`   |   Other register classes, for inputs and outputs. A class that the target lacks is a compile error.");
     paragraph(
         15,
@@ -631,10 +635,10 @@ render_section_86 :: () {
             \\helper's instructions. Keep inputs, outputs and clobbers explicit and
             \\select architecture-specific code with `#if OUT.cpu`. Treat each block as a
             \\complete operation. An implicit register value left by a previous block is
-            \\outside its operand contract. An x86-64 template is AT&T syntax. It can
-            \\switch with `.intel_syntax noprefix` and back with `.att_syntax`; an
-            \\operand named while Intel syntax is on is written in Intel form, such as
-            \\`rax` or `5`, where AT&T syntax has `%rax` or `$5`.
+            \\outside its operand contract. An x86 template is Intel syntax. A
+            \\`.att_syntax` line switches the rest of the block to AT&T syntax (GNU's:
+            \\source first, `%rax`, `$5`, size suffixes) and `.intel_syntax noprefix`
+            \\back; an operand named in an AT&T stretch is written in AT&T form.
             \\On AArch64 and RISC-V 64 the template is GNU syntax, destination first:
     );
     code_block(
@@ -789,7 +793,7 @@ render_section_86 :: () {
             \\standard-library procedure whenever it already exposes the operation.
     );
     subheading(39, "Positional operands in assembly strings");
-    paragraph(40, "The string form writes outputs, inputs and clobbers in three colon-separated lists. In this x86-64 example `$0` is the output, `$1` and `$2` are the two inputs, and `cc` declares a change to the condition codes. The constraint strings must be supported by the target lowering. An input constrained by `\"i\"` or `\"n\"`, or by a range letter of the CPU such as x86-64's `\"J\"` (0 to 63), is a compile-time integer written into the instruction, as with `.Immediate`; a value outside the letter's range is an error that says which values it takes. `\"i\"`, like `.Immediate`, also takes a global's or procedure's address (and so do x86-64's `\"e\"` and `\"Z\"`, and AArch64's and RISC-V's `\"s\"` and `\"S\"`, as in GCC); `\"n\"` does not. The multiline form above gives the same operands names.");
+    paragraph(40, "The string form writes outputs, inputs and clobbers in three colon-separated lists. In this x86-64 example `$0` is the output, `$1` and `$2` are the two inputs (the template is Intel syntax, so `$` only names operands), and `cc` declares a change to the condition codes. The constraint strings must be supported by the target lowering. An input constrained by `\"i\"` or `\"n\"`, or by a range letter of the CPU such as x86-64's `\"J\"` (0 to 63), is a compile-time integer written into the instruction, as with `.Immediate`; a value outside the letter's range is an error that says which values it takes. `\"i\"`, like `.Immediate`, also takes a global's or procedure's address (and so do x86-64's `\"e\"` and `\"Z\"`, and AArch64's and RISC-V's `\"s\"` and `\"S\"`, as in GCC); `\"n\"` does not. The multiline form above gives the same operands names.");
     code_block(
         41, "glosso", #string
             \\#import "Io";
@@ -797,7 +801,7 @@ render_section_86 :: () {
             \\add_positional :: (a: s64, b: s64) -> s64 {
             \\    #if OUT.cpu == .X86_64 {
             \\        result: s64;
-            \\        #asm "movq $1, $0\naddq $2, $0" : out("=r", result) : in("r", a), in("r", b) : "cc";
+            \\        #asm "mov $0, $1\nadd $0, $2" : out("=r", result) : in("r", a), in("r", b) : "cc";
             \\        return result;
             \\    } else {
             \\        return a + b;
@@ -838,12 +842,12 @@ render_section_86 :: () {
             \\add :: (a: s64, b: s64) -> s64 #callconv(.Naked) {
             \\    #if OUT.cpu == .X86_64 && OUT.os == .Windows {
             \\        #asm {
-            \\            \\leaq (%rcx,%rdx), %rax
+            \\            \\lea rax, [rcx + rdx]
             \\            \\ret
             \\        }
             \\    } else #if OUT.cpu == .X86_64 {
             \\        #asm {
-            \\            \\leaq (%rdi,%rsi), %rax
+            \\            \\lea rax, [rdi + rsi]
             \\            \\ret
             \\        }
             \\    } else #if OUT.cpu == .Aarch64 {
@@ -872,8 +876,8 @@ render_section_86 :: () {
     paragraph(
         47,
         #string,oneline
-            \\The x86-64 templates are AT&T syntax, as in every `#asm`; a block can
-            \\switch with `.intel_syntax noprefix`, and numeric local labels such
+            \\The x86-64 templates are Intel syntax, as in every `#asm`; a block can
+            \\switch to AT&T syntax with `.att_syntax`, and numeric local labels such
             \\as `1:` and `jnz 1b` work across the blocks of one body. The function
             \\is exactly that text and the trap after it. A naked procedure has the
             \\native name and the pointer type of a `#callconv(.C)` one, is never
@@ -1138,14 +1142,15 @@ render_section_88 :: () {
     table_row(6, "`aarch64-linux-gnu`   |   AArch64 ELF against glibc. Linking needs an `aarch64-linux-gnu` SDK in the compiler's `lib` directory; without one, the link error suggests `aarch64-linux-musl`.");
     table_row(7, "`aarch64-linux-android31`, `x86_64-linux-android31`   |   AArch64 or x86-64 ELF, linked dynamically against Android's Bionic C library through stub libraries that Glosso writes itself. The number is the API level, from 29 to 35. An `.apk` output is a signed app; see Android Apps.");
     table_row(8, "`wasm32-wasi`, `wasm32-freestanding`   |   Relocatable wasm. Glosso's wasm linker combines objects and archive members into a module.");
-    table_row(9, "`x86_64-freestanding`, `x86_64-freestanding-uefi`   |   Bare-metal ELF or a COFF object suitable for a firmware image.");
+    table_row(9, "`x86_64-freestanding`, `x86_64-freestanding-uefi`, `x86-freestanding`   |   Bare-metal ELF or a COFF object suitable for a firmware image. `x86-freestanding` (also `i386` to `i686`) is 32-bit x86 ELF, such as a Multiboot kernel; see Freestanding and WebAssembly Programs.");
     paragraph(
         10,
         #string,oneline
-            \\The native code generator supports x86-64, AArch64 and RISC-V 64. Its
-            \\WebAssembly target is wasm32. The standard library's target enums name
-            \\only what the compiler builds for: `Target_CPU` has `X86_64`, `Aarch64`,
-            \\`Riscv64` and `Wasm32`, and `Target_OS` has `Linux`, `Windows`,
+            \\The native code generator supports x86-64, AArch64 and RISC-V 64, and
+            \\32-bit x86 for bare-metal ELF only. Its WebAssembly target is wasm32.
+            \\The standard library's target enums name only what the compiler builds
+            \\for: `Target_CPU` has `X86_64`, `Aarch64`, `Riscv64`, `Wasm32` and
+            \\`X86`, and `Target_OS` has `Linux`, `Windows`,
             \\`Freebsd`, `Wasm` and `Freestanding`; any other name is `.Unknown`.
             \\macOS can host the compiler and cross-compile to the listed targets but
             \\is not a target, so compile-time code there sees `EXEC.os == .Unknown`.
@@ -1452,6 +1457,172 @@ render_section_89 :: () {
             \\name the entry with `ENTRY` in the script or with `--linker-arg -e
             \\--linker-arg glo_kmain`.
     );
+    subheading(24, "A 32-bit x86 kernel");
+    paragraph(
+        25,
+        #string,oneline
+            \\`x86-freestanding` (the CPU may also be spelled `i386` to `i686`)
+            \\produces 32-bit x86 code in ELF32 objects and executables, for code a
+            \\loader starts in protected mode, such as a Multiboot kernel. Calls
+            \\follow the i386 System V convention: every argument on the stack, a
+            \\result in `eax`, in `edx:eax` or in the x87 register `st(0)`, a record
+            \\through a buffer the caller passes, and `ebx`, `esi`, `edi` and `ebp`
+            \\preserved. `s64`, `u64` and `f64` align to 4 there, as in C. Integer
+            \\code uses no SSE register, so a kernel runs before it enables SSE;
+            \\`f32` and `f64` arithmetic is SSE2, which the kernel enables first
+            \\(CR0 and CR4). Division of 64-bit integers calls helpers the compiler
+            \\adds to the program. Atomic operations, system calls, `f80` and
+            \\128-bit integers have no 32-bit form yet.
+    );
+    paragraph(
+        26,
+        #string,oneline
+            \\A Multiboot loader enters the kernel at its ELF entry point in 32-bit
+            \\protected mode, with paging off and the stack pointer undefined, so
+            \\`_start` is a naked procedure that sets up a stack and calls the
+            \\kernel's C-convention entry, whose native name is `glo_kmain`. The
+            \\header is a global in a section of its own that the linker script
+            \\keeps first, inside the first 8 KiB, where the loader looks for it:
+    );
+    code_block(
+        27,
+        "glosso",
+        #string
+            \\MB_HEADER_MAGIC :: 16#1BADB002;
+            \\MB_FLAG_ALIGN :: 1 << 0;
+            \\MB_FLAG_MEMINFO :: 1 << 1;
+            \\FLAGS :: MB_FLAG_ALIGN | MB_FLAG_MEMINFO;
+            \\
+            \\MultibootHeader :: struct #packed {
+            \\    magic: u32 = MB_HEADER_MAGIC;
+            \\    flags: u32 = FLAGS;
+            \\    checksum: u32;
+            \\    padding: u32 = 0;
+            \\}
+            \\
+            \\multiboot: MultibootHeader #align 4 #link_section ".multiboot" = .{
+            \\    .checksum = (~(MB_HEADER_MAGIC + FLAGS)).cast(u32) + 1,
+            \\};
+            \\
+            \\// GRUB and QEMU enter here in 32-bit protected mode: the stack is ours to
+            \\// set up, then the kernel's entry is an ordinary C call.
+            \\_start :: () -> #Never #callconv(.Naked) {
+            \\    #asm {
+            \\        \\mov esp, boot_stack_top
+            \\        \\call glo_kmain
+            \\        \\1: cli
+            \\        \\hlt
+            \\        \\jmp 1b
+            \\        \\.pushsection .bss
+            \\        \\.balign 16
+            \\        \\boot_stack:
+            \\        \\.skip 16384
+            \\        \\boot_stack_top:
+            \\        \\.popsection
+            \\    }
+            \\}
+            \\
+            \\outb :: (port: u16, value: u8) {
+            \\    #asm {
+            \\        \\out {port}, {value}
+            \\        port: in(fixed(dx)) = port;
+            \\        value: in(fixed(al)) = value;
+            \\    }
+            \\}
+            \\
+            \\VGA_WIDTH :: 80;
+            \\VGA_HEIGHT :: 25;
+            \\
+            \\Terminal :: struct {
+            \\    row: s32;
+            \\    column: s32;
+            \\    color: u8;
+            \\    buffer: [*]volatile u16;
+            \\}
+            \\
+            \\terminal: Terminal;
+            \\
+            \\vga_entry :: (c: u8, color: u8) -> u16 {
+            \\    return cast(u16) c | (cast(u16) color << 8);
+            \\}
+            \\
+            \\terminal_init :: () {
+            \\    terminal.row = 0;
+            \\    terminal.column = 0;
+            \\    terminal.color = 16#0f;
+            \\    terminal.buffer = cast,addr([*]volatile u16) 16#B8000;
+            \\    for y: 0..VGA_HEIGHT for x: 0..VGA_WIDTH {
+            \\        terminal.buffer[y * VGA_WIDTH + x] = vga_entry(32, terminal.color);
+            \\    }
+            \\}
+            \\
+            \\terminal_put :: (c: u8) {
+            \\    outb(16#E9, c);
+            \\    if c == 10 {
+            \\        terminal.column = 0;
+            \\        terminal.row += 1;
+            \\        return;
+            \\    }
+            \\    terminal.buffer[terminal.row * VGA_WIDTH + terminal.column] = vga_entry(c, terminal.color);
+            \\    terminal.column += 1;
+            \\    if terminal.column == VGA_WIDTH {
+            \\        terminal.column = 0;
+            \\        terminal.row += 1;
+            \\    }
+            \\}
+            \\
+            \\terminal_write :: (text: str) {
+            \\    for i: 0..text.count terminal_put(text[i]);
+            \\}
+            \\
+            \\kmain :: () #c_call {
+            \\    terminal_init();
+            \\    terminal_write("Hello, Kernel World!\n");
+            \\    terminal_write("32-bit x86 from Glosso\n");
+            \\}
+    );
+    code_block(
+        28,
+        "text",
+        #string
+            \\ENTRY(glo__start)
+            \\
+            \\SECTIONS {
+            \\    . = 1M;
+            \\    .text : ALIGN(4K) {
+            \\        KEEP(*(.multiboot))
+            \\        *(.text .text.*)
+            \\    }
+            \\    .rodata : ALIGN(4K) {
+            \\        *(.rodata .rodata.*)
+            \\    }
+            \\    .data : ALIGN(4K) {
+            \\        *(.data .data.*)
+            \\    }
+            \\    .bss : ALIGN(4K) {
+            \\        *(COMMON)
+            \\        *(.bss .bss.*)
+            \\    }
+            \\    /DISCARD/ : { *(.eh_frame*) *(.comment) *(.note*) }
+            \\}
+    );
+    code_block(
+        29,
+        "text",
+        #string
+            \\$ glosso compile --no-std --no-main --target x86-freestanding --linker-arg -T --linker-arg linker.ld -o kernel.elf kernel.glo
+            \\$ qemu-system-i386 -kernel kernel.elf -debugcon stdio
+            \\Hello, Kernel World!
+            \\32-bit x86 from Glosso
+    );
+    paragraph(
+        30,
+        #string,oneline
+            \\QEMU's `-kernel` loads a Multiboot kernel only from a 32-bit ELF file;
+            \\GRUB's `multiboot` command loads one from a 64-bit file too, whose
+            \\entry code is still 32-bit. tests/x86_32/run.py in the compiler's
+            \\repository builds this kernel and boots it.
+    );
 }
 
 render_section_90 :: () {
@@ -1691,8 +1862,9 @@ render_section_91 :: () {
             \\`glosso cc` accepts GNU C `asm` statements: basic `asm`, extended `asm` with
             \\outputs, inputs and clobbers, `asm goto`, and `asm` at file scope. Each
             \\statement inside a function becomes a call to a small helper function, as
-            \\`#asm` does in Glosso. On x86-64 a template is AT&T syntax, and a
-            \\`{att|intel}` alternative takes its AT&T half. AArch64 and RISC-V 64
+            \\`#asm` does in Glosso. On x86-64 a C template is AT&T syntax, as GCC
+            \\reads it (Glosso's own `#asm` is Intel syntax), and a `{att|intel}`
+            \\alternative takes its AT&T half. AArch64 and RISC-V 64
             \\templates use GNU syntax, and wasm32 templates use the wasm assembly of `.s`
             \\files.
     );
