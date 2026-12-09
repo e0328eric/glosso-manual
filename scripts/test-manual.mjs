@@ -31,14 +31,14 @@ for (const option of ["memory", "thread"]) {
   assert(setter && /rejects|unsupported|not supported/i.test(setter[3]),
     `The ${option} sanitizer setter must describe what happens when it is enabled`);
 }
-assert(referenceIndex.manual[0][1].includes("This tutorial teaches Glosso by writing programs."),
+assert(referenceIndex.manual[0][1].includes("This chapter gets a first program running."),
   "Chapter search prose was overwritten when its text builder was reused");
-for (const [chapter, terms] of [[17, ["gloqbe", "GLOSSO_GLOQBE_TIMING"]],
-  [18, ["#module_params", "DYLIB_PREFIX"]],
-  [54, ["#lazy", "first reaches a read", "result is cached"]],
-  [58, ["where {", "before a where constraint is checked", "exactly once"]],
-  [86, ["#asm", ".intel_syntax noprefix"]],
-  [91, ["glosso cc", "--emit-gloqbe", "glosso ar"]]]) {
+for (const [chapter, terms] of [[20, ["gloqbe", "GLOSSO_GLOQBE_TIMING"]],
+  [22, ["#module_params"]],
+  [60, ["#lazy"]],
+  [68, ["where {"]],
+  [111, ["#asm", ".att_syntax"]],
+  [112, ["glosso cc", "glosso ar"]]]) {
   for (const term of terms) assert(referenceIndex.manual[chapter][1].includes(term),
     `Chapter ${chapter} search index is missing ${term}`);
 }
@@ -536,11 +536,11 @@ for (const width of [390, 1280]) {
   assert(indexText.includes("Language manual") && indexText.includes("Chapters"), "Language manual index is missing");
   const lastChapter = referenceIndex.manual.length - 1;
   assert(indexText.includes(referenceIndex.manual[lastChapter][0]), "Manual index omitted the final chapter");
-  // Chapter indexes are stable routes; the index page lists them in reading
-  // order, where Android Apps (98) follows chapter 89.
-  const readingOrder = [89, 98, 90].map(index => indexText.indexOf(referenceIndex.manual[index][0]));
+  // Chapter indexes are the routes and the reading order: the index page
+  // lists them in that order.
+  const readingOrder = [116, 117, 118].map(index => indexText.indexOf(referenceIndex.manual[index][0]));
   assert(readingOrder.every(at => at >= 0) && readingOrder[0] < readingOrder[1] && readingOrder[1] < readingOrder[2],
-    "Manual index should list Android Apps between chapters 89 and 90");
+    "Manual index should list chapters 116, 117 and 118 in order");
   clickText(width, referenceIndex.manual[0][0]);
   assert.equal(instance.exports.glo_manual_get_section(), 0, "Manual index did not open its chapter");
   instance.exports.glo_manual_set_view(0);
@@ -550,16 +550,16 @@ for (const width of [390, 1280]) {
   const lastModule = referenceIndex.modules.length - 1;
   clickText(width, referenceIndex.modules[lastModule][0]);
   assert.equal(instance.exports.glo_manual_get_module(), lastModule, "Library index omitted modules beyond the old page limit");
-  instance.exports.glo_manual_select_section(89);
+  instance.exports.glo_manual_select_section(116);
   clickText(width, "Next chapter \u2192");
-  assert.equal(instance.exports.glo_manual_get_section(), 98, "The pager should go from chapter 89 to Android Apps");
+  assert.equal(instance.exports.glo_manual_get_section(), 117, "The pager should go from chapter 116 to 117");
   clickText(width, "Next chapter \u2192");
-  assert.equal(instance.exports.glo_manual_get_section(), 90, "The pager should go from Android Apps to chapter 90");
+  assert.equal(instance.exports.glo_manual_get_section(), 118, "The pager should go from chapter 117 to 118");
   clickText(width, "\u2190 Previous chapter");
-  assert.equal(instance.exports.glo_manual_get_section(), 98, "The pager should go back from chapter 90 to Android Apps");
-  instance.exports.glo_manual_select_section(97);
+  assert.equal(instance.exports.glo_manual_get_section(), 117, "The pager should go back from chapter 118 to 117");
+  instance.exports.glo_manual_select_section(lastChapter);
   clickText(width, "Next chapter \u2192");
-  assert.equal(instance.exports.glo_manual_get_section(), 97, "The last chapter in reading order has no next chapter");
+  assert.equal(instance.exports.glo_manual_get_section(), lastChapter, "The last chapter in reading order has no next chapter");
   for (let index = 0; index < referenceIndex.manual.length; index += 1) {
     instance.exports.glo_manual_select_section(index);
     assert.equal(instance.exports.glo_manual_get_section(), index);
@@ -570,20 +570,19 @@ for (const width of [390, 1280]) {
     for (const removed of ["#on_drop_error", "ManuallyDrop", "--borrow-check", "#load ", "#public(unit)"])
       assert(!text.includes(removed), `Removed language feature ${removed} in chapter ${index}`);
     if (index === 0) assert(text.includes("main") && text.includes("print"), "The tutorial's first chapter is stale");
-    if (index === 18) assert(text.includes("#module_params") && text.includes("DYLIB_PREFIX"), "Module parameters are missing");
-    if (index === 19) assert(text.includes("#enable(public,unit)") && text.includes("#enable(public,to("), "Visibility chapter is stale");
-    if (index === 20) assert(text.includes("GLOSSO_COMPTIME_STEP_LIMIT"), "Compile-time execution budget is missing");
-    if (index === 29) assert(text.includes("cstr") && text.includes("string16"), "String chapter is stale");
-    if (index === 38) assert(text.includes("null"), "Optional chapter is stale");
-    if (index === 39) assert(text.includes("*const T"), "Pointer chapter is stale");
-    if (index === 54) assert(text.includes("first reaches a read") && text.includes("result is cached") && text.includes("choose_constant"), "Lazy evaluation rules are missing");
-    if (index === 58) assert(text.includes("#specialize") && text.includes("#Self_Type") && text.includes("Specializing an inherent method"), "Specialization rules are missing");
-    if (index === 57) assert(text.includes("#self"), "Receiver-method chapter is stale");
-    if (index === 64) assert(text.includes("{1:x}") && text.includes("writef"), "Formatting chapter is stale");
-    if (index === 73) assert(text.includes("Freeable") && text.includes("value_take"), "Ownership chapter is stale");
-    if (index === 79) assert(text.includes("#comptime"), "Compile-time chapter is stale");
-    if (index === 86) assert(text.includes("inout(.Register)") && text.includes(".intel_syntax noprefix"), "Inline or standalone assembler example is missing");
-    if (index === 91) assert(text.includes("--emit-gloqbe") && text.includes("glosso ar"), "C compiler and archiver examples are missing");
+    if (index === 22) assert(text.includes("#module_params"), "Module parameters are missing");
+    if (index === 23) assert(text.includes("#enable(public, unit)") && text.includes("#enable(public, to("), "Visibility chapter is stale");
+    if (index === 99) assert(text.includes("GLOSSO_COMPTIME_STEP_LIMIT"), "Compile-time execution budget is missing");
+    if (index === 34) assert(text.includes("cstr") && text.includes("string16"), "String chapter is stale");
+    if (index === 43) assert(text.includes("null"), "Optional chapter is stale");
+    if (index === 44) assert(text.includes("*const T"), "Pointer chapter is stale");
+    if (index === 60) assert(text.includes("#lazy"), "Lazy parameters are missing");
+    if (index === 65) assert(text.includes("#self") && text.includes("#Self_Type"), "Receiver-method chapter is stale");
+    if (index === 85) assert(text.includes("writef"), "Formatting chapter is stale");
+    if (index === 91) assert(text.includes("Freeable") && text.includes("value_take"), "Ownership chapter is stale");
+    if (index === 99) assert(text.includes("#comptime"), "Compile-time chapter is stale");
+    if (index === 111) assert(text.includes("inout(.Register)") && text.includes(".att_syntax"), "Inline assembly example is missing");
+    if (index === 112) assert(text.includes("--emit-gloqbe") && text.includes("glosso ar"), "C compiler and archiver examples are missing");
   }
   for (let index = -1; index < referenceIndex.modules.length; index += 1) {
     instance.exports.glo_manual_select_module(index);

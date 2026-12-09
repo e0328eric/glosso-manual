@@ -1,0 +1,4631 @@
+#import "Format";
+#import "String_Builder";
+#import "Math/Core";
+#import "clay_ui.glo";
+
+#enable(public);
+
+// Chapters 88-94: Part XI, Memory and Resources.
+
+render_section_88 :: () {
+    paragraph(
+        0,
+        #string,oneline
+            \\Every ordinary procedure receives one argument that its parameter list does not
+            \\show: the *context*, a small struct of services that the standard library reads
+            \\instead of taking them as parameters. This chapter describes the context's fields,
+            \\how code reads and changes them, how to install another context for a stretch of
+            \\code, which procedures run without one, and what context a program, a new thread
+            \\and a build without the standard library start with. It assumes procedures,
+            \\structs and the `?T` and `E!T` types. The allocators the context holds are
+            \\described in "Allocators and Raw Allocation".
+    );
+    subheading(1, "The `#Context` type");
+    paragraph(
+        2,
+        #string,oneline
+            \\The context is a value of the built-in struct type `#Context`. The `#` is part of
+            \\the name: no module declares the type, and the compiler provides it everywhere.
+            \\Inside a procedure, the keyword `context` names the current value. It has six
+            \\fields:
+    );
+    table_header(3, "Field   —   Type   —   Value at the start of a hosted program");
+    table_row(
+        4,
+        "`allocator`   |   `Allocator`   |   the heap allocator, or the debug allocator in a build made with `GLOSSO_DEBUG_ALLOCATOR=1`"
+    );
+    table_row(5, "`temp_allocator`   |   `Allocator`   |   the temporary arena of the current thread");
+    table_row(
+        6,
+        "`logger`   |   `Logger`   |   `stderr_logger()`, which writes every record to standard error"
+    );
+    table_row(
+        7,
+        "`random_generator`   |   `Random_Generator`   |   `system_random_generator()`, the operating system's entropy"
+    );
+    table_row(8, "`user_ptr`   |   `?*void`   |   `null`");
+    table_row(9, "`user_index`   |   `ssize`   |   `0`");
+    paragraph(
+        10,
+        #string,oneline
+            \\`context.allocator` serves every allocation that names no allocator: the growth of
+            \\dynamic arrays, `format`, `clone`, `new`, and the default of every `allocator`
+            \\parameter in the standard library. `context.temp_allocator` serves `tprint` and
+            \\other short-lived results (see "Temporary Storage"). The procedures of the
+            \\`Random` module use `context.random_generator` unless they are given a generator,
+            \\and `log_message` writes through `context.logger`. Nothing in the standard library
+            \\reads `user_ptr` or `user_index`: those two fields belong to the program.
+    );
+    paragraph(
+        11,
+        #string,oneline
+            \\Writing the type without its `#` is an error that says how to spell it:
+    );
+    code_block(
+        12,
+        "glosso",
+        #string
+            \\// context_type.glo
+            \\// Does not compile
+            \\describe :: (c: Context) -> ssize {
+            \\    return c.user_index;
+            \\}
+    );
+    code_block(
+        13,
+        "text",
+        #string
+            \\error: the built-in Context type is written #Context
+            \\  --> context_type.glo:3:17
+    );
+    paragraph(
+        14,
+        #string,oneline
+            \\The field types (`Allocator`, `Logger`, `Random_Generator` and the types they
+            \\use, such as `Allocator_Mode`, `Layout` and `Logger_Level`) and their methods
+            \\are visible without an import:
+    );
+    code_block(
+        15,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\
+            \\main :: () {
+            \\    a: Allocator = context.allocator;
+            \\    level: Logger_Level = .Warning;
+            \\    layout := Layout.bytes(8);
+            \\    #pattern ?p := a.mem_alloc(layout) else { return; }
+            \\    a.mem_free(p, layout);
+            \\    print("allocator installed: {}, level {}, alignment {}\n",
+            \\        a.procedure != null, level, layout.alignment);
+            \\}
+    );
+    code_block(
+        16,
+        "text",
+        #string
+            \\allocator installed: true, level Warning, alignment 16
+    );
+    paragraph(
+        17,
+        #string,oneline
+            \\The procedures that make and use these values belong to the `Context` module and
+            \\need `#import "Context";`; without it, a call such as `heap_allocator()` reports
+            \\`error: unknown function heap_allocator`. The names used in the chapters of this
+            \\part come from these places:
+    );
+    table_header(18, "Import   —   Names");
+    table_row(
+        19,
+        "none   |   `#Context`, `context`, the field types and their methods; from the Prelude `Freeable`, `free`, `free_fields`, `leak`, `Clone`, `clone`, `#derive(Clone)` and the operations of `[..]T` and `str`"
+    );
+    table_row(
+        20,
+        "`Context`   |   `alloc`, `mem_alloc`, `mem_resize`, `mem_free`, `mem_alloc_raw`, `mem_free_raw`, the allocator constructors and `_proc` procedures, `Allocator_Impl`, `debug_allocator_report_leaks`, `default_context`, `set_default_context`, `log_message`, `stderr_logger`, `system_random_generator`, `temp_mark`, `temp_rewind`, `reset_temporary_storage`"
+    );
+    table_row(21, "`Format`   |   `tprint`, `format`");
+    table_row(
+        22,
+        "`Memory` (or one of its parts)   |   `new` and `delete` (`Memory/Object`), `value_take` and the other transfers (`Memory/Ownership`), `Arena` (`Memory/Arena`), the byte procedures (`Memory/Raw`)"
+    );
+    table_row(23, "`String_Builder`   |   `String_Builder`");
+    table_row(24, "`Container/HashMap` and the other `Container/` modules   |   one container each; `Pool` and `Handle` in `Container/Pool`, `Container_Error` in `Container/Error`");
+    table_row(25, "`Closure`   |   `Closure`, `box`");
+    table_row(26, "`File_System/File`, `File_System/Temporary`   |   `File`, `Temporary_File` and the other file handles");
+    subheading(27, "Reading and assigning fields");
+    paragraph(
+        28,
+        #string,oneline
+            \\`context.user_index` reads a field like any struct field. Assigning a field
+            \\changes the context of the running procedure from that statement on, and every
+            \\procedure it calls afterwards sees the new value. The change belongs to the
+            \\procedure that made it: when that procedure returns, its caller still has its
+            \\own values. The end of an ordinary block does not undo an assignment.
+    );
+    code_block(
+        29,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\
+            \\show :: (label: str) {
+            \\    print("{}: user_index = {}\n", label, context.user_index);
+            \\}
+            \\
+            \\bump :: () {
+            \\    context.user_index = 99;
+            \\    show("bump");
+            \\}
+            \\
+            \\main :: () {
+            \\    show("main");
+            \\    bump();
+            \\    show("after bump");
+            \\    {
+            \\        context.user_index = 5;
+            \\    }
+            \\    show("after block");
+            \\}
+    );
+    code_block(
+        30,
+        "text",
+        #string
+            \\main: user_index = 0
+            \\bump: user_index = 99
+            \\after bump: user_index = 0
+            \\after block: user_index = 5
+    );
+    paragraph(
+        31,
+        #string,oneline
+            \\`saved := context;` copies the whole context into an ordinary `#Context` variable,
+            \\which can be changed, passed and returned without affecting the running
+            \\procedure. A copy holds the same six fields; state that a field reaches through
+            \\a pointer, such as an allocator's `data`, is shared between the copies.
+    );
+    paragraph(
+        32,
+        #string,oneline
+            \\Only the fields of `context` can be assigned. Assigning a whole `#Context` to it,
+            \\as in `context = saved;`, is a compile error, and so is taking the address of
+            \\`context` or of one of its fields. To run code with a different context, push
+            \\one, as the next section shows.
+    );
+    subheading(33, "`#push_context`");
+    paragraph(
+        34,
+        #string,oneline
+            \\`#push_context expression body` evaluates the expression, which must be a
+            \\`#Context`, makes it the whole context while the body runs, and puts the previous
+            \\context back when the body is left: at its end, and on every early exit such as
+            \\`return`, `break`, `continue` or a failing `?`. The body is a block or a single
+            \\statement. The new value is usually a copy of `context` with some fields changed.
+            \\In this program `report` finds its indentation in the context that its callers
+            \\installed:
+    );
+    code_block(
+        35,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\
+            \\report :: (message: str) {
+            \\    for 0..context.user_index print("  ");
+            \\    print("{}\n", message);
+            \\}
+            \\
+            \\walk :: (depth: s64) -> s64 {
+            \\    report("enter");
+            \\    if depth == 0 return 0;
+            \\    deeper := context;
+            \\    deeper.user_index += 1;
+            \\    #push_context deeper {
+            \\        return walk(depth - 1) + 1;
+            \\    }
+            \\}
+            \\
+            \\main :: () {
+            \\    levels := walk(2);
+            \\    report("back in main");
+            \\    context.user_index = 3;
+            \\    two := context;
+            \\    two.user_index = 2;
+            \\    #push_context two report("a single statement");
+            \\    #push_context {
+            \\        report("the default context");
+            \\    }
+            \\    report("after the pushes");
+            \\    print("{} levels\n", levels);
+            \\}
+    );
+    code_block(
+        36,
+        "text",
+        #string
+            \\enter
+            \\  enter
+            \\    enter
+            \\back in main
+            \\    a single statement
+            \\the default context
+            \\      after the pushes
+            \\2 levels
+    );
+    paragraph(
+        37,
+        #string,oneline
+            \\Without an expression, `#push_context { ... }` installs the default context,
+            \\described below; this form needs a block. The expression form checks the type of
+            \\its expression:
+    );
+    code_block(
+        38,
+        "glosso",
+        #string
+            \\// push_number.glo
+            \\// Does not compile
+            \\main :: () {
+            \\    #push_context 5 { }
+            \\}
+    );
+    code_block(
+        39,
+        "text",
+        #string
+            \\error: got ssize, expected Context
+            \\  --> push_number.glo:4:19
+    );
+    subheading(40, "`#push_allocator`");
+    paragraph(
+        41,
+        #string,oneline
+            \\`#push_allocator(a);` is a statement. From that statement to the end of the
+            \\enclosing block, `context.allocator` is `a`, for the rest of the block and for
+            \\every procedure it calls; the previous allocator comes back when the block is
+            \\left, however it is left. It is a short way to copy the context, set its
+            \\`allocator` and push the copy over the rest of the block. To give a few statements
+            \\their own allocator, put them in a block of their own:
+    );
+    code_block(
+        42,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\
+            \\uses_temp :: () -> bool {
+            \\    return context.allocator.procedure == context.temp_allocator.procedure;
+            \\}
+            \\
+            \\main :: () {
+            \\    print("before the block: {}\n", uses_temp());
+            \\    {
+            \\        print("start of the block: {}\n", uses_temp());
+            \\        #push_allocator(context.temp_allocator);
+            \\        print("after the statement: {}\n", uses_temp());
+            \\        {
+            \\            print("in a nested block: {}\n", uses_temp());
+            \\        }
+            \\    }
+            \\    print("after the block: {}\n", uses_temp());
+            \\}
+    );
+    code_block(
+        43,
+        "text",
+        #string
+            \\before the block: false
+            \\start of the block: false
+            \\after the statement: true
+            \\in a nested block: true
+            \\after the block: false
+    );
+    paragraph(
+        44,
+        #string,oneline
+            \\The argument must be an `Allocator` value. A common slip is to name an allocator's
+            \\constructor without calling it:
+    );
+    code_block(
+        45,
+        "glosso",
+        #string
+            \\// push_constructor.glo
+            \\// Does not compile
+            \\#import "Context";
+            \\
+            \\main :: () {
+            \\    #push_allocator(heap_allocator);
+            \\}
+    );
+    code_block(
+        46,
+        "text",
+        #string
+            \\error: got () -> Allocator, expected Allocator
+            \\  --> push_constructor.glo:6:21
+            \\note: this is a procedure that returns an Allocator; call it to get one
+    );
+    paragraph(
+        47,
+        #string,oneline
+            \\`#push_allocator` is a statement, so it can appear only in a procedure body; at
+            \\the top level of a file it is reported as `bad decl name '#push_allocator'`. It
+            \\does not name `context`, so the procedures without a context described below may
+            \\use it.
+    );
+    subheading(48, "Logging");
+    paragraph(
+        49,
+        #string,oneline
+            \\`context.logger` is a `Logger`, a struct of three fields: `procedure`, a
+            \\`?Logger_Proc` that receives the records; `data`, a pointer handed back to that
+            \\procedure; and `lowest_level`, the least severe level the logger accepts. The
+            \\levels of `Logger_Level` are `Debug` (0), `Info` (10), `Warning` (20), `Error` (30)
+            \\and `Fatal` (40). A `Logger_Proc` has the signature `(data: ?*void, level:
+            \\Logger_Level, text: *void, len: ssize)`, where `text` and `len` delimit the
+            \\message bytes.
+    );
+    paragraph(
+        50,
+        #string,oneline
+            \\`log_message(level, message, logger = context.logger)` drops a record below the
+            \\logger's `lowest_level` and passes the others to its procedure. A logger without a
+            \\procedure, such as a zero `Logger`, discards everything.
+            \\`stderr_logger(lowest_level = .Debug)` makes the default logger, which writes each
+            \\message and a newline to standard error. This program installs a logger that
+            \\collects the records in a `String_Builder` and prints them at the end:
+    );
+    code_block(
+        51,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\#import "Context";
+            \\#import "String_Builder";
+            \\
+            \\Memory_Log :: struct {
+            \\    text: String_Builder;
+            \\    records: s64;
+            \\}
+            \\
+            \\memory_log_proc :: (data: ?*void, level: Logger_Level, text: *void, len: ssize) {
+            \\    #pattern ?state := data else { return; }
+            \\    log := cast(*Memory_Log) state;
+            \\    log.text.writef("[{}] ", level);
+            \\    _ := log.text.write_pointer_bytes(cast([*]const u8) text, len);
+            \\    _ := log.text.write_byte(cast(u8) #char "\n");
+            \\    log.records += 1;
+            \\}
+            \\
+            \\main :: () {
+            \\    log: Memory_Log;
+            \\    defer free(&log);
+            \\    c := context;
+            \\    c.logger = .{ .procedure = memory_log_proc, .data = cast(*void) &log, .lowest_level = .Info };
+            \\    #push_context c {
+            \\        log_message(.Debug, "below the lowest level: dropped");
+            \\        log_message(.Info, "opening the cache");
+            \\        log_message(.Error, "the cache is corrupt");
+            \\    }
+            \\    quiet: Logger;
+            \\    log_message(.Fatal, "a zero logger discards this", quiet);
+            \\    log_message(.Warning, "this one goes to standard error");
+            \\    print("{} records\n{}", log.records, log.text.to_string());
+            \\}
+    );
+    code_block(
+        52,
+        "text",
+        #string
+            \\2 records
+            \\[Info] opening the cache
+            \\[Error] the cache is corrupt
+    );
+    paragraph(
+        53,
+        #string,oneline
+            \\The standard output above is the program's; the warning logged at the end, after
+            \\the pushed context was gone, went to standard error through the default logger.
+    );
+    subheading(54, "Random numbers");
+    paragraph(
+        55,
+        #string,oneline
+            \\`context.random_generator` is a `Random_Generator`: a procedure and the state it
+            \\works on. Every procedure of the `Random` module draws from it unless it is given
+            \\a generator. The default, `system_random_generator()`, reads the operating
+            \\system's entropy. Installing a seeded engine makes those procedures repeatable
+            \\without passing a generator through every call:
+    );
+    code_block(
+        56,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\#import "Random";
+            \\
+            \\roll :: () -> s64 {
+            \\    if random_range_s64(1, 7) == {
+            \\    case .Ok(v);
+            \\        return v;
+            \\    case .Err;
+            \\        return 0;
+            \\    }
+            \\}
+            \\
+            \\throw_dice :: (label: str) {
+            \\    print("{}:", label);
+            \\    for 0..5 print(" {}", roll());
+            \\    print("\n");
+            \\}
+            \\
+            \\main :: () {
+            \\    engine := Splitmix64.splitmix64(2026);
+            \\    seeded := context;
+            \\    seeded.random_generator = engine.generator();
+            \\    #push_context seeded throw_dice("first");
+            \\    engine.reset();
+            \\    #push_context seeded throw_dice("again");
+            \\}
+    );
+    code_block(
+        57,
+        "text",
+        #string
+            \\first: 2 6 3 1 4
+            \\again: 2 6 3 1 4
+    );
+    paragraph(
+        58,
+        #string,oneline
+            \\`engine.generator()` stores the engine's address, so the engine must stay alive
+            \\while the generator is installed. A zero `Random_Generator` also means the
+            \\system's entropy. The engines themselves (`Splitmix64`, `Pcg32`,
+            \\`Xoshiro256_Star_Star` and others) are listed in "Appendix E: Standard Library
+            \\Modules".
+    );
+    paragraph(
+        59,
+        #string,oneline
+            \\A generator of your own is a procedure of type `Random_Generator_Proc`,
+            \\`(data: ?*void, mode: Random_Generator_Mode, p: ?*void, len: ssize)`, with the
+            \\state it works on as `data`. The mode says what is asked: `Read` fills the `len`
+            \\bytes at `p`, `Reset` returns the generator to its initial state (`p` is `null`),
+            \\and `Query_Info` writes a `Random_Generator_Info` (a name and some properties) at
+            \\`p`. The procedure returns nothing, so a generator cannot report a failure. The
+            \\methods `generator.reset()` and `generator.info()` of the `Random` module send
+            \\the last two modes. This generator replays a fixed cycle of bytes, which makes
+            \\the random choices of a test known in advance:
+    );
+    code_block(
+        60,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\#import "Random";
+            \\
+            \\Cycle :: struct {
+            \\    bytes: []const u8;
+            \\    next: ssize;
+            \\}
+            \\
+            \\cycle_proc :: (data: ?*void, mode: Random_Generator_Mode, p: ?*void, len: ssize) {
+            \\    #pattern ?state := data else { return; }
+            \\    cycle := cast(*Cycle) state;
+            \\    if mode == {
+            \\    case .Read;
+            \\        #pattern ?out := p else { return; }
+            \\        buffer := cast([*]u8) out;
+            \\        for i: 0..len {
+            \\            buffer[i] = cycle.bytes[cycle.next];
+            \\            cycle.next = (cycle.next + 1) % cycle.bytes.count;
+            \\        }
+            \\    case .Reset;
+            \\        cycle.next = 0;
+            \\    case .Query_Info;
+            \\        #pattern ?out := p else { return; }
+            \\        info := cast(*Random_Generator_Info) out;
+            \\        info.name = "cycle";
+            \\        info.deterministic = true;
+            \\    }
+            \\}
+            \\
+            \\main :: () {
+            \\    pattern: [3]u8 = .[7, 8, 9];
+            \\    cycle: Cycle = .{ .bytes = pattern[..] };
+            \\    generator: Random_Generator = .{ .procedure = cycle_proc, .data = cast(*void) &cycle };
+            \\    c := context;
+            \\    c.random_generator = generator;
+            \\    #push_context c {
+            \\        buffer: [5]u8;
+            \\        if random_fill(buffer[..]) == {
+            \\        case .Ok(n);
+            \\            print("{} bytes: {}\n", n, buffer);
+            \\        case .Err(e);
+            \\            print("failed: {}\n", e);
+            \\        }
+            \\    }
+            \\    generator.reset();
+            \\    info := generator.info();
+            \\    print("{}, deterministic {}, position {}\n", info.name, info.deterministic, cycle.next);
+            \\}
+    );
+    code_block(
+        61,
+        "text",
+        #string
+            \\5 bytes: [7, 8, 9, 7, 8]
+            \\cycle, deterministic true, position 0
+    );
+    subheading(62, "The user fields");
+    paragraph(
+        63,
+        #string,oneline
+            \\`user_ptr` and `user_index` carry whatever the program wants to reach every
+            \\procedure it calls without a parameter: a nesting depth, as `report` used above,
+            \\or a pointer to the state of the request being served:
+    );
+    code_block(
+        64,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\
+            \\Request :: struct {
+            \\    id: s64;
+            \\    steps: s64;
+            \\}
+            \\
+            \\note_step :: (what: str) {
+            \\    #pattern ?raw := context.user_ptr else { return; }
+            \\    request := cast(*Request) raw;
+            \\    request.steps += 1;
+            \\    print("request {}, step {}: {}\n", request.id, request.steps, what);
+            \\}
+            \\
+            \\parse :: () { note_step("parse"); }
+            \\store :: () { note_step("store"); }
+            \\
+            \\handle :: (request: *Request) {
+            \\    c := context;
+            \\    c.user_ptr = cast(*void) request;
+            \\    #push_context c {
+            \\        parse();
+            \\        store();
+            \\    }
+            \\}
+            \\
+            \\main :: () {
+            \\    first: Request = .{ .id = 1 };
+            \\    handle(&first);
+            \\    note_step("not inside a request: ignored");
+            \\    print("steps recorded: {}\n", first.steps);
+            \\}
+    );
+    code_block(
+        65,
+        "text",
+        #string
+            \\request 1, step 1: parse
+            \\request 1, step 2: store
+            \\steps recorded: 2
+    );
+    subheading(66, "The default context");
+    paragraph(
+        67,
+        #string,oneline
+            \\The *default context* is the context `main` starts with, and also every `#c_call`
+            \\procedure (see the next section), every new thread and `#push_context { }`.
+            \\`default_context()` returns a copy of it and `set_default_context(c)` replaces it.
+            \\A procedure that runs on the default context sees a replacement at once; one that
+            \\has assigned a field of its own `context` has a context of its own and keeps it:
+    );
+    code_block(
+        68,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\#import "Context";
+            \\
+            \\callee :: () {
+            \\    print("callee: {}\n", context.user_index);
+            \\}
+            \\
+            \\main :: () {
+            \\    c := default_context();
+            \\    c.user_index = 77;
+            \\    set_default_context(c);
+            \\    print("main: {}\n", context.user_index);
+            \\    callee();
+            \\    #push_context {
+            \\        print("pushed default: {}\n", context.user_index);
+            \\    }
+            \\    context.user_index = 5;
+            \\    c.user_index = 88;
+            \\    set_default_context(c);
+            \\    print("main, after its own assignment: {}\n", context.user_index);
+            \\    #push_context {
+            \\        print("pushed default: {}\n", context.user_index);
+            \\    }
+            \\}
+    );
+    code_block(
+        69,
+        "text",
+        #string
+            \\main: 77
+            \\callee: 77
+            \\pushed default: 77
+            \\main, after its own assignment: 5
+            \\pushed default: 88
+    );
+    paragraph(
+        70,
+        #string,oneline
+            \\Neither procedure reads `context`, so code without a context may call them.
+            \\`set_default_context` is not synchronized: install the default context before
+            \\other threads start.
+    );
+    subheading(71, "Procedures without a context");
+    paragraph(
+        72,
+        #string,oneline
+            \\A procedure marked `#no_context`, and every `#c_call` procedure, has no context of
+            \\its own (`#c_call` procedures are the ones C code can call; see "Exporting to C:
+            \\`#c_call`, Callbacks, and the Context"). Its body cannot name `context`:
+    );
+    code_block(
+        73,
+        "glosso",
+        #string
+            \\// callback.glo
+            \\// Does not compile
+            \\on_event :: (code: s32) #c_call {
+            \\    if code > 0 context.user_index = cast(ssize) code;
+            \\}
+    );
+    code_block(
+        74,
+        "text",
+        #string
+            \\error: cannot access 'context' in a #c_call / #no_context procedure
+            \\  --> callback.glo:4:17
+    );
+    paragraph(
+        75,
+        #string,oneline
+            \\The restriction is on the name only. Ordinary procedures called from such a body
+            \\still receive a context, and so do the operations that allocate through it, such
+            \\as the growth of a dynamic array: a `#no_context` procedure passes on the context
+            \\of its caller, while a `#c_call` procedure runs on the default context, even when
+            \\Glosso code calls it. Inside either kind, `#push_context` installs a context that
+            \\the pushed body may name again:
+    );
+    code_block(
+        76,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\
+            \\tag :: () -> ssize {
+            \\    return context.user_index;
+            \\}
+            \\
+            \\fast :: (x: ssize) -> ssize #no_context {
+            \\    return x + tag();
+            \\}
+            \\
+            \\entry :: (x: ssize) -> ssize #c_call {
+            \\    return x + tag();
+            \\}
+            \\
+            \\entry_with_context :: (x: ssize) -> ssize #c_call {
+            \\    #push_context {
+            \\        return x + context.user_index;
+            \\    }
+            \\}
+            \\
+            \\main :: () {
+            \\    context.user_index = 100;
+            \\    print("#no_context: {}\n", fast(1));
+            \\    print("#c_call: {}\n", entry(1));
+            \\    print("#c_call with #push_context: {}\n", entry_with_context(2));
+            \\}
+    );
+    code_block(
+        77,
+        "text",
+        #string
+            \\#no_context: 101
+            \\#c_call: 1
+            \\#c_call with #push_context: 2
+    );
+    paragraph(
+        78,
+        #string,oneline
+            \\The check also covers parameter defaults that read `context`, which most
+            \\allocating procedures of the standard library have. The error points at the call
+            \\and suggests the two ways out:
+    );
+    code_block(
+        79,
+        "glosso",
+        #string
+            \\// label.glo
+            \\// Does not compile
+            \\#import "String_Builder";
+            \\
+            \\make_label :: (n: s64) -> str #c_call {
+            \\    sb := String_Builder.new();
+            \\    _ := sb.write_int(n);
+            \\    return sb.into_string();
+            \\}
+    );
+    code_block(
+        80,
+        "text",
+        #string
+            \\error: cannot access 'context' in a #c_call / #no_context procedure: call 'new' uses the default value of parameter 'allocator', which reads 'context'
+            \\  --> label.glo:6:11
+            \\note: the default value of parameter 'allocator' of 'new' reads 'context' here
+            \\help: pass 'allocator' explicitly, for example `heap_allocator()`, or make the call inside `#push_context { ... }`
+    );
+    subheading(81, "Threads, coroutines and compile-time code");
+    paragraph(
+        82,
+        #string,oneline
+            \\A new thread, whether it comes from `Thread.spawn`, `spawn_owned`, `thread_scope`
+            \\or a `Thread_Pool`, starts on the default context, not on a copy of the context of
+            \\the code that started it. Pass what a thread needs as its argument, or install it
+            \\in the default context before the thread starts (see "Threads and Tasks"):
+    );
+    code_block(
+        83,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\#import "Thread";
+            \\
+            \\Seen :: struct {
+            \\    index: Atomic(s64);
+            \\}
+            \\
+            \\look :: (seen: *const Seen) {
+            \\    seen.index.store(context.user_index);
+            \\}
+            \\
+            \\main :: () -> Thread_Error!void {
+            \\    context.user_index = 9;
+            \\    seen: Seen;
+            \\    tasks: [1]((*const Seen) -> void) = .[look];
+            \\    thread_scope(&seen, tasks[..])?;
+            \\    print("main: {}, the thread: {}\n", context.user_index, seen.index.load());
+            \\    return .Ok;
+            \\}
+    );
+    code_block(
+        84,
+        "text",
+        #string
+            \\main: 9, the thread: 0
+    );
+    paragraph(
+        85,
+        #string,oneline
+            \\Each thread also has a temporary arena of its own. A coroutine, by contrast,
+            \\starts with the context of the code that created it, and keeps the changes it
+            \\makes to its own context across suspensions (see "Coroutines").
+    );
+    paragraph(
+        86,
+        #string,oneline
+            \\Code that runs while the program is being compiled has a context too, so
+            \\`format`, `tprint`, dynamic arrays and the other allocating procedures work in
+            \\`#comptime` code (see "Compile-Time Evaluation"):
+    );
+    code_block(
+        87,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\#import "Format";
+            \\
+            \\banner :: (name: str, version: s64) -> str {
+            \\    return format("{} {}.{}", name, version / 100, version % 100);
+            \\}
+            \\
+            \\TITLE :: #comptime banner("glosso", 312);
+            \\
+            \\main :: () {
+            \\    print("{}\n", TITLE);
+            \\}
+    );
+    code_block(
+        88,
+        "text",
+        #string
+            \\glosso 3.12
+    );
+    subheading(89, "Programs without the standard library");
+    paragraph(
+        90,
+        #string,oneline
+            \\A build made with `--no-std` loads only the Prelude, and its default context
+            \\starts zeroed: no allocator, no temporary arena, no logger and no random
+            \\generator. `#import "Context";` is still available for the context's types and
+            \\procedures. Before anything allocates through the context, the program installs
+            \\its own services with `set_default_context`, the way an operating-system kernel
+            \\does at its entry point. Here a bump allocator over a fixed array serves a
+            \\dynamic array (the allocator type is explained in "Allocators and Raw
+            \\Allocation"):
+    );
+    code_block(
+        91,
+        "glosso",
+        #string
+            \\// bump.glo
+            \\// Exit: 45
+            \\#import "Context";
+            \\
+            \\Bump :: struct {
+            \\    storage: [4096]u8;
+            \\    used: ssize;
+            \\}
+            \\
+            \\Bump ::: instance Allocator_Impl {
+            \\    allocate :: (b: *Bump, size: ssize, alignment: ssize) -> ?[*]u8 {
+            \\        start := (b.used + alignment - 1) & ~(alignment - 1);
+            \\        if start + size > b.storage.count return null;
+            \\        b.used = start + size;
+            \\        return cast([*]u8) &b.storage[start];
+            \\    }
+            \\    deallocate :: (b: *Bump, memory: [*]u8, size: ssize, alignment: ssize) {}
+            \\}
+            \\
+            \\MEMORY: Bump;
+            \\
+            \\main :: () -> s32 {
+            \\    c := default_context();
+            \\    c.allocator = MEMORY.allocator();
+            \\    set_default_context(c);
+            \\    xs: [..]s64;
+            \\    for i: 0..10 xs.push(i);
+            \\    total: s64 = 0;
+            \\    for x: xs total += x;
+            \\    return cast(s32) total;
+            \\}
+    );
+    code_block(
+        92,
+        "text",
+        #string
+            \\$ glosso compile --no-std bump.glo 2>/dev/null && ./bump; echo "exit status $?"
+            \\exit status 45
+    );
+    paragraph(
+        93,
+        #string,oneline
+            \\(`2>/dev/null` hides the compiler's progress lines.) The program also builds
+            \\without `--no-std`, where it replaces the heap in the same way. In a `--no-std` build, allocating through the context before an
+            \\allocator is installed stops the program with the runtime check
+            \\`context.allocator`:
+    );
+    code_block(
+        94,
+        "text",
+        #string
+            \\$ cat early.glo
+            \\main :: () -> s32 {
+            \\    xs: [..]s64;
+            \\    xs.push(1);
+            \\    return cast(s32) xs.count;
+            \\}
+            \\$ glosso compile --no-std early.glo 2>/dev/null && ./early; echo "exit status $?"
+            \\project/early.glo:3:5: runtime check failed: context.allocator
+            \\exit status 134
+    );
+    paragraph(
+        95,
+        #string,oneline
+            \\Importing any other standard module in such a build is a compile error:
+            \\`error: module "Io" is part of the standard library, and a --no-std build has only
+            \\its Prelude`. Freestanding targets and kernels are covered in "Freestanding,
+            \\Bare-Metal, and WebAssembly Programs".
+    );
+}
+
+render_section_89 :: () {
+    paragraph(
+        0,
+        #string,oneline
+            \\An *allocator* hands out blocks of memory and takes them back. This chapter
+            \\describes the `Allocator` value that the context and the standard library pass
+            \\around, the procedures that allocate and release raw blocks through one, the
+            \\allocators the standard library provides, how to write an allocator of your own,
+            \\what each kind of operation does when allocation fails, single objects made with
+            \\`new` and `delete`, and the byte procedures of `Memory/Raw`. It assumes "The
+            \\Implicit Context". Values that allocate for you, such as dynamic arrays, are the
+            \\subject of "Ownership and Release". The procedures named here come from
+            \\`#import "Context";` unless another module is given.
+    );
+    subheading(1, "The `Allocator` value");
+    paragraph(
+        2,
+        #string,oneline
+            \\An `Allocator` is a struct of two fields: `procedure`, a `?Allocator_Proc` that
+            \\carries out every request, and `data`, a `?*void` handed back to that procedure on
+            \\each call. Copying an `Allocator` copies these two words, not the memory behind
+            \\them, so copies are interchangeable. A zero `Allocator` has no procedure; it means
+            \\"no allocator installed". Every request is one call of the procedure, whose type
+            \\is
+    );
+    code_block(
+        3,
+        "glosso",
+        #string
+            \\Allocator_Proc :: #fn_ptr(data: ?*void, mode: Allocator_Mode, size: ssize, alignment: ssize,
+            \\                          old_memory: ?*void, old_size: ssize) -> ?*void;
+    );
+    paragraph(
+        4,
+        #string,oneline
+            \\`mode` says what is asked; `size` and `alignment` describe the block wanted, and
+            \\`old_memory` and `old_size` the block the request is about. The result is the
+            \\block, or `null` when the request fails or the allocator does not handle the
+            \\mode:
+    );
+    table_header(5, "`Allocator_Mode`   —   Request");
+    table_row(6, "`Alloc`   |   a new block of `size` bytes aligned to `alignment`, filled with zeros");
+    table_row(7, "`Alloc_Non_Zeroed`   |   the same, without the promise of zeros");
+    table_row(
+        8,
+        "`Resize`   |   move `old_memory`, a block of `old_size` bytes, to a block of `size` bytes, keeping the first `min(old_size, size)` bytes; with no `old_memory`, allocate"
+    );
+    table_row(9, "`Resize_Non_Zeroed`   |   the same, without zeroing the new bytes");
+    table_row(10, "`Free`   |   release `old_memory`; the result is `null`");
+    table_row(11, "`Free_All`   |   release every block at once; most allocators ignore it");
+    table_row(12, "`Query_Features`, `Query_Info`   |   questions about the allocator; no allocator of the standard library answers them");
+    paragraph(
+        13,
+        #string,oneline
+            \\Allocators report failure only as `null`. Code built on top of them can name the
+            \\reason with the enum `Allocator_Error`: `None` (0), `Out_Of_Memory`,
+            \\`Invalid_Pointer`, `Invalid_Argument` and `Mode_Not_Implemented`. Its method
+            \\`reason()` returns a short description, and a `main` that returns one prints
+            \\`allocator error: <reason>` on standard error and exits with status 1:
+    );
+    code_block(
+        14,
+        "glosso",
+        #string
+            \\// Exit: 1
+            \\#import "Io";
+            \\#import "Context";
+            \\
+            \\reserve_bytes :: (count: ssize, allocator: Allocator) -> Allocator_Error![*]u8 {
+            \\    if count < 0 return .Err(.Invalid_Argument);
+            \\    #pattern ?block := mem_alloc(Layout.bytes(count), allocator) else {
+            \\        return .Err(.Out_Of_Memory);
+            \\    }
+            \\    return .Ok(cast([*]u8) block);
+            \\}
+            \\
+            \\main :: () -> Allocator_Error!void {
+            \\    bytes := reserve_bytes(64, heap_allocator())?;
+            \\    mem_free(cast(*void) bytes, Layout.bytes(64), heap_allocator());
+            \\    print("{}\n", Allocator_Error.Invalid_Argument.reason());
+            \\    _ := reserve_bytes(64, nil_allocator())?;
+            \\    print("not reached\n");
+            \\    return .Ok;
+            \\}
+    );
+    code_block(
+        15,
+        "text",
+        #string
+            \\invalid argument
+    );
+    paragraph(
+        16,
+        #string,oneline
+            \\The second request goes to the nil allocator, which refuses everything, so `?`
+            \\returns the error from `main` and the program writes
+            \\`allocator error: out of memory` to standard error.
+    );
+    subheading(17, "Layouts");
+    paragraph(
+        18,
+        #string,oneline
+            \\A `Layout` describes a block: its `size` and its `alignment`, both in bytes. The
+            \\allocation procedures take one, and the resize and release of a block take the
+            \\same one, because the allocator learns a block's size and alignment only from
+            \\these arguments. Three constructors cover the usual cases:
+    );
+    table_header(19, "Constructor   —   Layout");
+    table_row(20, "`Layout.bytes(n)`   |   `n` bytes at 16-byte alignment, the alignment every standard allocator gives");
+    table_row(21, "`Layout.of(T)`   |   one `T`: its size and alignment");
+    table_row(
+        22,
+        "`Layout.array(T, n)`   |   `n` consecutive `T`s, as a `?Layout` that is `null` for a negative `n` or a size that does not fit in `ssize`"
+    );
+    code_block(
+        23,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\#import "Context";
+            \\
+            \\Vec3 :: struct {
+            \\    x: f64;
+            \\    y: f64;
+            \\    z: f64;
+            \\}
+            \\
+            \\main :: () {
+            \\    one := Layout.of(Vec3);
+            \\    print("Vec3: {} bytes, alignment {}\n", one.size, one.alignment);
+            \\    bytes := Layout.bytes(100);
+            \\    print("bytes(100): {} bytes, alignment {}\n", bytes.size, bytes.alignment);
+            \\    if #pattern ?many = Layout.array(s32, 10)
+            \\        print("array(s32, 10): {} bytes, alignment {}\n", many.size, many.alignment);
+            \\    print("array(s32, -1) is null: {}\n", Layout.array(s32, -1) == null);
+            \\    print("array(u64, 2^62) is null: {}\n", Layout.array(u64, 1 << 62) == null);
+            \\}
+    );
+    code_block(
+        24,
+        "text",
+        #string
+            \\Vec3: 24 bytes, alignment 8
+            \\bytes(100): 100 bytes, alignment 16
+            \\array(s32, 10): 40 bytes, alignment 4
+            \\array(s32, -1) is null: true
+            \\array(u64, 2^62) is null: true
+    );
+    subheading(25, "Allocating through a given allocator");
+    paragraph(
+        26,
+        #string,oneline
+            \\Three procedures send requests to an allocator; each takes it as its last
+            \\parameter, which defaults to `context.allocator`:
+    );
+    table_header(27, "Procedure   —   Effect");
+    table_row(28, "`mem_alloc(layout, allocator) -> ?*void`   |   a new block, or `null`");
+    table_row(
+        29,
+        "`mem_resize(ptr, old, size, allocator) -> ?*void`   |   the block `ptr` of layout `old` moved to `size` bytes at the same alignment, or `null`, in which case `ptr` is still valid"
+    );
+    table_row(30, "`mem_free(ptr, layout, allocator)`   |   releases `ptr`; nothing happens for `null`");
+    paragraph(
+        31,
+        #string,oneline
+            \\A block must be resized and released through the allocator that made it, with
+            \\the layout it was allocated or last resized with. A successful resize invalidates
+            \\the old pointer even when the address does not change. The `Allocator` methods
+            \\`a.mem_alloc(layout)` and `a.mem_free(ptr, layout)` are the same requests with the
+            \\allocator written first, and `a.free_all()` sends `Free_All`:
+    );
+    code_block(
+        32,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\#import "Context";
+            \\
+            \\main :: () {
+            \\    layout := Layout.bytes(32);
+            \\    #pattern ?block := mem_alloc(layout) else {
+            \\        print("out of memory\n");
+            \\        return;
+            \\    }
+            \\    bytes := cast([*]u8) block;
+            \\    for i: 0..32 bytes[i] = cast(u8) i;
+            \\    #pattern ?bigger := mem_resize(block, layout, 64) else {
+            \\        mem_free(block, layout);
+            \\        return;
+            \\    }
+            \\    layout.size = 64;
+            \\    moved := cast([*]u8) bigger;
+            \\    print("kept {} and {}\n", moved[1], moved[31]);
+            \\    mem_free(bigger, layout);
+            \\
+            \\    heap := heap_allocator();
+            \\    #pattern ?p := heap.mem_alloc(Layout.bytes(8)) else { return; }
+            \\    heap.mem_free(p, Layout.bytes(8));
+            \\
+            \\    none: Allocator;
+            \\    print("zero allocator gives null: {}\n", mem_alloc(Layout.bytes(8), none) == null);
+            \\}
+    );
+    code_block(
+        33,
+        "text",
+        #string
+            \\kept 1 and 31
+            \\zero allocator gives null: true
+    );
+    paragraph(
+        34,
+        #string,oneline
+            \\With a zero allocator, `mem_alloc` and `mem_resize` return `null`, but `mem_free`
+            \\releases through `context.allocator`: the standard library's builders and
+            \\containers read a zero allocator as "the context's", so a block they made from
+            \\one is released the same way. Resizing a pointer that was never allocated (the
+            \\data pointer of a dynamic array that never grew) allocates, as C's `realloc` does
+            \\with a null pointer.
+    );
+    subheading(35, "Allocating through the context");
+    paragraph(
+        36,
+        #string,oneline
+            \\`mem_alloc_raw(layout)` and `mem_free_raw(ptr, layout)` always use the
+            \\`context.allocator` of the moment, so a block must be released while the
+            \\allocator that made it is installed. `alloc(n)` allocates `n` bytes at 16-byte
+            \\alignment the same way and returns a `?*void`; the method `p.free()` releases such
+            \\a block. Unlike `mem_free_raw`, `free` passes no size to the allocator, so give a
+            \\block to an allocator that needs sizes through the `_raw` pair instead. When
+            \\`context.allocator` is zero, these three, and the growth of dynamic arrays, fall
+            \\back to the built-in heap; a `--no-std` program has no such heap (see "The
+            \\Implicit Context").
+    );
+    code_block(
+        37,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\#import "Context";
+            \\
+            \\main :: () {
+            \\    #pattern ?raw := mem_alloc_raw(Layout.bytes(16)) else { return; }
+            \\    (cast([*]u8) raw)[0] = 1;
+            \\    mem_free_raw(raw, Layout.bytes(16));
+            \\
+            \\    p := alloc(24);
+            \\    print("alloc gave a block: {}\n", p != null);
+            \\    p.free();
+            \\}
+    );
+    code_block(
+        38,
+        "text",
+        #string
+            \\alloc gave a block: true
+    );
+    paragraph(
+        39,
+        #string,oneline
+            \\`free` on a `?*void` is this release. On a pointer to an owner, `p.free()` is a
+            \\different method: it releases what the owner holds (see "Ownership and
+            \\Release").
+    );
+    subheading(40, "The standard allocators");
+    paragraph(
+        41,
+        #string,oneline
+            \\Each allocator of the standard library has a constructor that returns an
+            \\`Allocator` value and a procedure of type `Allocator_Proc` that other allocators
+            \\can call. A constructor allocates nothing and its result needs no release;
+            \\calling it again gives the same value, so two allocators can be compared by their
+            \\`procedure`.
+    );
+    table_header(42, "Constructor   —   Procedure   —   Behaviour");
+    table_row(
+        43,
+        "`heap_allocator()`   |   `heap_allocator_proc`   |   the process heap; the default `context.allocator`"
+    );
+    table_row(
+        44,
+        "`debug_allocator()`   |   `debug_allocator_proc`   |   the heap, tracking every block to report misuse and leaks (see \"Finding Memory Errors\")"
+    );
+    table_row(
+        45,
+        "`temp_allocator()`, `default_temp_allocator()`   |   `default_temp_allocator_proc`   |   the temporary arena of the current thread; `Free` and `Resize` do nothing (see \"Temporary Storage\")"
+    );
+    table_row(46, "`nil_allocator()`   |   `nil_allocator_proc`   |   refuses every request");
+    paragraph(
+        47,
+        #string,oneline
+            \\An `Arena` from `Memory/Arena` provides one more (see "Containers, Builders,
+            \\Arenas, and Pools"). `Free_All` makes the temporary arena reset; the heap and nil
+            \\allocators ignore it, and the debug allocator prints its leak report.
+    );
+    code_block(
+        48,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\#import "Context";
+            \\
+            \\describe :: (a: Allocator) -> str {
+            \\    if a.procedure == null return "none";
+            \\    if a.procedure == heap_allocator().procedure return "heap";
+            \\    if a.procedure == debug_allocator().procedure return "debug";
+            \\    if a.procedure == temp_allocator().procedure return "temporary arena";
+            \\    if a.procedure == nil_allocator().procedure return "nil";
+            \\    return "another allocator";
+            \\}
+            \\
+            \\main :: () {
+            \\    none: Allocator;
+            \\    print("{}, {}, {}\n",
+            \\        describe(none), describe(context.temp_allocator), describe(nil_allocator()));
+            \\    print("nil refuses: {}\n", nil_allocator().mem_alloc(Layout.bytes(8)) == null);
+            \\}
+    );
+    code_block(
+        49,
+        "text",
+        #string
+            \\none, temporary arena, nil
+            \\nil refuses: true
+    );
+    subheading(50, "Over-aligned blocks");
+    paragraph(
+        51,
+        #string,oneline
+            \\An alignment up to 16 is what every standard allocator gives anyway. A larger one
+            \\must be a power of two; the heap, debug and temporary allocators honour it by
+            \\allocating more and returning an aligned address inside, and they return `null`
+            \\for an alignment that is not a power of two. The heap and debug allocators record
+            \\where such a block really starts, so it must be resized and released with the
+            \\same alignment, that is, with its `Layout`:
+    );
+    code_block(
+        52,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\#import "Context";
+            \\
+            \\main :: () {
+            \\    page := Layout.bytes(100);
+            \\    page.alignment = 256;
+            \\    #pattern ?aligned := mem_alloc(page) else { return; }
+            \\    print("256-byte aligned: {}\n", cast(usize) aligned % 256 == 0);
+            \\    mem_free(aligned, page);
+            \\
+            \\    odd := Layout.bytes(8);
+            \\    odd.alignment = 48;
+            \\    print("alignment 48 refused: {}\n", mem_alloc(odd) == null);
+            \\}
+    );
+    code_block(
+        53,
+        "text",
+        #string
+            \\256-byte aligned: true
+            \\alignment 48 refused: true
+    );
+    subheading(54, "An allocator from a procedure");
+    paragraph(
+        55,
+        #string,oneline
+            \\Any procedure with the `Allocator_Proc` signature makes an allocator, with any
+            \\data pointer. This one prints each request and passes it on to the heap. It also
+            \\shows how a dynamic array uses its allocator: the first growth is a `Resize` with
+            \\no old block, each later growth doubles the capacity, and the release sends
+            \\`Free` with the block's size:
+    );
+    code_block(
+        56,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\#import "Context";
+            \\
+            \\tracing_proc :: (data: ?*void, mode: Allocator_Mode, size: ssize, alignment: ssize,
+            \\                 old_memory: ?*void, old_size: ssize) -> ?*void {
+            \\    if mode == {
+            \\    case .Resize;
+            \\        if old_memory == null print("Resize: a new block of {} bytes\n", size);
+            \\        else print("Resize: {} -> {} bytes\n", old_size, size);
+            \\    case .Free;
+            \\        print("Free: {} bytes\n", old_size);
+            \\    else;
+            \\        print("{}: {} bytes\n", mode, size);
+            \\    }
+            \\    return heap_allocator_proc(null, mode, size, alignment, old_memory, old_size);
+            \\}
+            \\
+            \\main :: () {
+            \\    tracing: Allocator = .{ .procedure = tracing_proc };
+            \\    #push_allocator(tracing);
+            \\    xs: [..]s64;
+            \\    for i: 0..20 xs.push(i);
+            \\    xs.free();
+            \\}
+    );
+    code_block(
+        57,
+        "text",
+        #string
+            \\Resize: a new block of 64 bytes
+            \\Resize: 64 -> 128 bytes
+            \\Resize: 128 -> 256 bytes
+            \\Free: 256 bytes
+    );
+    paragraph(
+        58,
+        #string,oneline
+            \\An allocator procedure must therefore treat a `Resize` without an old block as an
+            \\allocation, and return `null` for the modes it does not handle.
+    );
+    subheading(59, "Allocator types: `Allocator_Impl`");
+    paragraph(
+        60,
+        #string,oneline
+            \\An allocator with state is more conveniently written as a type with an instance
+            \\of the typeclass `Allocator_Impl`. For such a type, `x.allocator()` returns an
+            \\`Allocator` whose `data` is `&x` and whose procedure sends each mode to one
+            \\method. Only `allocate` and `deallocate` are required; the others have defaults:
+    );
+    table_header(61, "Method   —   Mode   —   Default");
+    table_row(62, "`allocate(a, size, alignment) -> ?[*]u8`   |   `Alloc`   |   required");
+    table_row(63, "`deallocate(a, memory, size, alignment)`   |   `Free`   |   required");
+    table_row(64, "`allocate_non_zeroed(a, size, alignment) -> ?[*]u8`   |   `Alloc_Non_Zeroed`   |   calls `allocate`");
+    table_row(
+        65,
+        "`reallocate(a, memory, old_size, size, alignment) -> ?[*]u8`   |   `Resize`   |   allocates a new block, copies `min(old_size, size)` bytes, deallocates the old one"
+    );
+    table_row(66, "`reallocate_non_zeroed(...)`   |   `Resize_Non_Zeroed`   |   calls `reallocate`");
+    table_row(67, "`deallocate_all(a)`   |   `Free_All`   |   does nothing");
+    table_row(68, "`query_features(a) -> u64`   |   `Query_Features`   |   0, not answered");
+    table_row(69, "`query_info(a, info, info_size) -> bool`   |   `Query_Info`   |   `false`, not answered");
+    paragraph(
+        70,
+        #string,oneline
+            \\The methods never see a null block: releasing `null` does nothing, and resizing
+            \\it calls `allocate`. `size` is the block's size as the releasing code knows it:
+            \\the real one from `mem_free`, `mem_free_raw` and dynamic arrays, and zero from
+            \\`alloc`'s `free` and `str.free`, which do not know it. This allocator enforces a
+            \\budget:
+    );
+    code_block(
+        71,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\#import "Context";
+            \\
+            \\Budget :: struct {
+            \\    limit: ssize;
+            \\    in_use: ssize;
+            \\    refused: s64;
+            \\}
+            \\
+            \\Budget ::: instance Allocator_Impl {
+            \\    allocate :: (b: *Budget, size: ssize, alignment: ssize) -> ?[*]u8 {
+            \\        if b.in_use + size > b.limit {
+            \\            b.refused += 1;
+            \\            return null;
+            \\        }
+            \\        layout := Layout.bytes(size);
+            \\        layout.alignment = alignment;
+            \\        #pattern ?block := mem_alloc(layout, heap_allocator()) else { return null; }
+            \\        b.in_use += size;
+            \\        return cast([*]u8) block;
+            \\    }
+            \\    deallocate :: (b: *Budget, memory: [*]u8, size: ssize, alignment: ssize) {
+            \\        layout := Layout.bytes(size);
+            \\        layout.alignment = alignment;
+            \\        mem_free(cast(*void) memory, layout, heap_allocator());
+            \\        b.in_use -= size;
+            \\    }
+            \\}
+            \\
+            \\main :: () {
+            \\    budget: Budget = .{ .limit = 1000 };
+            \\    a := budget.allocator();
+            \\    #pattern ?first := a.mem_alloc(Layout.bytes(600)) else { return; }
+            \\    print("in use {}\n", budget.in_use);
+            \\    second := a.mem_alloc(Layout.bytes(600));
+            \\    print("second refused: {}, refusals {}\n", second == null, budget.refused);
+            \\    a.mem_free(first, Layout.bytes(600));
+            \\    print("in use {}\n", budget.in_use);
+            \\}
+    );
+    code_block(
+        72,
+        "text",
+        #string
+            \\in use 600
+            \\second refused: true, refusals 1
+            \\in use 0
+    );
+    paragraph(
+        73,
+        #string,oneline
+            \\`x.allocator()` stores the address of `x`, so `x` must stay alive, and in place,
+            \\while that allocator, a copy of it, or an owner that grew through it is in use.
+            \\An instance without both required methods is rejected:
+    );
+    code_block(
+        74,
+        "glosso",
+        #string
+            \\// minimal.glo
+            \\// Does not compile
+            \\#import "Context";
+            \\
+            \\Refuser :: struct { calls: s64; }
+            \\
+            \\Refuser ::: instance Allocator_Impl {
+            \\    allocate :: (r: *Refuser, size: ssize, alignment: ssize) -> ?[*]u8 {
+            \\        r.calls += 1;
+            \\        return null;
+            \\    }
+            \\}
+    );
+    code_block(
+        75,
+        "text",
+        #string
+            \\error: instance 'Refuser :: Allocator_Impl' does not satisfy #minimal(allocate, deallocate)
+            \\  --> minimal.glo:7:1
+            \\note: minimal complete definition declared here
+    );
+    subheading(76, "The `allocator` parameter");
+    paragraph(
+        77,
+        #string,oneline
+            \\Standard procedures that allocate memory for their caller take a last parameter
+            \\`allocator: Allocator = context.allocator`: `format`, `str.clone`, `str.to_upper`,
+            \\`String_Builder.new`, `File.read`, the constructors of the containers, `box` and
+            \\others. Passing an allocator puts the result there, and the result is released
+            \\through the same allocator; with an arena, it is released with the arena. A zero
+            \\`Allocator` passed there means `context.allocator`.
+    );
+    code_block(
+        78,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\#import "Format";
+            \\#import "Memory/Arena";
+            \\
+            \\main :: () {
+            \\    arena := Arena.new();
+            \\    defer free(&arena);
+            \\    names: [3]str;
+            \\    for i: 0..3 names[i] = format("player-{}", i + 1, .allocator = arena.allocator());
+            \\    loud := names[0].to_upper(arena.allocator());
+            \\    print("{} {} {}\n", names[0], names[2], loud);
+            \\}
+    );
+    code_block(
+        79,
+        "text",
+        #string
+            \\player-1 player-3 PLAYER-1
+    );
+    paragraph(
+        80,
+        #string,oneline
+            \\No string is freed one by one: `free(&arena)` releases them all. Which results
+            \\must be released, and how, is set out in the section "Which strings to free" of
+            \\"Ownership and Release".
+    );
+    subheading(81, "When allocation fails");
+    paragraph(
+        82,
+        #string,oneline
+            \\What happens when an allocator returns `null` depends on the operation that asked
+            \\for memory:
+    );
+    table_header(83, "Operation   —   On failure");
+    table_row(84, "`mem_alloc`, `mem_resize`, `mem_alloc_raw`, `alloc`, `new`   |   returns `null`");
+    table_row(
+        85,
+        "growing a `[..]T`, a `String_Builder`, a `HashMap`, `HashSet`, `Deque` or `BinaryHeap`; `clone` of a `[..]T`, a `String_Builder` or a `Deque`   |   stops the program with a failed runtime check, `array.push.allocation` or `array.reserve.allocation`"
+    );
+    table_row(
+        86,
+        "inserting into a `BTreeMap`, `BTreeSet` or `LinkedList`; `LinkedList.try_clone`   |   returns the error `.Out_Of_Memory` (a `Container_Error`, or for `try_clone` an error that also holds the part already cloned)"
+    );
+    paragraph(
+        87,
+        #string,oneline
+            \\A failed runtime check writes its position and name to standard error and ends the
+            \\program with status 134. The nil allocator makes the failure easy to see:
+    );
+    code_block(
+        88,
+        "glosso",
+        #string
+            \\// no_memory.glo
+            \\// Exit: 134
+            \\#import "Io";
+            \\#import "Context";
+            \\
+            \\main :: () {
+            \\    #push_allocator(nil_allocator());
+            \\    xs: [..]s64;
+            \\    print("pushing\n");
+            \\    xs.push(1);
+            \\    print("not reached\n");
+            \\}
+    );
+    code_block(
+        89,
+        "text",
+        #string
+            \\pushing
+    );
+    code_block(
+        90,
+        "text",
+        #string
+            \\$ glosso compile no_memory.glo 2>/dev/null && ./no_memory
+            \\pushing
+            \\project/no_memory.glo:10:5: runtime check failed: array.push.allocation
+    );
+    paragraph(
+        91,
+        #string,oneline
+            \\The position is relative to the directory of the root file. These checks stay in
+            \\optimized builds, but from `-O2` up the message has no position (see "Runtime
+            \\Checks and Feature Gates").
+    );
+    subheading(92, "Objects: `new` and `delete`");
+    paragraph(
+        93,
+        #string,oneline
+            \\`#import "Memory";` provides `new(T) -> ?*T`, which allocates one `T` through
+            \\`context.allocator` and initializes it with the type's defaults, the value of a
+            \\fresh `x: T;`, and `delete(p)`, its release. `new` returns `null` when allocation
+            \\fails, and constructs nothing then. `delete` accepts a `?*T` and does nothing for
+            \\`null`; otherwise it releases what the object owns, if `T` is an owner, under the
+            \\current context, and then returns the storage to the allocator `new` used. Each
+            \\object remembers its allocator, so the context at the time of `delete` does not
+            \\matter for the storage:
+    );
+    code_block(
+        94,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\#import "Memory";
+            \\#import "Context";
+            \\
+            \\Node :: struct {
+            \\    value: s64 = 7;
+            \\    children: [..]s64;
+            \\}
+            \\
+            \\tracing_proc :: (data: ?*void, mode: Allocator_Mode, size: ssize, alignment: ssize,
+            \\                 old_memory: ?*void, old_size: ssize) -> ?*void {
+            \\    print("  tracing allocator: {}\n", mode);
+            \\    return heap_allocator_proc(null, mode, size, alignment, old_memory, old_size);
+            \\}
+            \\
+            \\main :: () {
+            \\    tracing: Allocator = .{ .procedure = tracing_proc };
+            \\    node: ?*Node = null;
+            \\    {
+            \\        #push_allocator(tracing);
+            \\        node = new(Node);
+            \\    }
+            \\    #pattern ?n := node else { return; }
+            \\    print("value {}\n", n.value);
+            \\    n.children.push(1, 2, 3);
+            \\    print("deleting\n");
+            \\    delete(node);
+            \\    print("done\n");
+            \\}
+    );
+    code_block(
+        95,
+        "text",
+        #string
+            \\  tracing allocator: Alloc
+            \\value 7
+            \\deleting
+            \\  tracing allocator: Free
+            \\done
+    );
+    paragraph(
+        96,
+        #string,oneline
+            \\The children grew outside the block, through the heap, and `delete` released them
+            \\through the heap; only the object's own storage went back to the tracing
+            \\allocator. `new` needs a type that has values:
+    );
+    code_block(
+        97,
+        "glosso",
+        #string
+            \\// new_void.glo
+            \\// Does not compile
+            \\#import "Memory";
+            \\
+            \\main :: () {
+            \\    p := new(void);
+            \\}
+    );
+    code_block(
+        98,
+        "text",
+        #string
+            \\error: assertion failed: new requires an object type
+            \\  --> new_void.glo:6:10
+    );
+    subheading(99, "Raw memory: `Memory/Raw`");
+    paragraph(
+        100,
+        #string,oneline
+            \\`#import "Memory/Raw";` (also part of `#import "Memory";`) provides procedures
+            \\that work on bytes behind untyped pointers. They allocate nothing, take byte
+            \\counts, and return `false`, without writing anything, when a request is refused:
+            \\a negative count, or ranges that break the procedure's overlap rule. A zero count
+            \\always succeeds without touching memory.
+    );
+    table_header(101, "Procedure   —   Effect");
+    table_row(102, "`mem_copy(destination, source, n)`   |   copies `n` bytes; the ranges may overlap");
+    table_row(103, "`mem_copy_nonoverlapping(destination, source, n)`   |   copies; refused when the ranges overlap");
+    table_row(104, "`mem_copy_forward(destination, source, n)`   |   copies from low to high addresses; refused when the destination starts inside the source, above it");
+    table_row(105, "`mem_copy_backward(destination, source, n)`   |   copies from high to low addresses; refused when the destination starts below the source and overlaps it");
+    table_row(106, "`mem_fill(destination, n, byte = 0)`   |   sets `n` bytes");
+    table_row(107, "`mem_swap(left, right, n)`   |   exchanges two ranges; refused when they partly overlap");
+    table_row(108, "`bytes_of(&value)`, `bytes_of_mut(&value)`   |   the bytes of one value, as `[]const u8` or `[]u8`");
+    code_block(
+        109,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\#import "Memory/Raw";
+            \\#import "Meta";
+            \\
+            \\main :: () {
+            \\    a: [8]u8;
+            \\    b: [8]u8;
+            \\    filled := mem_fill(&a, 8, 7);
+            \\    copied := mem_copy(&b, &a, 8);
+            \\    print("fill {}, copy {}, b[3] = {}\n", filled, copied, b[3]);
+            \\    print("negative count refused: {}\n", !mem_copy(&b, &a, -1));
+            \\    print("overlap refused: {}\n", !mem_copy_nonoverlapping(&a[0], &a[2], 4));
+            \\    row: [6]u8 = .[1, 2, 3, 4, 5, 6];
+            \\    shifted := mem_copy_backward(&row[2], &row[0], 4);
+            \\    print("shift right: {}, {}\n", shifted, row);
+            \\    x: s64 = 1;
+            \\    y: s64 = 2;
+            \\    _ := mem_swap(&x, &y, size_of(s64));
+            \\    print("x {}, y {}\n", x, y);
+            \\    low := bytes_of(&x)[0];
+            \\    bytes_of_mut(&y)[0] = 9;
+            \\    print("low byte of x {}, y {}\n", low, y);
+            \\}
+    );
+    code_block(
+        110,
+        "text",
+        #string
+            \\fill true, copy true, b[3] = 7
+            \\negative count refused: true
+            \\overlap refused: true
+            \\shift right: true, [1, 2, 1, 2, 3, 4]
+            \\x 2, y 1
+            \\low byte of x 2, y 9
+    );
+}
+
+render_section_90 :: () {
+    paragraph(
+        0,
+        #string,oneline
+            \\Many allocations live only briefly: a formatted message, a scratch array, the
+            \\text of one line of a report. Releasing each one would be tedious, so every thread
+            \\has a *temporary arena*, a region that hands out memory by advancing a position
+            \\and is reclaimed all at once. This chapter describes the arena behind
+            \\`context.temp_allocator`, `tprint`, the ways the arena is reclaimed
+            \\(`#temp_scope`, marks and resets), arrays and builders that grow in it, and the
+            \\option that sizes it. It assumes "The Implicit Context" and "Allocators and Raw
+            \\Allocation"; `temp_mark`, `temp_rewind` and `reset_temporary_storage` need
+            \\`#import "Context";`.
+    );
+    subheading(1, "The temporary arena");
+    paragraph(
+        2,
+        #string,oneline
+            \\`context.temp_allocator` holds `temp_allocator()`, which serves every request from
+            \\the arena of the current thread. An allocation takes the next bytes of the arena,
+            \\16-byte aligned (or more, for a larger power-of-two alignment); when the current
+            \\block is full the arena adds another block, so it never runs out while the
+            \\system has memory. `Free` and `Resize` requests do nothing, and `Free_All` resets
+            \\the arena. Memory from the arena is never released one block at a time: it stays
+            \\valid until the arena is rewound past it or reset, by the means this chapter
+            \\describes.
+    );
+    paragraph(
+        3,
+        #string,oneline
+            \\Each thread has its own arena, made when the thread starts and released when it
+            \\ends; temporary memory must therefore not be handed to another thread that
+            \\outlives the arena's thread. `temp_mark()`, which returns the arena's current
+            \\position, shows that a worker's allocations do not move the main thread's arena:
+    );
+    code_block(
+        4,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\#import "Format";
+            \\#import "Context";
+            \\#import "Thread";
+            \\
+            \\Outcome :: struct {
+            \\    grown: Atomic(bool);
+            \\}
+            \\
+            \\work :: (outcome: *const Outcome) {
+            \\    before := temp_mark();
+            \\    for i: 0..100 _ := tprint("worker {}", i);
+            \\    outcome.grown.store(temp_mark() > before);
+            \\}
+            \\
+            \\main :: () -> Thread_Error!void {
+            \\    outcome: Outcome;
+            \\    before := temp_mark();
+            \\    tasks: [1]((*const Outcome) -> void) = .[work];
+            \\    thread_scope(&outcome, tasks[..])?;
+            \\    print("worker arena grew: {}\n", outcome.grown.load());
+            \\    print("main arena unchanged: {}\n", temp_mark() == before);
+            \\    return .Ok;
+            \\}
+    );
+    code_block(
+        5,
+        "text",
+        #string
+            \\worker arena grew: true
+            \\main arena unchanged: true
+    );
+    subheading(6, "`tprint`");
+    paragraph(
+        7,
+        #string,oneline
+            \\`tprint(format, arguments...)`, from `#import "Format";`, formats like `format`
+            \\(see "Printing and Formatting Procedures") but puts the text in the temporary
+            \\arena. Its result is never freed; it is valid until the arena is reclaimed past
+            \\it. `format` is the owned counterpart, whose result the caller frees. Releasing a
+            \\`tprint` result is an error that the debug allocator reports as an `invalid free`
+            \\(see "Finding Memory Errors").
+    );
+    subheading(8, "Nothing is reclaimed automatically");
+    paragraph(
+        9,
+        #string,oneline
+            \\The arena does not shrink at the end of a block, a loop iteration or a procedure.
+            \\A loop that makes temporary text grows the arena on every iteration, until
+            \\something reclaims it. Comparing marks before and after makes the growth
+            \\visible:
+    );
+    code_block(
+        10,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\#import "Format";
+            \\#import "Context";
+            \\
+            \\label :: (n: s64) -> str {
+            \\    return tprint("item-{}", n);
+            \\}
+            \\
+            \\main :: () {
+            \\    start := temp_mark();
+            \\    for i: 0..1000 {
+            \\        _ := label(i);
+            \\    }
+            \\    print("after the loop: {} bytes\n", temp_mark() - start);
+            \\    #temp_scope {
+            \\        for i: 0..1000 {
+            \\            _ := label(i);
+            \\        }
+            \\        print("inside #temp_scope: {} bytes\n", temp_mark() - start);
+            \\    }
+            \\    print("after #temp_scope: {} bytes\n", temp_mark() - start);
+            \\}
+    );
+    code_block(
+        11,
+        "text",
+        #string
+            \\after the loop: 15992 bytes
+            \\inside #temp_scope: 31992 bytes
+            \\after #temp_scope: 15992 bytes
+    );
+    subheading(12, "`#temp_scope`");
+    paragraph(
+        13,
+        #string,oneline
+            \\`#temp_scope { ... }` records the arena's position when the block starts and
+            \\rewinds the arena to it when the block ends, by any exit. Everything allocated in
+            \\the arena inside the block, also by the procedures it calls, dies at that point,
+            \\as the example above shows: the second loop's text is gone after the block, the
+            \\first loop's text is not.
+    );
+    paragraph(
+        14,
+        #string,oneline
+            \\The compiler checks where the block puts references. When the block stores a
+            \\reference into storage that outlives it (a variable declared outside the block,
+            \\a global, memory reached through a pointer, or an argument of a call that can
+            \\keep it, such as `names.push(tprint(...))` on an outer array), or returns one,
+            \\that block does not rewind: its temporary memory stays until an enclosing scope,
+            \\a rewind or a reset reclaims it. Code that keeps temporary text outside a
+            \\`#temp_scope` therefore stays correct, but the scope saves nothing:
+    );
+    code_block(
+        15,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\#import "Format";
+            \\#import "Context";
+            \\
+            \\main :: () {
+            \\    start := temp_mark();
+            \\    #temp_scope {
+            \\        local := tprint("local-{}", 1);
+            \\        print("{}\n", local);
+            \\    }
+            \\    print("used only inside: rewound {}\n", temp_mark() == start);
+            \\
+            \\    kept: str;
+            \\    #temp_scope {
+            \\        kept = tprint("kept-{}", 2);
+            \\    }
+            \\    print("stored outside: rewound {}, {}\n", temp_mark() == start, kept);
+            \\}
+    );
+    code_block(
+        16,
+        "text",
+        #string
+            \\local-1
+            \\used only inside: rewound true
+            \\stored outside: rewound false, kept-2
+    );
+    subheading(17, "Marks");
+    paragraph(
+        18,
+        #string,oneline
+            \\`temp_mark()` returns the arena's current position as an `ssize`, and
+            \\`temp_rewind(mark)` moves the arena back to it, killing every temporary
+            \\allocation made after the mark, also by callees. A procedure that makes
+            \\temporary memory only for its own use can undo its growth with
+            \\`mark := temp_mark(); defer temp_rewind(mark);`:
+    );
+    code_block(
+        19,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\#import "Format";
+            \\#import "Context";
+            \\
+            \\text_size :: (rows: s64) -> s64 {
+            \\    mark := temp_mark();
+            \\    defer temp_rewind(mark);
+            \\    total: s64 = 0;
+            \\    for i: 0..rows total += tprint("row {} of {}\n", i + 1, rows).count;
+            \\    return total;
+            \\}
+            \\
+            \\main :: () {
+            \\    before := temp_mark();
+            \\    print("{} bytes of text\n", text_size(500));
+            \\    print("arena back where it was: {}\n", temp_mark() == before);
+            \\}
+    );
+    code_block(
+        20,
+        "text",
+        #string
+            \\7392 bytes of text
+            \\arena back where it was: true
+    );
+    paragraph(
+        21,
+        #string,oneline
+            \\A rewind has no escape check: rewinding past temporary memory that is still in
+            \\use leaves it dangling, as a reset does.
+    );
+    subheading(22, "Resetting the whole arena");
+    paragraph(
+        23,
+        #string,oneline
+            \\`reset_temporary_storage()` and `context.temp_allocator.free_all()` reset the
+            \\arena of the current thread to its start and release its extra blocks. Every
+            \\temporary pointer, string and view dangles afterwards, including those returned
+            \\by callees, so reset at a point where no temporary memory is in use, such as the
+            \\top of a program's main loop:
+    );
+    code_block(
+        24,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\#import "Format";
+            \\#import "Context";
+            \\
+            \\main :: () {
+            \\    for frame: 0..3 {
+            \\        reset_temporary_storage();
+            \\        status := tprint("frame {}", frame);
+            \\        print("{} (arena at {})\n", status, temp_mark());
+            \\    }
+            \\    _ := tprint("one more");
+            \\    context.temp_allocator.free_all();
+            \\    print("after free_all: {}\n", temp_mark());
+            \\}
+    );
+    code_block(
+        25,
+        "text",
+        #string
+            \\frame 0 (arena at 8)
+            \\frame 1 (arena at 8)
+            \\frame 2 (arena at 8)
+            \\after free_all: 0
+    );
+    subheading(26, "Arrays and builders in the arena");
+    paragraph(
+        27,
+        #string,oneline
+            \\A dynamic array grows through the `context.allocator` installed when it grows
+            \\(see "Containers, Builders, Arenas, and Pools"). Installing the temporary
+            \\allocator with `#push_allocator(context.temp_allocator);` grows it in the arena:
+            \\it needs no release (the arena ignores `Free` requests), and its storage dies with
+            \\the arena. Keep such an array inside the region that the arena's reclamation
+            \\covers.
+    );
+    paragraph(
+        28,
+        #string,oneline
+            \\A `String_Builder` takes the arena as its allocator, and its
+            \\`into_temporary_string()` hands the text over as temporary text, with no release
+            \\obligation. For a string copied into the arena with
+            \\`clone(context.temp_allocator)`, `into_temporary()` says the same thing: it
+            \\returns the string unchanged, as text the arena now owns.
+    );
+    code_block(
+        29,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\#import "Context";
+            \\#import "String_Builder";
+            \\
+            \\main :: () {
+            \\    mark := temp_mark();
+            \\    {
+            \\        #push_allocator(context.temp_allocator);
+            \\        squares: [..]s64;
+            \\        for i: 0..1000 squares.push(i * i);
+            \\        print("{} squares, the last {}\n", squares.count, squares[999]);
+            \\    }
+            \\    print("the arena grew: {}\n", temp_mark() > mark);
+            \\
+            \\    sb := String_Builder.new(.allocator = context.temp_allocator);
+            \\    sb.writef("{} + {} = {}", 2, 3, 5);
+            \\    sum := sb.into_temporary_string();
+            \\    word := "arena".clone(context.temp_allocator).into_temporary();
+            \\    print("{}, {}\n", sum, word);
+            \\    temp_rewind(mark);
+            \\}
+    );
+    code_block(
+        30,
+        "text",
+        #string
+            \\1000 squares, the last 998001
+            \\the arena grew: true
+            \\2 + 3 = 5, arena
+    );
+    subheading(31, "Choosing the arena's size");
+    paragraph(
+        32,
+        #string,oneline
+            \\The compiler option `--temp-allocator-size <bytes>` sets the size of the first
+            \\block of every thread's arena. The default is 4 MiB; the value is a positive
+            \\decimal number of bytes, at most 1073741824 (1 GiB), written as
+            \\`--temp-allocator-size 65536` or `--temp-allocator-size=65536`. Blocks are added
+            \\beyond the first as needed, so the size affects speed and memory use, never
+            \\correctness. Other spellings are rejected:
+    );
+    code_block(
+        33,
+        "text",
+        #string
+            \\$ glosso compile --temp-allocator-size 1M server.glo
+            \\glosso: --temp-allocator-size must be a positive byte count
+            \\$ glosso compile --temp-allocator-size 2000000000 server.glo
+            \\glosso: --temp-allocator-size must not exceed 1073741824 bytes
+    );
+    paragraph(
+        34,
+        #string,oneline
+            \\A build script sets the same value through `Build_Options.temp_allocator_size`
+            \\(see "Build Scripts and the `Compiler` Module").
+    );
+}
+
+render_section_91 :: () {
+    paragraph(
+        0,
+        #string,oneline
+            \\Glosso has no garbage collector and no destructors: memory and other resources
+            \\are released by explicit calls. A value that is responsible for releasing
+            \\something is an *owner*. This chapter defines owners and the `Freeable` typeclass
+            \\through which they are released, the order of a structural release, hand-written
+            \\instances, releasing with `defer`, what copies share, how ownership is handed
+            \\over, how dynamic-array operations treat their elements, owners in generic code,
+            \\duplicating with `Clone`, owners in constants and globals, `any` values, and the
+            \\rule that tells which strings to free. It assumes "Allocators and Raw Allocation"
+            \\and the typeclass chapters, "Typeclass Declarations" and "Instances". Mistakes
+            \\with owners are found at run time, with the tools of "Finding Memory Errors".
+    );
+    subheading(1, "Owners");
+    paragraph(
+        2,
+        #string,oneline
+            \\An owner is a value of one of these types:
+    );
+    bullet(
+        3,
+        #string,oneline
+            \\a dynamic array, `[..]T` or `#soa [..]T`;
+    );
+    bullet(
+        4,
+        #string,oneline
+            \\a nominal type (a struct, union, enum or `distinct` type) with a hand-written
+            \\`Freeable` instance, such as `String_Builder`, `File`, `Arena` and the
+            \\containers;
+    );
+    bullet(
+        5,
+        #string,oneline
+            \\a struct, tuple, fixed array `[N]T`, tagged union, `?T` or `E!T` that contains an
+            \\owner.
+    );
+    paragraph(
+        6,
+        #string,oneline
+            \\Pointers, views (`[]T`), `str`, `cstr` and `any` are never owners, whatever they
+            \\refer to. The typeclass predicate `Freeable(T)` is true exactly when `T` is an
+            \\owner, and can be tested like any constant:
+    );
+    code_block(
+        7,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\#import "Meta";
+            \\
+            \\Tracker :: struct { id: s64; }
+            \\
+            \\Tracker ::: instance Freeable {
+            \\    free :: (x: *Tracker) {
+            \\        print("free tracker {}\n", x.id);
+            \\    }
+            \\}
+            \\
+            \\Point :: struct { x: s64; y: s64; }
+            \\Path :: struct { name: str; points: [..]Point; }
+            \\Shape :: union { Empty; Line: Path; }
+            \\
+            \\main :: () {
+            \\    labelled: (str, Tracker);
+            \\    print("s64 {}, str {}, Point {}\n", Freeable(s64), Freeable(str), Freeable(Point));
+            \\    print("[..]Point {}, Path {}, Shape {}\n",
+            \\        Freeable([..]Point), Freeable(Path), Freeable(Shape));
+            \\    print("Tracker {}, ?Tracker {}, [2]Tracker {}, (str, Tracker) {}\n",
+            \\        Freeable(Tracker), Freeable(?Tracker), Freeable([2]Tracker), Freeable(type_of(labelled)));
+            \\    print("*Path {}, []Tracker {}, any {}\n", Freeable(*Path), Freeable([]Tracker), Freeable(any));
+            \\}
+    );
+    code_block(
+        8,
+        "text",
+        #string
+            \\s64 false, str false, Point false
+            \\[..]Point true, Path true, Shape true
+            \\Tracker true, ?Tracker true, [2]Tracker true, (str, Tracker) true
+            \\*Path false, []Tracker false, any false
+    );
+    subheading(9, "Releasing an owner");
+    paragraph(
+        10,
+        #string,oneline
+            \\`Freeable` has one method, `free :: (x: *T);`, which takes the owner's address.
+            \\It can be called as `free(&x)`, as the method `x.free()`, which takes the address
+            \\itself, or as `Freeable.free(&x)`; through a pointer `p` to an owner, `free(p)` and
+            \\`p.free()` do the same. Nothing calls `free` for you: an owner that is never
+            \\released leaks. `free` cannot fail.
+    );
+    code_block(
+        11,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\
+            \\main :: () {
+            \\    a: [..]s64;
+            \\    a.push(1);
+            \\    free(&a);
+            \\
+            \\    b: [..]s64;
+            \\    b.push(2);
+            \\    b.free();
+            \\
+            \\    c: [..]s64;
+            \\    c.push(3);
+            \\    Freeable.free(&c);
+            \\
+            \\    d: [..]s64;
+            \\    d.push(4);
+            \\    p := &d;
+            \\    p.free();
+            \\    print("four arrays released\n");
+            \\}
+    );
+    code_block(
+        12,
+        "text",
+        #string
+            \\four arrays released
+    );
+    paragraph(
+        13,
+        #string,oneline
+            \\After `free`, the owner must not be used again: what it held is gone, and
+            \\releasing it again, or releasing a copy of it, is a double free. Many owners also
+            \\have `reset`, which releases the same things and leaves an empty value that is
+            \\ready for use. `free` of a type that is not an owner does not compile; the notes
+            \\say which constraint failed:
+    );
+    code_block(
+        14,
+        "glosso",
+        #string
+            \\// release.glo
+            \\// Does not compile
+            \\main :: () {
+            \\    count: s64 = 3;
+            \\    free(&count);
+            \\}
+    );
+    code_block(
+        15,
+        "text",
+        #string
+            \\error: no overload 'free' accepts these arguments
+            \\  --> release.glo:5:5
+            \\note: constraint failed for free
+            \\note: `__structural_free(T)` is false, with T = s64
+    );
+    paragraph(
+        16,
+        #string,oneline
+            \\Passing the owner instead of its address, `free(xs)`, gives the same error, and
+            \\the method form on a value that is not an owner, `count.free()`, reports
+            \\`no typeclass method 'free' accepts this receiver and these arguments`.
+    );
+    subheading(17, "Structural release");
+    paragraph(
+        18,
+        #string,oneline
+            \\An owner without a hand-written instance is released *structurally*, part by
+            \\part: the owner fields of a struct in reverse declaration order, the elements of
+            \\a tuple from the last, the elements of a `[N]T` or `[..]T` in ascending order, the
+            \\payload of the active variant of a tagged union, the value of a `?T` or `E!T` that
+            \\holds one, and finally the storage of a dynamic array, through
+            \\`context.allocator`. Parts that are not owners are skipped, and a dynamic array
+            \\that never grew asks no allocator for anything.
+    );
+    code_block(
+        19,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\
+            \\Tracker :: struct { id: s64; }
+            \\
+            \\Tracker ::: instance Freeable {
+            \\    free :: (x: *Tracker) {
+            \\        print("free {}\n", x.id);
+            \\    }
+            \\}
+            \\
+            \\Pair :: struct { first: Tracker; second: Tracker; count: s64; }
+            \\Shape :: union { Point; Tagged: Tracker; Many: [..]Tracker; }
+            \\
+            \\main :: () {
+            \\    pair: Pair = .{ .first = .{ .id = 1 }, .second = .{ .id = 2 } };
+            \\    print("struct:\n");
+            \\    free(&pair);
+            \\    triple: (Tracker, s64, Tracker) = .(.{ .id = 3 }, 7, .{ .id = 4 });
+            \\    print("tuple:\n");
+            \\    triple.free();
+            \\    row: [3]Tracker = .[.{ .id = 5 }, .{ .id = 6 }, .{ .id = 7 }];
+            \\    print("fixed array:\n");
+            \\    free(&row);
+            \\    shape: Shape = .Tagged(.{ .id = 8 });
+            \\    print("union:\n");
+            \\    free(&shape);
+            \\    maybe: ?Tracker = ?Tracker.{ .id = 9 };
+            \\    print("optional:\n");
+            \\    free(&maybe);
+            \\    list: [..]Tracker;
+            \\    list.push(.{ .id = 10 }, .{ .id = 11 });
+            \\    print("dynamic array:\n");
+            \\    list.free();
+            \\}
+    );
+    code_block(
+        20,
+        "text",
+        #string
+            \\struct:
+            \\free 2
+            \\free 1
+            \\tuple:
+            \\free 4
+            \\free 3
+            \\fixed array:
+            \\free 5
+            \\free 6
+            \\free 7
+            \\union:
+            \\free 8
+            \\optional:
+            \\free 9
+            \\dynamic array:
+            \\free 10
+            \\free 11
+    );
+    subheading(21, "Writing a `Freeable` instance");
+    paragraph(
+        22,
+        #string,oneline
+            \\A type that holds something its fields do not describe needs a hand-written
+            \\instance: an operating-system handle, a block from `alloc`, a string it owns. The
+            \\instance replaces the structural release entirely; to release the owner fields
+            \\as well, it calls `free_fields(x)`, described in the next section. `str` is never
+            \\released structurally, so a struct whose string field holds owned text is a
+            \\typical case:
+    );
+    code_block(
+        23,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\
+            \\Person :: struct {
+            \\    name: str;
+            \\    scores: [..]s64;
+            \\}
+            \\
+            \\Person ::: instance Freeable {
+            \\    free :: (x: *Person) {
+            \\        print("releasing {}\n", x.name);
+            \\        x.name.free();
+            \\        free_fields(x);
+            \\    }
+            \\}
+            \\
+            \\make_person :: (name: str) -> Person {
+            \\    return .{ .name = name.clone() };
+            \\}
+            \\
+            \\main :: () {
+            \\    ada := make_person("Ada");
+            \\    defer free(&ada);
+            \\    ada.scores.push(90, 85);
+            \\    print("{} {}\n", ada.name, ada.scores);
+            \\}
+    );
+    code_block(
+        24,
+        "text",
+        #string
+            \\Ada [90, 85]
+            \\releasing Ada
+    );
+    paragraph(
+        25,
+        #string,oneline
+            \\Every `Person` owns its name, so `make_person` copies the text it is given; a
+            \\`Person` holding a literal would make the instance free memory no allocator
+            \\handed out. A generic type has one instance for all its instantiations, written
+            \\with `#Self_Type` for the instantiated type:
+    );
+    code_block(
+        26,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\
+            \\Bag :: struct { items: [..]$T; label: str; }
+            \\
+            \\Bag($T) ::: instance Freeable {
+            \\    free :: (x: *#Self_Type) {
+            \\        print("releasing {} ({} items)\n", x.label, x.items.count);
+            \\        free_fields(x);
+            \\    }
+            \\}
+            \\
+            \\main :: () {
+            \\    numbers: Bag(s64) = .{ .label = "numbers" };
+            \\    numbers.items.push(1, 2, 3);
+            \\    defer free(&numbers);
+            \\    words: Bag(str) = .{ .label = "words" };
+            \\    words.items.push("a");
+            \\    defer free(&words);
+            \\    print("Freeable(Bag(s64)) = {}\n", Freeable(Bag(s64)));
+            \\}
+    );
+    code_block(
+        27,
+        "text",
+        #string
+            \\Freeable(Bag(s64)) = true
+            \\releasing words (1 items)
+            \\releasing numbers (3 items)
+    );
+    paragraph(
+        28,
+        #string,oneline
+            \\An instance is allowed only for a nominal type declared in the same module, so
+            \\that every release of the type sees it. An instance for a type that is not
+            \\nominal, such as a dynamic array, breaks both this rule and the orphan rule of
+            \\"Instances":
+    );
+    code_block(
+        29,
+        "glosso",
+        #string
+            \\// orphan.glo
+            \\// Does not compile
+            \\[..]s64 ::: instance Freeable {
+            \\    free :: (x: *[..]s64) {}
+            \\}
+    );
+    code_block(
+        30,
+        "text",
+        #string
+            \\error: `Freeable` instances require a nominal type defined in this module
+            \\  --> orphan.glo:3:1
+            \\error: orphan instance '[..]s64 ::: instance Freeable': neither 'Freeable' nor a type of its head is declared in this ownership unit; declare the instance beside the class or the type, or wrap the type in a struct of this unit, as Rust's orphan rule asks
+            \\  --> orphan.glo:3:1
+    );
+    paragraph(
+        31,
+        #string,oneline
+            \\The instance must also be visible from the file that declares the type: it goes in
+            \\that file, or in a file that file imports. Writing it in a file that only imports
+            \\the type is an error. With this file
+    );
+    code_block(
+        32,
+        "glosso",
+        #string
+            \\// resource.glo
+            \\#enable(public);
+            \\
+            \\Resource :: struct { id: s64; }
+    );
+    paragraph(
+        33,
+        #string,oneline
+            \\an instance written in another file is refused:
+    );
+    code_block(
+        34,
+        "glosso",
+        #string
+            \\// uses_resource.glo
+            \\// Does not compile
+            \\#import "Io";
+            \\#import "resource.glo";
+            \\
+            \\Resource ::: instance Freeable {
+            \\    free :: (x: *Resource) { print("free {}\n", x.id); }
+            \\}
+            \\
+            \\main :: () {
+            \\    r: Resource = .{ .id = 1 };
+            \\    free(&r);
+            \\}
+    );
+    code_block(
+        35,
+        "text",
+        #string
+            \\error: `Freeable` instance for 'Resource' is not visible from the file that declares 'Resource'; declare it in that file, or in a file that file imports
+            \\  --> uses_resource.glo:6:1
+    );
+    subheading(36, "`free_fields`");
+    paragraph(
+        37,
+        #string,oneline
+            \\`free_fields(x)` releases the owner fields of `*x` structurally, in reverse
+            \\declaration order, ignoring the type's own instance. It is the way an instance
+            \\releases the fields after the resource it handles itself, often as
+            \\`defer free_fields(x);` at the top of the instance. Its argument must be a `*T`
+            \\parameter, and the call must be inside the hand-written instance of `T` or a
+            \\procedure of the module that declares `T`:
+    );
+    code_block(
+        38,
+        "glosso",
+        #string
+            \\// fields.glo
+            \\// Does not compile
+            \\Box :: struct { items: [..]s64; }
+            \\
+            \\empty :: (b: Box) {
+            \\    copy := b;
+            \\    free_fields(&copy);
+            \\}
+    );
+    code_block(
+        39,
+        "text",
+        #string
+            \\error: `free_fields` can only be used inside a hand-written `Freeable` instance or a function of `Box`'s defining module, on a parameter of type `*Box`
+            \\  --> fields.glo:7:5
+    );
+    subheading(40, "Releasing with `defer`");
+    paragraph(
+        41,
+        #string,oneline
+            \\The usual place to release an owner is a `defer` written right after the owner is
+            \\made, as in `xs: [..]s64; defer xs.free();`. A deferred statement runs on every
+            \\exit of its scope, so the owner is released whichever way the procedure ends,
+            \\including the path that returns it; the section "Handing an owner over" below
+            \\shows how to return an owner that a `defer` would release. A deferred statement cannot
+            \\propagate a failure with `?`, so a `close` that reports errors is deferred with
+            \\its result discarded (see "Deferred Statements"):
+    );
+    code_block(
+        42,
+        "glosso",
+        #string
+            \\// deferred.glo
+            \\// Does not compile
+            \\#import "File_System/File";
+            \\
+            \\save :: () -> Fs_Error!void {
+            \\    f := File.open("out.txt", .Write, .Create_Always)?;
+            \\    defer f.close()?;
+            \\    _ := f.write("hi\n")?;
+            \\    return .Ok;
+            \\}
+    );
+    code_block(
+        43,
+        "text",
+        #string
+            \\error: `?` cannot be used inside a deferred statement
+            \\  --> deferred.glo:7:20
+            \\help: discard the result explicitly instead, for example `defer _ := f.close();`
+    );
+    subheading(44, "Releasing on failure: `#try defer`");
+    paragraph(
+        45,
+        #string,oneline
+            \\`#try defer statement;` registers a statement that runs only when a `?` in the
+            \\scope propagates a failure out of it. A procedure that builds an owner step by
+            \\step uses it to release the partial result when a later step fails, and to hand
+            \\the finished owner over when all steps succeed. An explicit `return .Err(...)`
+            \\does not run it:
+    );
+    code_block(
+        46,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\
+            \\Step_Error :: enum { Bad; }
+            \\
+            \\step :: (ok: bool) -> Step_Error!s64 {
+            \\    if ok return .Ok(1);
+            \\    return .Err(.Bad);
+            \\}
+            \\
+            \\collect :: (fail: bool) -> Step_Error![..]s64 {
+            \\    xs: [..]s64;
+            \\    #try defer {
+            \\        print("releasing the partial result\n");
+            \\        xs.free();
+            \\    }
+            \\    xs.push(step(true)?);
+            \\    xs.push(step(!fail)?);
+            \\    return .Ok(xs);
+            \\}
+            \\
+            \\main :: () {
+            \\    for fail: .[false, true] {
+            \\        if collect(fail) == {
+            \\        case .Ok(xs);
+            \\            print("collected {}\n", xs.count);
+            \\            xs.free();
+            \\        case .Err(e);
+            \\            print("failed: {}\n", e);
+            \\        }
+            \\    }
+            \\}
+    );
+    code_block(
+        47,
+        "text",
+        #string
+            \\collected 2
+            \\releasing the partial result
+            \\failed: Bad
+    );
+    subheading(48, "Copies share");
+    paragraph(
+        49,
+        #string,oneline
+            \\Assignment, by-value parameters and `for` loops copy an owner bitwise, as C does:
+            \\the copy refers to the same storage as the original, and nothing records which of
+            \\them owns it. Release exactly one of them, once, and use none of them afterwards.
+            \\`clone` makes an independent duplicate, described in the section "Duplicating
+            \\with `Clone`" below:
+    );
+    code_block(
+        50,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\
+            \\modify :: (xs: [..]s64) {
+            \\    xs[0] = 7;
+            \\}
+            \\
+            \\main :: () {
+            \\    a: [..]s64;
+            \\    defer a.free();
+            \\    a.push(1, 2, 3);
+            \\    b := a;
+            \\    b[0] = 100;
+            \\    print("after b[0] = 100: a[0] = {}\n", a[0]);
+            \\    modify(a);
+            \\    print("after modify: a[0] = {}\n", a[0]);
+            \\    c := a.clone();
+            \\    defer c.free();
+            \\    c[0] = -1;
+            \\    print("after c[0] = -1: a[0] = {}, c[0] = {}\n", a[0], c[0]);
+            \\}
+    );
+    code_block(
+        51,
+        "text",
+        #string
+            \\after b[0] = 100: a[0] = 100
+            \\after modify: a[0] = 7
+            \\after c[0] = -1: a[0] = 7, c[0] = -1
+    );
+    paragraph(
+        52,
+        #string,oneline
+            \\A copy that grows is worse than a copy that writes: growing may move the storage
+            \\and release the old block, which the original still refers to. Pass `*[..]T` to a
+            \\procedure that grows an array; "Finding Memory Errors" shows what the debug
+            \\allocator reports when a by-value array parameter grows.
+    );
+    subheading(53, "Handing an owner over");
+    paragraph(
+        54,
+        #string,oneline
+            \\`#import "Memory/Ownership";` provides operations that move a value out of a
+            \\place, or into it, without releasing anything:
+    );
+    table_header(55, "Operation   —   Effect");
+    table_row(56, "`value_take(&slot) -> T`   |   returns the value and leaves the slot holding a fresh value of the type, the value of `x: T;`");
+    table_row(57, "`value_replace(&slot, value) -> T`   |   returns the old value and stores `value`");
+    table_row(58, "`value_swap(&a, &b)`   |   exchanges two values");
+    table_row(59, "`array_pop_last(&xs) -> T`   |   removes the last element of a dynamic array and returns it; an empty array stops the program");
+    table_row(60, "`array_reverse_owned(&xs)`   |   reverses a dynamic array in place");
+    table_row(61, "`value_move(&slot) -> T`   |   returns the value and leaves the slot's bytes as they were; nothing may read or release the slot until it is initialized again");
+    table_row(62, "`value_init(&slot, value)`   |   stores `value` without releasing what the slot held; the slot must hold no live owner");
+    paragraph(
+        63,
+        #string,oneline
+            \\`value_take` is how a procedure returns an owner that a `defer` releases: the
+            \\`defer` still runs, but it releases the empty value left behind:
+    );
+    code_block(
+        64,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\#import "Memory/Ownership";
+            \\
+            \\build :: () -> [..]s64 {
+            \\    out: [..]s64;
+            \\    defer out.free();
+            \\    out.push(1, 2, 3);
+            \\    return value_take(&out);
+            \\}
+            \\
+            \\main :: () {
+            \\    xs := build();
+            \\    defer xs.free();
+            \\    print("built {}\n", xs.count);
+            \\
+            \\    fresh: [..]s64;
+            \\    fresh.push(9);
+            \\    old := value_replace(&xs, fresh);
+            \\    print("old {}, now {}\n", old.count, xs.count);
+            \\    old.free();
+            \\
+            \\    a: [..]s64;
+            \\    a.push(1);
+            \\    b: [..]s64;
+            \\    b.push(2, 2);
+            \\    value_swap(&a, &b);
+            \\    taken := value_take(&a);
+            \\    print("taken {}, a now {}, b {}\n", taken.count, a.count, b.count);
+            \\    taken.free();
+            \\    b.free();
+            \\
+            \\    ys: [..]s64;
+            \\    ys.push(1, 2, 3);
+            \\    array_reverse_owned(&ys);
+            \\    last := array_pop_last(&ys);
+            \\    print("popped {}, left {}\n", last, ys);
+            \\    ys.free();
+            \\}
+    );
+    code_block(
+        65,
+        "text",
+        #string
+            \\built 3
+            \\old 3, now 1
+            \\taken 2, a now 0, b 1
+            \\popped 1, left [3, 2]
+    );
+    paragraph(
+        66,
+        #string,oneline
+            \\`value_move` and `value_init` are for code that tracks by hand which slots hold
+            \\live values, such as the storage of a container. Together they move values
+            \\without making a fresh value or releasing one, which is also how `value_swap` is
+            \\written:
+    );
+    code_block(
+        67,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\#import "Memory/Ownership";
+            \\
+            \\rotate :: (a: *$T, b: *T, c: *T) {
+            \\    first := value_move(a);
+            \\    value_init(a, value_move(b));
+            \\    value_init(b, value_move(c));
+            \\    value_init(c, first);
+            \\}
+            \\
+            \\main :: () {
+            \\    x: [..]str;
+            \\    x.push("x");
+            \\    y: [..]str;
+            \\    y.push("y", "y");
+            \\    z: [..]str;
+            \\    z.push("z", "z", "z");
+            \\    rotate(&x, &y, &z);
+            \\    print("{} {} {}\n", x, y, z);
+            \\    x.free();
+            \\    y.free();
+            \\    z.free();
+            \\}
+    );
+    code_block(
+        68,
+        "text",
+        #string
+            \\[y, y] [z, z, z] [x]
+    );
+    paragraph(
+        69,
+        #string,oneline
+            \\These operations need a writable place. A read-only pointer is refused with
+            \\`error: ownership transfer needs a mutable pointer`, and naming one of them as a
+            \\procedure value is refused too:
+    );
+    code_block(
+        70,
+        "glosso",
+        #string
+            \\// take_value.glo
+            \\// Does not compile
+            \\#import "Memory/Ownership";
+            \\
+            \\main :: () {
+            \\    taker := value_take;
+            \\}
+    );
+    code_block(
+        71,
+        "text",
+        #string
+            \\error: intrinsic 'value_take' cannot be used as a function value
+            \\  --> take_value.glo:6:14
+            \\note: wrap it in a lambda that calls it, such as `|x| value_take(x)`
+    );
+    subheading(72, "Dynamic arrays and their elements");
+    paragraph(
+        73,
+        #string,oneline
+            \\A dynamic array owns its elements. Its operations either keep an element, release
+            \\it, or hand it to the caller, who then releases it:
+    );
+    table_header(74, "Operation   —   What happens to elements");
+    table_row(75, "`push(v, ...)`, `insert(i, v)`   |   the array takes the values");
+    table_row(76, "`extend(view)`   |   copies the elements bitwise, so owners among them become shared with the view; clone them first for independent copies");
+    table_row(77, "`pop()`, `remove(i)`, `swap_remove(i)`   |   the removed element goes to the caller");
+    table_row(78, "`truncate(n)`, `resize(n)` to fewer elements   |   release the elements past `n`, from the last; `resize` to more adds fresh values");
+    table_row(79, "`clear()`   |   releases every element and keeps the capacity");
+    table_row(80, "`reset()`   |   releases the elements and the storage; the array stays usable, with no capacity");
+    table_row(81, "`free()`   |   releases the elements and the storage");
+    table_row(82, "`take()`, `replace(v)`   |   return the whole previous array (with `take`, the array is left empty)");
+    table_row(83, "`drain()`   |   hands every element to the body of a `for` loop and empties the array; an early exit releases the rest");
+    code_block(
+        84,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\
+            \\Tracker :: struct { id: s64; }
+            \\
+            \\Tracker ::: instance Freeable {
+            \\    free :: (x: *Tracker) {
+            \\        print("  free {}\n", x.id);
+            \\    }
+            \\}
+            \\
+            \\main :: () {
+            \\    ts: [..]Tracker;
+            \\    ts.push(.{ .id = 1 }, .{ .id = 2 }, .{ .id = 3 });
+            \\    print("drain with an early break:\n");
+            \\    for t: ts.drain() {
+            \\        print("  took {}\n", t.id);
+            \\        free(&t);
+            \\        if t.id == 1 break;
+            \\    }
+            \\    ts.push(.{ .id = 4 }, .{ .id = 5 });
+            \\    print("clear:\n");
+            \\    ts.clear();
+            \\    ts.push(.{ .id = 6 }, .{ .id = 7 }, .{ .id = 8 });
+            \\    print("remove(0):\n");
+            \\    r := ts.remove(0);
+            \\    print("  the caller owns {}\n", r.id);
+            \\    free(&r);
+            \\    print("truncate(1):\n");
+            \\    ts.truncate(1);
+            \\    print("reset:\n");
+            \\    ts.reset();
+            \\    print("capacity {}\n", ts.capacity);
+            \\}
+    );
+    code_block(
+        85,
+        "text",
+        #string
+            \\drain with an early break:
+            \\  took 1
+            \\  free 1
+            \\  free 3
+            \\  free 2
+            \\clear:
+            \\  free 4
+            \\  free 5
+            \\remove(0):
+            \\  the caller owns 6
+            \\  free 6
+            \\truncate(1):
+            \\  free 8
+            \\reset:
+            \\  free 7
+            \\capacity 0
+    );
+    paragraph(
+        86,
+        #string,oneline
+            \\The operations that change an array need a writable receiver: through a
+            \\`*const [..]s64`, `xs.push(1)` reports
+            \\`mutable receiver for 'push' cannot use a const pointer`.
+    );
+    subheading(87, "Owners in generic code");
+    paragraph(
+        88,
+        #string,oneline
+            \\A generic body is checked once, against what its `where` clause promises (see
+            \\"Checking Generic Bodies"). Releasing a `$T` therefore needs either a static test,
+            \\`#if Freeable(T) { ... }`, which keeps the release only for owners, or the clause
+            \\`where Freeable(T)`, which admits only owners:
+    );
+    code_block(
+        89,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\#import "Meta";
+            \\
+            \\discard :: (value: $T) {
+            \\    #if Freeable(T) {
+            \\        print("releasing a {}\n", type_name(T));
+            \\        free(&value);
+            \\    } else {
+            \\        print("nothing to release in a {}\n", type_name(T));
+            \\    }
+            \\}
+            \\
+            \\release :: (value: $T) where Freeable(T) {
+            \\    free(&value);
+            \\}
+            \\
+            \\main :: () {
+            \\    xs: [..]s64;
+            \\    xs.push(1);
+            \\    discard(xs);
+            \\    discard(42);
+            \\    discard("text");
+            \\    ys: [..]s64;
+            \\    ys.push(2);
+            \\    release(ys);
+            \\}
+    );
+    code_block(
+        90,
+        "text",
+        #string
+            \\releasing a [..]s64
+            \\nothing to release in a ssize
+            \\nothing to release in a str
+    );
+    paragraph(
+        91,
+        #string,oneline
+            \\Without either, the release is rejected at the generic definition, even if every
+            \\call passes an owner:
+    );
+    code_block(
+        92,
+        "glosso",
+        #string
+            \\// generic_release.glo
+            \\// Does not compile
+            \\release :: (value: $T) {
+            \\    free(&value);
+            \\}
+    );
+    code_block(
+        93,
+        "text",
+        #string
+            \\error: no overload 'free' accepts these arguments
+            \\  --> generic_release.glo:4:5
+            \\note: this generic body is checked once, at its definition, against what its 'where' clause promises
+            \\note: `__structural_free(T)` is false, with T = T
+    );
+    paragraph(
+        94,
+        #string,oneline
+            \\The same holds for duplicating: a generic body calls `clone` on a `$T` only under
+            \\`where Clone(T)`.
+    );
+    subheading(95, "Duplicating with `Clone`");
+    paragraph(
+        96,
+        #string,oneline
+            \\Since assignment never duplicates what an owner holds, a program asks for an
+            \\independent copy with the `Clone` typeclass: `clone(&x)`, `x.clone()` or
+            \\`Clone.clone(&x)`. The duplicate is allocated through `context.allocator`,
+            \\belongs to the caller, and is released like the original; releasing one never
+            \\affects the other. Nothing calls `clone` implicitly.
+    );
+    paragraph(
+        97,
+        #string,oneline
+            \\Every built-in type has an instance. Numbers, `bool`, `rune`, enums, pointers,
+            \\procedures, `Simd` values and views are copied bitwise, since they own nothing; a
+            \\cloned pointer or view still refers to the original memory. `str` gets a fresh
+            \\copy of its bytes. `[N]T`, `[..]T` (also `#soa`) and `Matrix` values clone each
+            \\element, `?T` and `E!T` clone the payload that is present, tuples clone each
+            \\element, and `void` has nothing to clone. A struct or tagged union gets an
+            \\instance from `#derive(Clone)`, written before its body, which clones it field by
+            \\field or the active variant's payload:
+    );
+    code_block(
+        98,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\
+            \\Team :: struct #derive(Clone) {
+            \\    id: s64;
+            \\    members: [..]s64;
+            \\}
+            \\
+            \\Shape :: union #derive(Clone) {
+            \\    Empty;
+            \\    Points: [..]s64;
+            \\}
+            \\
+            \\main :: () {
+            \\    red: Team = .{ .id = 1 };
+            \\    defer free(&red);
+            \\    red.members.push(10, 11);
+            \\    blue := red.clone();
+            \\    defer free(&blue);
+            \\    blue.id = 2;
+            \\    blue.members.push(12);
+            \\    print("red {} {}, blue {} {}\n", red.id, red.members, blue.id, blue.members);
+            \\
+            \\    points: [..]s64;
+            \\    points.push(1, 2);
+            \\    line: Shape = .Points(points);
+            \\    defer free(&line);
+            \\    other := clone(&line);
+            \\    defer free(&other);
+            \\    if #pattern .Points(p) = other print("cloned points {}\n", p);
+            \\}
+    );
+    code_block(
+        99,
+        "text",
+        #string
+            \\red 1 [10, 11], blue 2 [10, 11, 12]
+            \\cloned points [1, 2]
+    );
+    paragraph(
+        100,
+        #string,oneline
+            \\A plain struct without `#derive(Clone)` has no instance, and `clone(&p)` reports
+            \\`no overload 'clone' accepts these arguments`. Deriving needs every field (or
+            \\variant payload) to have an instance:
+    );
+    code_block(
+        101,
+        "glosso",
+        #string
+            \\// holder.glo
+            \\// Does not compile
+            \\Opaque :: struct { handle: s64; }
+            \\Holder :: struct #derive(Clone) { inner: Opaque; }
+    );
+    code_block(
+        102,
+        "text",
+        #string
+            \\error: cannot derive Clone for Holder: field 'inner' of type Opaque has no Clone instance
+            \\note: in the Clone instance derived for 'Holder' here
+            \\  --> holder.glo:4:1
+    );
+    paragraph(
+        103,
+        #string,oneline
+            \\An enum already has an instance (`Clone can only be derived for struct or union
+            \\types; enums are Clone already`), and a `#raw` union cannot derive one
+            \\(`Clone derive is not defined for #raw union`). In the standard library,
+            \\`string16`, `String_Builder`, `Path`, `Url`, `BigInt`, `BigFloat`, `Image`,
+            \\`Deque(T)` and `LinkedList(T)` have instances of their own; for `Shared(T)` and
+            \\`Channel(T)`, cloning adds another reference to the same shared value instead of
+            \\copying it (see "Synchronization"). `clone` cannot report failure: when the
+            \\duplicate cannot be allocated, the program stops. `Deque` and `LinkedList` also
+            \\offer `try_clone()`, which returns a result, and `clone_with(f)`, which clones
+            \\each element with `f`.
+    );
+    subheading(104, "Owners in constants and globals");
+    paragraph(
+        105,
+        #string,oneline
+            \\A top-level constant cannot hold an owner, since nothing could release it:
+    );
+    code_block(
+        106,
+        "glosso",
+        #string
+            \\// constants.glo
+            \\// Does not compile
+            \\Holder :: struct { items: [..]s64; }
+            \\
+            \\EMPTY :: Holder.{};
+    );
+    code_block(
+        107,
+        "text",
+        #string
+            \\error: compile-time constants cannot hold owner values; create a scoped local and free it
+            \\  --> constants.glo:5:1
+    );
+    paragraph(
+        108,
+        #string,oneline
+            \\A constant inside a procedure may hold an empty owner, such as `empty :: Holder.{};`,
+            \\which works as a template for variables. A `#comptime` constant whose value owns
+            \\memory made at compile time is refused with `a managed owner cannot leave VM
+            \\constant evaluation; return a plain value instead`.
+    );
+    paragraph(
+        109,
+        #string,oneline
+            \\A global variable may be an owner. It starts as its type's zero value, and the
+            \\program releases it like any other owner. A global dynamic array must start empty,
+            \\because static storage cannot be grown or freed:
+            \\`NAMES: [..]str = .["a", "b"];` reports `global dynamic array 'NAMES' cannot start
+            \\with elements`. Push the elements at startup instead:
+    );
+    code_block(
+        110,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\
+            \\NAMES: [..]str;
+            \\
+            \\register :: (name: str) {
+            \\    NAMES.push(name);
+            \\}
+            \\
+            \\main :: () {
+            \\    defer NAMES.free();
+            \\    register("alpha");
+            \\    register("beta");
+            \\    print("{} names: {}\n", NAMES.count, NAMES);
+            \\}
+    );
+    code_block(
+        111,
+        "text",
+        #string
+            \\2 names: [alpha, beta]
+    );
+    subheading(112, "`any` values");
+    paragraph(
+        113,
+        #string,oneline
+            \\An `any` holds a value of any type (see "Built-in Types"). A value too large to
+            \\fit in the `any` itself is stored in a block that the compiler manages: every
+            \\`any` that holds the value keeps the block alive, copies refer to the same block,
+            \\and the block is reclaimed when the last of them is gone. The program releases
+            \\nothing; `Freeable(any)` is false. Here the loop boxes a hundred values, and the
+            \\one kept in `keep` stays valid after it:
+    );
+    code_block(
+        114,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\
+            \\Block :: struct { words: [64]s64; }
+            \\
+            \\make :: (n: s64) -> any {
+            \\    b: Block;
+            \\    b.words[0] = n;
+            \\    return b;
+            \\}
+            \\
+            \\main :: () {
+            \\    keep: any;
+            \\    for i: 0..100 {
+            \\        v := make(i);
+            \\        if i == 42 keep = v;
+            \\    }
+            \\    print("kept {}\n", (cast(*const Block) keep.value).words[0]);
+            \\}
+    );
+    code_block(
+        115,
+        "text",
+        #string
+            \\kept 42
+    );
+    subheading(116, "Which strings to free");
+    paragraph(
+        117,
+        #string,oneline
+            \\`str` and `cstr` are views, not owners, but a string can still hold an allocation
+            \\that its receiver must release with the string's own `free(allocator =
+            \\context.allocator)`. Whether a result of the standard library does is read from
+            \\the signature of the procedure that returned it:
+    );
+    bullet(
+        118,
+        #string,oneline
+            \\A procedure with an `allocator` parameter returns a string allocated from that
+            \\allocator, never a literal or a view of an argument. With the default
+            \\`context.allocator`, `free` it; with `context.temp_allocator` or an arena, leave
+            \\it to them.
+    );
+    bullet(
+        119,
+        #string,oneline
+            \\A procedure without an `allocator` parameter returns static text, a view of an
+            \\argument or of the receiver, or temporary text. Never free it.
+    );
+    bullet(
+        120,
+        #string,oneline
+            \\Two names carry ownership themselves: an `into_*` conversion hands over its
+            \\receiver's buffer, released as the receiver would have been
+            \\(`String_Builder.into_string`), and `clone` returns an owned copy.
+    );
+    code_block(
+        121,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\#import "Format";
+            \\#import "Strings";
+            \\
+            \\main :: () {
+            \\    owned := format("n={}", 5);
+            \\    defer owned.free();
+            \\    temp := tprint("t={}", 6);
+            \\    copy := "literal".clone();
+            \\    defer copy.free();
+            \\    in_arena := "arena".clone(context.temp_allocator);
+            \\    upper := owned.to_upper();
+            \\    defer upper.free();
+            \\    trimmed := "  pad  ".trim();
+            \\    print("{} {} {} {} {} [{}]\n", owned, temp, copy, in_arena, upper, trimmed);
+            \\}
+    );
+    code_block(
+        122,
+        "text",
+        #string
+            \\n=5 t=6 literal arena N=5 [pad]
+    );
+    paragraph(
+        123,
+        #string,oneline
+            \\`format`, `clone` and `to_upper` have an `allocator` parameter, so their results
+            \\are freed; `tprint` and `trim` have none. Freeing an empty string is harmless;
+            \\freeing a literal or a `tprint` result is an `invalid free` that the debug
+            \\allocator reports.
+    );
+    subheading(124, "Discarding an owner: `leak`");
+    paragraph(
+        125,
+        #string,oneline
+            \\`leak(x)` takes an owner and does nothing with it: the explicit way to say that an
+            \\owner is not released, for example memory meant to last until the program ends.
+            \\The debug allocator still lists such memory in its leak report.
+    );
+    code_block(
+        126,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\
+            \\main :: () {
+            \\    table: [..]s64;
+            \\    for i: 0..4 table.push(i * i);
+            \\    print("{}\n", table);
+            \\    leak(table);
+            \\}
+    );
+    code_block(
+        127,
+        "text",
+        #string
+            \\[0, 1, 4, 9]
+    );
+}
+
+render_section_92 :: () {
+    paragraph(
+        0,
+        #string,oneline
+            \\The standard library's data holders are owners: they allocate as they grow and
+            \\must be released once. This chapter describes how each of them uses its
+            \\allocator and treats the values it holds: dynamic arrays, `String_Builder`, the
+            \\components of `Container`, the bump allocator `Arena`, the handle-based `Pool`,
+            \\and closures boxed in a `Closure`. It assumes "Ownership and Release". The full
+            \\interfaces of these types are listed in "Appendix E: Standard Library Modules".
+    );
+    subheading(1, "Dynamic arrays");
+    paragraph(
+        2,
+        #string,oneline
+            \\A dynamic array `[..]T` holds a pointer to its elements, a `count` and a
+            \\`capacity`; it owns one block of storage and the elements in it. It does not
+            \\store an allocator. It grows through the `context.allocator` in effect when it
+            \\grows: the first growth makes room for 8 elements, and each later one doubles the
+            \\capacity (`reserve(n)` makes room in advance). It must be released, and grown
+            \\again, while the same allocator is installed. An array that never grew owns
+            \\nothing and asks no allocator for anything when it is released.
+    );
+    paragraph(
+        3,
+        #string,oneline
+            \\Growing an array under an arena's allocator puts its storage in the arena, where
+            \\it is released with the arena instead of by `free`:
+    );
+    code_block(
+        4,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\#import "Memory/Arena";
+            \\
+            \\squares :: (n: s64) -> [..]s64 {
+            \\    out: [..]s64;
+            \\    for i: 0..n out.push(i * i);
+            \\    return out;
+            \\}
+            \\
+            \\main :: () {
+            \\    arena := Arena.new();
+            \\    defer free(&arena);
+            \\    small: [..]s64;
+            \\    {
+            \\        #push_allocator(arena.allocator());
+            \\        small = squares(5);
+            \\    }
+            \\    print("{} in the arena\n", small);
+            \\    big := squares(3);
+            \\    defer big.free();
+            \\    print("{} on the heap\n", big);
+            \\}
+    );
+    code_block(
+        5,
+        "text",
+        #string
+            \\[0, 1, 4, 9, 16] in the arena
+            \\[0, 1, 4] on the heap
+    );
+    paragraph(
+        6,
+        #string,oneline
+            \\`small` needs no `free`: its storage goes back with the arena's blocks. Calling
+            \\`small.free()` outside the block would hand arena memory to the heap, which the
+            \\debug allocator reports as an `invalid free` (see "Finding Memory Errors"). The
+            \\operations of a dynamic array and what they do with owned elements are listed in
+            \\"Ownership and Release".
+    );
+    subheading(7, "`String_Builder`");
+    paragraph(
+        8,
+        #string,oneline
+            \\A `String_Builder` (`#import "String_Builder";`) collects bytes in a growing
+            \\buffer, which it owns. Unlike a dynamic array it stores its allocator: the
+            \\constructor `String_Builder.new(len = 0, cap = 0, allocator = context.allocator)`
+            \\records the allocator, and a zero `String_Builder` takes the `context.allocator`
+            \\of its first write. Its text is either borrowed or handed over:
+    );
+    table_header(9, "Methods   —   Purpose");
+    table_row(
+        10,
+        "`write_string`, `write_strings`, `write_byte`, `write_bytes`, `write_pointer_bytes`, `write_repeated_byte`, `write_int`, `write_uint`, `write_rune`, `write_quoted_string`, `write_quoted_rune`, `writef`, `append_showable`   |   append text"
+    );
+    table_row(
+        11,
+        "`len`, `cap`, `space`, `reserve`, `grow`, `grow_additional`, `truncate`, `clear`, `pop_byte`, `pop_rune`   |   inspect and adjust the contents"
+    );
+    table_row(
+        12,
+        "`to_string`, `to_bytes`, `to_cstring`   |   borrow the contents; valid until the builder changes or is released"
+    );
+    table_row(13, "`clone_string(allocator)`, `clone(allocator)`   |   an owned copy of the text, or of the builder");
+    table_row(
+        14,
+        "`into_string`, `into_bytes`, `into_temporary_string`   |   consume the builder and hand its buffer over; release the result instead of the builder"
+    );
+    table_row(15, "`String_Builder.builder_from_string(text, allocator)`, `builder_from_bytes`   |   a builder that starts with a copy");
+    table_row(16, "`free`, `reset`   |   release the buffer; `reset` leaves a usable builder");
+    code_block(
+        17,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\#import "String_Builder";
+            \\
+            \\greeting :: (name: str) -> str {
+            \\    sb := String_Builder.new();
+            \\    defer sb.free();
+            \\    _ := sb.write_string("hello, ");
+            \\    sb.writef("{}!", name);
+            \\    return sb.clone_string();
+            \\}
+            \\
+            \\main :: () {
+            \\    g := greeting("world");
+            \\    defer g.free();
+            \\    print("{}\n", g);
+            \\
+            \\    sb := String_Builder.new(0, 64);
+            \\    print("len {}, cap at least 64: {}\n", sb.len(), sb.cap() >= 64);
+            \\    _ := sb.write_int(-17);
+            \\    _ := sb.write_byte(cast(u8) #char " ");
+            \\    _ := sb.write_rune(#char "é");
+            \\    print("borrowed: {}\n", sb.to_string());
+            \\    owned := sb.into_string();
+            \\    defer owned.free();
+            \\    print("handed over: {}\n", owned);
+            \\
+            \\    zero: String_Builder;
+            \\    defer zero.free();
+            \\    _ := zero.write_string("a zero builder works");
+            \\    print("{}\n", zero.to_string());
+            \\}
+    );
+    code_block(
+        18,
+        "text",
+        #string
+            \\hello, world!
+            \\len 0, cap at least 64: true
+            \\borrowed: -17 é
+            \\handed over: -17 é
+            \\a zero builder works
+    );
+    paragraph(
+        19,
+        #string,oneline
+            \\`String_Builder.new_comptime()`, `append` and `finish_source` are a separate,
+            \\compile-time builder for generating source text, used by `#comptime` code that
+            \\feeds `#insert` (see "Quoting and Inserting Code: `#code` and `#insert`"). They
+            \\allocate nothing at run time, and calling them from code that runs in the
+            \\compiled program is a compile error. Here they generate two procedures:
+    );
+    code_block(
+        20,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\#import "String_Builder";
+            \\
+            \\getter_source :: (name: str, value: str) -> str {
+            \\    b := String_Builder.new_comptime();
+            \\    b.append(name, " :: () -> s64 { return ", value, "; }");
+            \\    return b.finish_source();
+            \\}
+            \\
+            \\#insert #comptime getter_source("answer", "42");
+            \\#insert #comptime getter_source("year", "2026");
+            \\
+            \\main :: () {
+            \\    print("{} {}\n", answer(), year());
+            \\}
+    );
+    code_block(
+        21,
+        "text",
+        #string
+            \\42 2026
+    );
+    subheading(22, "Containers");
+    paragraph(
+        23,
+        #string,oneline
+            \\`Container` is a group of separate modules, imported one by one:
+            \\`Container/HashMap`, `Container/HashSet`, `Container/BTreeMap`,
+            \\`Container/BTreeSet`, `Container/Deque`, `Container/LinkedList`,
+            \\`Container/BinaryHeap`, `Container/Pool` and `Container/Hash`, with the error type
+            \\in `Container/Error` (`#import "Container";` alone fails). They share these
+            \\ownership rules:
+    );
+    bullet(
+        24,
+        #string,oneline
+            \\Every container is an owner. Copies share the storage; release one of them, once,
+            \\with `free` or `reset`, which also release the live elements. `clear` releases
+            \\the elements and may keep the storage.
+    );
+    bullet(
+        25,
+        #string,oneline
+            \\Constructors take an optional `allocator`, defaulting to `context.allocator`, and
+            \\the container keeps using it. `HashMap(K, V).new()` and `HashSet(T).new()` (and
+            \\their `with_capacity` forms) draw a random hash seed and return
+            \\`Container_Error!T`, failing with `.Entropy_Unavailable`; `with_seed(k0, k1)` takes
+            \\the seed from the caller and cannot fail.
+    );
+    bullet(
+        26,
+        #string,oneline
+            \\A value passed in by value belongs to the container once stored, and a value
+            \\taken out belongs to the caller. A replacing `insert` of a map returns the value
+            \\it displaces, inside its result, and the caller releases it. An input that an
+            \\operation does not store, such as the value of an `insert_new` that finds the key,
+            \\is released by the operation.
+    );
+    bullet(
+        27,
+        #string,oneline
+            \\Pointers stored as elements are not released; what they point at must outlive
+            \\the container. A pointer into a container may become invalid at its next
+            \\structural change (a `LinkedList` element stays in place until its own node is
+            \\removed).
+    );
+    code_block(
+        28,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\#import "Container/HashMap";
+            \\#import "Container/Error";
+            \\
+            \\Tracker :: struct { id: s64; }
+            \\
+            \\Tracker ::: instance Freeable {
+            \\    free :: (x: *Tracker) {
+            \\        print("  free {}\n", x.id);
+            \\    }
+            \\}
+            \\
+            \\run :: () -> Container_Error!void {
+            \\    map := HashMap(s64, Tracker).with_seed(1, 2);
+            \\    defer map.free();
+            \\    _ := map.insert(1, .{ .id = 100 })?;
+            \\    displaced := map.insert(1, .{ .id = 101 })?;
+            \\    if #pattern ?old = displaced {
+            \\        print("displaced {}\n", old.id);
+            \\        free(&old);
+            \\    }
+            \\    added := map.insert_new(1, .{ .id = 102 })?;
+            \\    print("insert_new added: {}\n", added);
+            \\    if #pattern ?t = map.remove(1) {
+            \\        print("removed {}\n", t.id);
+            \\        free(&t);
+            \\    }
+            \\    _ := map.insert(2, .{ .id = 200 })?;
+            \\    print("end of run\n");
+            \\    return .Ok;
+            \\}
+            \\
+            \\main :: () -> Container_Error!void {
+            \\    run()?;
+            \\    return .Ok;
+            \\}
+    );
+    code_block(
+        29,
+        "text",
+        #string
+            \\displaced 100
+            \\  free 100
+            \\  free 102
+            \\insert_new added: false
+            \\removed 101
+            \\  free 101
+            \\end of run
+            \\  free 200
+    );
+    paragraph(
+        30,
+        #string,oneline
+            \\`map.entry(key).or_insert(value)` and `.or_default()` return a pointer to the
+            \\stored value, inserting one if the key is missing. `clear_with(cleanup)` and
+            \\`reset_with(cleanup)` call `cleanup(&key, &value)` for each entry before the
+            \\ordinary release, for extra work such as closing what the entry refers to. The
+            \\callback must be a procedure known at compile time:
+    );
+    code_block(
+        31,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\#import "Container/HashMap";
+            \\#import "Container/Error";
+            \\
+            \\report :: (key: *str, value: *[..]s64) {
+            \\    print("cleaning up {} ({} values)\n", key.*, value.count);
+            \\}
+            \\
+            \\main :: () -> Container_Error!void {
+            \\    map := HashMap(str, [..]s64).new()?;
+            \\    defer map.free();
+            \\    list := map.entry("a").or_default()?;
+            \\    list.push(1, 2);
+            \\    print("a has {}\n", list.count);
+            \\    map.clear_with(report);
+            \\    print("entries after clear_with: {}\n", map.len());
+            \\    return .Ok;
+            \\}
+    );
+    code_block(
+        32,
+        "text",
+        #string
+            \\a has 2
+            \\cleaning up a (2 values)
+            \\entries after clear_with: 0
+    );
+    code_block(
+        33,
+        "glosso",
+        #string
+            \\// cleanup.glo
+            \\// Does not compile
+            \\#import "Container/HashMap";
+            \\
+            \\main :: () {
+            \\    map := HashMap(s64, s64).with_seed(1, 2);
+            \\    defer map.free();
+            \\    map.clear_with(|k: *s64, v: *s64| {});
+            \\}
+    );
+    code_block(
+        34,
+        "text",
+        #string
+            \\error: argument for #comptime parameter 'cleanup' must be known at compile time
+            \\  --> cleanup.glo:8:20
+            \\note: non-constant expression
+    );
+    paragraph(
+        35,
+        #string,oneline
+            \\`BTreeMap`, `BTreeSet` and `BinaryHeap` order their elements with `Ord` (see
+            \\"Equality, Ordering, Hashing, and Cloning"). A key type without a total order, such
+            \\as `f64`, is refused; the `_by` forms of the operations take a comparison callback
+            \\instead:
+    );
+    code_block(
+        36,
+        "glosso",
+        #string
+            \\// prices.glo
+            \\// Does not compile
+            \\#import "Container/BTreeMap";
+            \\
+            \\main :: () {
+            \\    prices := BTreeMap(f64, s64).new();
+            \\    defer prices.free();
+            \\    _ := prices.insert(1.5, 3);
+            \\}
+    );
+    code_block(
+        37,
+        "text",
+        #string
+            \\error: constraint failed for insert
+            \\  --> prices.glo:8:10
+            \\note: 'Ord(f64)' does not hold
+    );
+    paragraph(
+        38,
+        #string,oneline
+            \\Fallible container operations return `Container_Error`. A `main` that returns one
+            \\prints `container error:` and the reason on standard error, and exits with
+            \\status 1:
+    );
+    table_header(39, "`Container_Error`   —   Reason printed");
+    table_row(40, "`Invalid_Argument`   |   invalid container argument");
+    table_row(41, "`Out_Of_Memory`   |   container allocation failed");
+    table_row(42, "`Overflow`   |   container capacity overflow");
+    table_row(43, "`Unordered`   |   comparison produced an unordered value");
+    table_row(44, "`Entropy_Unavailable`   |   secure hash seed entropy is unavailable");
+    subheading(45, "Arenas");
+    paragraph(
+        46,
+        #string,oneline
+            \\An `Arena` (`#import "Memory/Arena";`) is a bump allocator: it takes blocks from
+            \\the allocator it captured when it was made, hands out memory by advancing an
+            \\offset in the current block, and never releases a single allocation. Everything
+            \\it handed out dies together. It is an owner; release it with `free(&arena)`.
+    );
+    table_header(47, "Operation   —   Effect");
+    table_row(
+        48,
+        "`Arena.new(block_size = 65536)`   |   an empty arena that will take blocks of `block_size` bytes (at least 256) from `context.allocator`; nothing is allocated yet"
+    );
+    table_row(
+        49,
+        "`arena.alloc(T) -> *T`   |   room for one `T`, initialized with the type's defaults; stops the program if the backing allocator fails"
+    );
+    table_row(
+        50,
+        "`arena.allocator()`   |   an `Allocator` over the arena: allocations bump, `Resize` grows the latest allocation in place when it can, `Free` and `Free_All` do nothing"
+    );
+    table_row(51, "`arena.clear()`   |   every allocation dies; the first block is kept for reuse, the others are returned");
+    table_row(52, "`arena.reset()`   |   every allocation dies and every block is returned; the arena stays usable");
+    table_row(53, "`arena.reserved()`   |   the bytes taken from the backing allocator");
+    table_row(54, "`free(&arena)`   |   returns every block");
+    code_block(
+        55,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\#import "Memory/Arena";
+            \\
+            \\Node :: struct {
+            \\    key: s64;
+            \\    next: ?*Node;
+            \\}
+            \\
+            \\Chunk :: struct { bytes: [400]u8; }
+            \\
+            \\main :: () {
+            \\    arena := Arena.new(1024);
+            \\    defer free(&arena);
+            \\    first := arena.alloc(Node);
+            \\    first.key = 1;
+            \\    second := arena.alloc(Node);
+            \\    second.key = 2;
+            \\    first.next = second;
+            \\    if #pattern ?n = first.next print("linked {} -> {}\n", first.key, n.key);
+            \\    for 0..5 _ := arena.alloc(Chunk);
+            \\    print("reserved after five chunks: {}\n", arena.reserved());
+            \\    arena.clear();
+            \\    print("after clear: {}\n", arena.reserved());
+            \\    arena.reset();
+            \\    print("after reset: {}\n", arena.reserved());
+            \\}
+    );
+    code_block(
+        56,
+        "text",
+        #string
+            \\linked 1 -> 2
+            \\reserved after five chunks: 3072
+            \\after clear: 1024
+            \\after reset: 0
+    );
+    paragraph(
+        57,
+        #string,oneline
+            \\A zero `Arena` works too: it captures `context.allocator` at its first allocation
+            \\and uses 64 KiB blocks. `arena.alloc(T)` initializes the value, but owner fields
+            \\inside it are not the arena's: a dynamic array field grows through whatever
+            \\`context.allocator` is installed when it grows, so grow it under
+            \\`#push_allocator(arena.allocator());` to keep it in the arena.
+    );
+    paragraph(
+        58,
+        #string,oneline
+            \\`arena.allocator()` stores the arena's address: the arena must stay alive and in
+            \\place while that allocator, or an owner that grew through it, is used. Copying an
+            \\`Arena` copies the pointer to its chain of blocks, so release only one copy. An
+            \\arena is not synchronized: share it between threads only behind a lock.
+    );
+    subheading(59, "Pools and handles");
+    paragraph(
+        60,
+        #string,oneline
+            \\A `Pool(T)` (`#import "Container/Pool";`) stores values in slots and refers to them
+            \\with a `Handle`, a slot index and a generation, instead of a pointer. Removing a
+            \\value increments its slot's generation, so every handle to it becomes stale and
+            \\is detected: a stale handle never reaches the slot's next value. Values that refer
+            \\to each other through handles, such as the nodes of a graph, survive the growth
+            \\of the pool, which would invalidate pointers.
+    );
+    table_header(61, "Operation   —   Effect");
+    table_row(62, "`Pool(T).new(capacity = 0)`   |   an empty pool; the slots grow through `context.allocator`");
+    table_row(63, "`pool.insert(value) -> Handle`   |   stores the value, reusing a free slot when there is one");
+    table_row(64, "`pool.remove(h) -> ?T`   |   moves the value out to the caller; `null` for a stale handle");
+    table_row(65, "`pool.get(h) -> ?*const T`, `pool.get_mut(h) -> ?*T`   |   the value, or `null` for a stale handle");
+    table_row(66, "`pool.at(h)`, `pool.at_mut(h)`   |   the value; a stale handle stops the program (`pool.handle`)");
+    table_row(67, "`pool.get2_mut(a, b) -> ?(*T, *T)`   |   two values at once; the same handle twice stops the program (`pool.alias`)");
+    table_row(68, "`pool.contains(h)`, `pool.count()`, `pool.reset()`, `free(&pool)`   |   test, count, release");
+    table_row(69, "`h.equals(other)`   |   handle equality, index and generation");
+    code_block(
+        70,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\#import "Container/Pool";
+            \\
+            \\Node :: struct {
+            \\    key: s64;
+            \\    parent: Handle;
+            \\}
+            \\
+            \\main :: () {
+            \\    pool := Pool(Node).new();
+            \\    defer free(&pool);
+            \\    root := pool.insert(.{ .key = 1 });
+            \\    child := pool.insert(.{ .key = 2, .parent = root });
+            \\    pool.at_mut(root).key = 10;
+            \\    if #pattern ?c = pool.get(child) {
+            \\        if #pattern ?p = pool.get(c.parent) print("child {} has parent {}\n", c.key, p.key);
+            \\    }
+            \\    #pattern ?old := pool.remove(root) else { return; }
+            \\    print("removed {}, stale: {}\n", old.key, !pool.contains(root));
+            \\    again := pool.insert(.{ .key = 3 });
+            \\    print("slot reused: {}, same handle: {}\n", again.index == root.index, again.equals(root));
+            \\    print("the stale handle finds nothing: {}\n", pool.get(root) == null);
+            \\    print("{} values\n", pool.count());
+            \\}
+    );
+    code_block(
+        71,
+        "text",
+        #string
+            \\child 2 has parent 10
+            \\removed 10, stale: true
+            \\slot reused: true, same handle: false
+            \\the stale handle finds nothing: true
+            \\2 values
+    );
+    paragraph(
+        72,
+        #string,oneline
+            \\A pointer from `get`, `get_mut`, `at` or `at_mut` stays valid until the next
+            \\`insert`, which may move the slots, or the removal of its value. The zero
+            \\`Handle` is always stale. `free(&pool)` and `reset()` release the live values,
+            \\when `T` is an owner, and then the slots.
+    );
+    subheading(73, "Boxed closures");
+    paragraph(
+        74,
+        #string,oneline
+            \\A `Closure(Sig)` (`#import "Closure";`) holds any closure or procedure with the
+            \\call signature `Sig`, so that values of one type can run different code (see
+            \\"Closures: Capture Lists and `Closure`"). `box(f, allocator = context.allocator)`
+            \\makes one: a closure is copied into a block from the allocator, and a plain
+            \\procedure is stored without allocating. A `Closure` is an owner; `free(&c)`
+            \\returns the block to the allocator `box` took it from and leaves `c` empty, and a
+            \\dynamic array of closures releases each of them:
+    );
+    code_block(
+        75,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\#import "Closure";
+            \\
+            \\make_counter :: () -> Closure(() -> s64) {
+            \\    return box(|| -> s64 #capture(total = 0) #mutable { total += 1; return total; });
+            \\}
+            \\
+            \\main :: () {
+            \\    handlers: [..]Closure((s64) -> s64);
+            \\    defer handlers.free();
+            \\    for i: 0..3 handlers.push(box(|x: s64| -> s64 #capture(i) { return x * 10 + i; }));
+            \\    print("{} {} {}\n", handlers[0](1), handlers[1](1), handlers[2](1));
+            \\
+            \\    counter := make_counter();
+            \\    defer free(&counter);
+            \\    a := counter();
+            \\    b := counter();
+            \\    copy := counter;
+            \\    c := copy();
+            \\    print("{} {} {}\n", a, b, c);
+            \\}
+    );
+    code_block(
+        76,
+        "text",
+        #string
+            \\10 11 12
+            \\1 2 3
+    );
+    paragraph(
+        77,
+        #string,oneline
+            \\Copies of a `Closure` share the boxed closure, as `copy` above shares the
+            \\counter; release one copy. The captured values are not released with the box:
+            \\capture what the closure only borrows, or release it yourself. A closure that
+            \\captures a pointer to a local cannot be boxed, since the box can outlive the
+            \\local:
+    );
+    code_block(
+        78,
+        "glosso",
+        #string
+            \\// counter.glo
+            \\// Does not compile
+            \\#import "Closure";
+            \\
+            \\make_counter :: () -> Closure(() -> s64) {
+            \\    total: s64 = 0;
+            \\    return box(|| -> s64 #capture(&total) { total += 1; return total; });
+            \\}
+    );
+    code_block(
+        79,
+        "text",
+        #string
+            \\error: this closure points at the local 'total' and cannot be boxed
+            \\  --> counter.glo:7:16
+            \\note: the block `box` copies it into can outlive 'total'; the closure would point at freed stack memory
+            \\help: copy it in and let the lambda change its copy (`#capture(total) #mutable`), or move it in (`#capture(total = value_take(&total)) #mutable`)
+    );
+}
+
+render_section_93 :: () {
+    paragraph(
+        0,
+        #string,oneline
+            \\Some owners hold something besides memory: an open file, a socket, a mapping, a
+            \\child process. They follow the rules of "Ownership and Release", with two
+            \\additions: closing such a resource can fail, and some handles must be completed
+            \\in a particular way. This chapter describes the handle types of the standard
+            \\library as owners, `close` against `free`, borrowed handles, temporary files,
+            \\handles that are not owners, and how to make a resource of your own an owner. It
+            \\assumes "Ownership and Release" and "Error Propagation: `Try`, `?`, `#try`, and
+            \\`Termination`". The file operations themselves are listed in "Appendix E: Standard
+            \\Library Modules".
+    );
+    subheading(1, "Handles are owners");
+    paragraph(
+        2,
+        #string,oneline
+            \\A `File` from `File.open` (`#import "File_System/File";`) owns its operating-system
+            \\handle. Its hand-written `Freeable` instance closes the handle, so `free(&f)`, or a
+            \\structural release of anything containing the file, closes it. Copies of a `File`
+            \\name the same handle, like copies of any owner: close one of them, once.
+    );
+    code_block(
+        3,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\#import "File_System/File";
+            \\
+            \\main :: () -> Fs_Error!void {
+            \\    path := "notes.txt";
+            \\    {
+            \\        out := File.open(path, .Write, .Create_Always)?;
+            \\        defer free(&out);
+            \\        _ := out.write("first line\n")?;
+            \\    }
+            \\    f := File.open(path)?;
+            \\    defer _ := f.close();
+            \\    text := f.read()?;
+            \\    defer text.free();
+            \\    print("read {} bytes: {}", text.count, text);
+            \\    copy := f;
+            \\    print("the copy names the same handle: {}\n", copy.handle == f.handle);
+            \\    return .Ok;
+            \\}
+    );
+    code_block(
+        4,
+        "text",
+        #string
+            \\read 11 bytes: first line
+            \\the copy names the same handle: true
+    );
+    paragraph(
+        5,
+        #string,oneline
+            \\`f.read()` has an `allocator` parameter, so its text is freed (see the section
+            \\"Which strings to free" of "Ownership and Release"); the file and the text are
+            \\separate owners.
+    );
+    subheading(6, "`close` reports errors, `free` does not");
+    paragraph(
+        7,
+        #string,oneline
+            \\`free` cannot fail, so a handle's instance calls `close` and discards its error.
+            \\Call `close()` yourself when the error matters, for example after writing a file
+            \\whose last data reaches the disk only when it is closed. `close` returns
+            \\`Fs_Error!void`. It marks the handle invalid before it asks the operating system,
+            \\so the handle is closed even when an error is reported: never retry a failed
+            \\close, since the number may already name another file. Closing a closed handle
+            \\reports `.Invalid_Handle`.
+    );
+    paragraph(
+        8,
+        #string,oneline
+            \\`File.stdin()`, `File.stdout()` and `File.stderr()` return *borrowed* handles: the
+            \\program does not own the standard streams, and closing such a handle only marks
+            \\that copy invalid.
+    );
+    code_block(
+        9,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\#import "File_System/File";
+            \\
+            \\main :: () {
+            \\    #pattern .Ok(f) := File.open("scratch.txt", .Write, .Create_Always) else {
+            \\        print("cannot create the file\n");
+            \\        return;
+            \\    }
+            \\    if f.close() == {
+            \\    case .Ok;
+            \\        print("first close: ok, still valid: {}\n", f.is_valid());
+            \\    case .Err(e);
+            \\        print("first close failed: {}\n", e.kind);
+            \\    }
+            \\    if f.close() == {
+            \\    case .Ok;
+            \\        print("second close: ok\n");
+            \\    case .Err(e);
+            \\        print("second close: {}\n", e.kind);
+            \\    }
+            \\    out := File.stdout();
+            \\    if out.close() == {
+            \\    case .Ok;
+            \\        print("closing a copy of stdout: ok, and printing still works\n");
+            \\    case .Err(e);
+            \\        print("{}\n", e.kind);
+            \\    }
+            \\}
+    );
+    code_block(
+        10,
+        "text",
+        #string
+            \\first close: ok, still valid: false
+            \\second close: Invalid_Handle
+            \\closing a copy of stdout: ok, and printing still works
+    );
+    subheading(11, "Temporary files");
+    paragraph(
+        12,
+        #string,oneline
+            \\A `Temporary_File` (`#import "File_System/Temporary";`) owns an open file and its
+            \\path. Releasing it closes the file and also removes it, unless it was created with
+            \\`remove_on_close = false`; `Temporary_Directory` likewise removes its directory.
+    );
+    code_block(
+        13,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\#import "File_System/File";
+            \\#import "File_System/Temporary";
+            \\#import "File_System/Metadata";
+            \\
+            \\main :: () -> Fs_Error!void {
+            \\    scratch := Temporary_File.create_temporary_file(".", "scratch-")?;
+            \\    path := scratch.path.clone();
+            \\    defer path.free();
+            \\    _ := scratch.file.write("draft\n")?;
+            \\    print("exists while open: {}\n", exists(path)?);
+            \\    free(&scratch);
+            \\    print("exists after free: {}\n", exists(path)?);
+            \\    return .Ok;
+            \\}
+    );
+    code_block(
+        14,
+        "text",
+        #string
+            \\exists while open: true
+            \\exists after free: false
+    );
+    subheading(15, "Handles that are not owners");
+    paragraph(
+        16,
+        #string,oneline
+            \\A few handle types are not owners, because finishing with them is an action with
+            \\a result of its own, which a release could not report. `Freeable` is false for
+            \\them, and the program completes each one explicitly, exactly once:
+    );
+    table_header(17, "Type   —   Module   —   Completed by");
+    table_row(18, "`Child`   |   `Process/Command`   |   `wait`, a `poll` that reports the end, or `close`");
+    table_row(19, "`Dynamic_Library`   |   `Dynamic_Library`   |   `close`");
+    table_row(20, "`Thread`   |   `Thread`   |   `join` or `detach` (see \"Threads and Tasks\")");
+    code_block(
+        21,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\#import "File_System/File";
+            \\#import "Process/Command";
+            \\#import "Dynamic_Library";
+            \\#import "Thread";
+            \\
+            \\main :: () {
+            \\    print("File {}, Child {}, Dynamic_Library {}, Thread {}\n",
+            \\        Freeable(File), Freeable(Child), Freeable(Dynamic_Library), Freeable(Thread));
+            \\}
+    );
+    code_block(
+        22,
+        "text",
+        #string
+            \\File true, Child false, Dynamic_Library false, Thread false
+    );
+    subheading(23, "Owners made of resources");
+    paragraph(
+        24,
+        #string,oneline
+            \\A struct that holds handles is an owner by the structural rule, and releasing it
+            \\closes them all, the last field first. When such a value is built from several
+            \\resources, a later step can fail after an earlier one succeeded; `#try defer`
+            \\(see "Ownership and Release") releases what was already acquired on exactly that
+            \\path:
+    );
+    code_block(
+        25,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\#import "File_System/File";
+            \\
+            \\Copy_Job :: struct {
+            \\    source: File;
+            \\    target: File;
+            \\}
+            \\
+            \\open_job :: (from: str, to: str) -> Fs_Error!Copy_Job {
+            \\    source := File.open(from)?;
+            \\    #try defer {
+            \\        print("the target failed; closing {}\n", from);
+            \\        free(&source);
+            \\    }
+            \\    target := File.open(to, .Write, .Create_Always)?;
+            \\    return .Ok(.{ .source = source, .target = target });
+            \\}
+            \\
+            \\main :: () {
+            \\    #pattern .Ok(seed) := File.open("input.txt", .Write, .Create_Always) else { return; }
+            \\    _ := seed.write("data\n");
+            \\    free(&seed);
+            \\    for target: .["output.txt", "no/such/dir/output.txt"] {
+            \\        if open_job("input.txt", target) == {
+            \\        case .Ok(job);
+            \\            print("job ready, an owner: {}\n", Freeable(Copy_Job));
+            \\            free(&job);
+            \\        case .Err(e);
+            \\            print("failed: {}\n", e.kind);
+            \\        }
+            \\    }
+            \\}
+    );
+    code_block(
+        26,
+        "text",
+        #string
+            \\job ready, an owner: true
+            \\the target failed; closing input.txt
+            \\failed: Not_Found
+    );
+    subheading(27, "Wrapping a resource of your own");
+    paragraph(
+        28,
+        #string,oneline
+            \\A resource that Glosso knows nothing about, such as a handle from a C library,
+            \\becomes an owner through a nominal type with a hand-written `Freeable` instance.
+            \\The instance releases the resource and then the owner fields, with
+            \\`defer free_fields(x);`; it must not fail, so it ignores errors that the
+            \\release reports, and it clears the handle so that a stray second release does
+            \\nothing. This type wraps a C `FILE` and buffers what is written to it until it is
+            \\released (`#library` and `#foreign` are described in "Foreign Procedures and
+            \\Libraries"):
+    );
+    code_block(
+        29,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\
+            \\libc :: #library "c";
+            \\c_fopen :: (path: cstr, mode: cstr) -> ?*void #foreign libc "fopen";
+            \\c_fwrite :: (data: [*]const u8, size: usize, count: usize, stream: *void) -> usize
+            \\    #foreign libc "fwrite";
+            \\c_fclose :: (stream: *void) -> s32 #foreign libc "fclose";
+            \\
+            \\Report :: struct {
+            \\    stream: ?*void;
+            \\    pending: [..]u8;
+            \\}
+            \\
+            \\Report ::: instance Freeable {
+            \\    free :: (x: *Report) {
+            \\        defer free_fields(x);
+            \\        #pattern ?stream := x.stream else { return; }
+            \\        _ := c_fwrite(x.pending.data, 1, cast(usize) x.pending.count, stream);
+            \\        _ := c_fclose(stream);
+            \\        x.stream = null;
+            \\    }
+            \\}
+            \\
+            \\open_report :: (path: cstr) -> ?Report {
+            \\    #pattern ?stream := c_fopen(path, "w") else { return null; }
+            \\    return Report.{ .stream = stream };
+            \\}
+            \\
+            \\add :: (r: *Report, text: str) {
+            \\    r.pending.extend(cast([]const u8) text);
+            \\}
+            \\
+            \\main :: () {
+            \\    #pattern ?report := open_report("report.txt") else {
+            \\        print("cannot open the report\n");
+            \\        return;
+            \\    }
+            \\    add(&report, "one\n");
+            \\    add(&report, "two\n");
+            \\    print("{} bytes waiting, an owner: {}\n", report.pending.count, Freeable(Report));
+            \\    free(&report);
+            \\}
+    );
+    code_block(
+        30,
+        "text",
+        #string
+            \\8 bytes waiting, an owner: true
+    );
+    paragraph(
+        31,
+        #string,oneline
+            \\The example runs on Linux and on Windows, where the C library provides the same
+            \\three procedures. When the release can fail in a way the caller should see, give
+            \\the type a `close` method that returns the error as well, as `File` does, and keep
+            \\the instance as the fallback that ignores it.
+    );
+    subheading(32, "Owners of the standard library");
+    paragraph(
+        33,
+        #string,oneline
+            \\Besides `File`, the standard library's hand-written instances release, among
+            \\others: `Directory`, `Mapping`, `Watcher`, `Temporary_File` and
+            \\`Temporary_Directory` (`File_System`); `Path`; `Socket`, `Tls_Stream`, `Url` and
+            \\the HTTP types (`Net`); `Command` and `Command_Output` (`Process`); `Regex`;
+            \\`Zip_Archive`; `BigInt`; `Timezone`; `Buffered_Reader` and `Buffered_Writer`;
+            \\`Task`, `Channel`, `Shared` and `Thread_Pool` (`Thread`); and the types of
+            \\"Containers, Builders, Arenas, and Pools". Each is released with `free`, and the
+            \\ones with a `close` method report errors through it.
+    );
+}
+
+render_section_94 :: () {
+    paragraph(
+        0,
+        #string,oneline
+            \\The compiler does not track which copy of an owner is responsible for releasing
+            \\it, so mistakes with memory show up when the program runs: a block that is never
+            \\released, one used after its release, one released twice or through the wrong
+            \\allocator. The *debug allocator* finds these mistakes and reports where they
+            \\happened. This chapter describes how to turn it on, how to read its reports, what
+            \\it checks, how to use it by hand, and the runtime checks that stop a program on
+            \\related errors. It assumes "Ownership and Release".
+    );
+    subheading(1, "Turning on the debug allocator");
+    paragraph(
+        2,
+        #string,oneline
+            \\Build the program with `GLOSSO_DEBUG_ALLOCATOR=1` in the environment of the
+            \\compiler. The compiled program then starts with the debug allocator as its
+            \\`context.allocator`, at every optimization level, and nothing else about it
+            \\changes. The variable is read by the compiler, not by the program, and it is part
+            \\of the key of the build cache, so switching it rebuilds the program.
+    );
+    code_block(
+        3,
+        "glosso",
+        #string
+            \\// which.glo
+            \\#import "Io";
+            \\#import "Context";
+            \\
+            \\main :: () {
+            \\    if context.allocator.procedure == debug_allocator().procedure print("debug allocator\n");
+            \\    else print("heap allocator\n");
+            \\}
+    );
+    code_block(
+        4,
+        "text",
+        #string
+            \\$ glosso compile which.glo 2>/dev/null && ./which
+            \\heap allocator
+            \\$ GLOSSO_DEBUG_ALLOCATOR=1 glosso compile which.glo 2>/dev/null && ./which
+            \\debug allocator
+    );
+    paragraph(
+        5,
+        #string,oneline
+            \\(`2>/dev/null` hides the compiler's progress lines; the transcripts of this
+            \\chapter show the program's own output and the reports.) The debug allocator works
+            \\on the hosted targets: it was checked on Linux with glibc and musl, on Windows
+            \\through `x86_64-windows-gnu`, and on `wasm32-wasi`.
+    );
+    subheading(6, "Reading a report");
+    paragraph(
+        7,
+        #string,oneline
+            \\This program passes a dynamic array by value to a procedure that grows it, the
+            \\mistake described in "Ownership and Release": the copy's growth moves the storage
+            \\and releases the block that `a` still refers to.
+    );
+    code_block(
+        8,
+        "glosso",
+        #string
+            \\// grow.glo
+            \\#import "Io";
+            \\
+            \\add_one :: (xs: [..]s64) {
+            \\    xs.push(1);
+            \\}
+            \\
+            \\main :: () {
+            \\    a: [..]s64;
+            \\    for i: 0..8 a.push(i);
+            \\    add_one(a);
+            \\    print("{}\n", a[0]);
+            \\    a.free();
+            \\}
+    );
+    code_block(
+        9,
+        "text",
+        #string
+            \\$ GLOSSO_DEBUG_ALLOCATOR=1 glosso compile grow.glo 2>/dev/null && ./grow
+            \\glosso debug allocator: use after free
+            \\    allocated at:
+            \\      project/grow.glo:10:17
+            \\    freed at:
+            \\      project/grow.glo:5:5
+            \\      project/grow.glo:11:5
+            \\    used at:
+            \\      project/grow.glo:12:19
+            \\0
+            \\glosso debug allocator: double free
+            \\    allocated at:
+            \\      project/grow.glo:10:17
+            \\    first free at:
+            \\      project/grow.glo:5:5
+            \\      project/grow.glo:11:5
+            \\    second free at:
+            \\      project/grow.glo:13:5
+            \\glosso debug allocator: leaked 1 allocation(s), 128 byte(s)
+            \\  leak: 128 byte(s)
+            \\    allocated at:
+            \\      project/grow.glo:5:5
+            \\      project/grow.glo:11:5
+            \\glosso debug allocator: 2 allocator error(s)
+    );
+    paragraph(
+        10,
+        #string,oneline
+            \\Each report starts with `glosso debug allocator:` and the kind of error, followed
+            \\by the places involved. A place is a list of source positions, the innermost call
+            \\first: the block was released by the `push` on line 5, called from line 11.
+            \\Positions are written as `project/` and the path relative to the directory of the
+            \\root file; positions inside the standard library are written `std/...`. A report
+            \\appears when the error happens, on standard error, and the program goes on, so
+            \\one mistake can cause several reports: here the stale `a` is read (line 12) and
+            \\released (line 13), and the block that the copy grew is never released. The leak
+            \\report comes when the program ends, followed by the number of errors. The exit
+            \\status is the program's own.
+    );
+    subheading(11, "Kinds of reports");
+    table_header(12, "Report   —   Cause   —   Places shown");
+    table_row(13, "`use after free`   |   a read or write of a released block   |   allocated at, freed at, used at");
+    table_row(14, "`double free`   |   a release of a block already released   |   allocated at, first free at, second free at");
+    table_row(
+        15,
+        "`invalid free`   |   a release of memory this allocator did not hand out: a `tprint` result, a literal, a block from an arena or another allocator   |   free at"
+    );
+    table_row(16, "`heap buffer overflow past a N-byte block`   |   an access just past the end of a block   |   allocated at, used at");
+    table_row(17, "`heap buffer underflow before a N-byte block`   |   an access just before the start of a block   |   allocated at, used at");
+    table_row(18, "`realloc of freed memory`   |   growth of a released block   |   allocated at, freed at, realloc at");
+    table_row(19, "`invalid realloc`   |   growth of memory this allocator did not hand out   |   realloc at");
+    table_row(
+        20,
+        "`leaked N allocation(s), M byte(s)`   |   blocks still live when the program ends   |   one `leak:` entry with its size and allocation place per block"
+    );
+    paragraph(
+        21,
+        #string,oneline
+            \\The last line counts the errors: `N allocator error(s)`. Each place is reported
+            \\once; later errors at a place already reported are only counted, as
+            \\`N allocator error(s), and K more at places already reported`. A run without
+            \\errors or leaks prints nothing at all.
+    );
+    paragraph(
+        22,
+        #string,oneline
+            \\Releasing an array that grew in an arena, after the arena's allocator is no longer
+            \\installed, hands arena memory to the heap:
+    );
+    code_block(
+        23,
+        "glosso",
+        #string
+            \\// arena_free.glo
+            \\#import "Io";
+            \\#import "Memory/Arena";
+            \\
+            \\main :: () {
+            \\    arena := Arena.new();
+            \\    defer free(&arena);
+            \\    xs: [..]s64;
+            \\    {
+            \\        #push_allocator(arena.allocator());
+            \\        xs.push(1, 2, 3);
+            \\    }
+            \\    print("{}\n", xs);
+            \\    xs.free();
+            \\}
+    );
+    code_block(
+        24,
+        "text",
+        #string
+            \\$ GLOSSO_DEBUG_ALLOCATOR=1 glosso compile arena_free.glo 2>/dev/null && ./arena_free
+            \\[1, 2, 3]
+            \\glosso debug allocator: invalid free
+            \\    free at:
+            \\      project/arena_free.glo:14:5
+            \\glosso debug allocator: 1 allocator error(s)
+    );
+    paragraph(
+        25,
+        #string,oneline
+            \\A write through a raw pointer just past the end of a block:
+    );
+    code_block(
+        26,
+        "glosso",
+        #string
+            \\// overflow.glo
+            \\#import "Io";
+            \\#import "Context";
+            \\
+            \\main :: () {
+            \\    #pattern ?p := alloc(8) else { return; }
+            \\    bytes := cast([*]u8) p;
+            \\    bytes[8] = 1;
+            \\    p.free();
+            \\    print("done\n");
+            \\}
+    );
+    code_block(
+        27,
+        "text",
+        #string
+            \\$ GLOSSO_DEBUG_ALLOCATOR=1 glosso compile overflow.glo 2>/dev/null && ./overflow
+            \\glosso debug allocator: heap buffer overflow past a 8-byte block
+            \\    allocated at:
+            \\      project/overflow.glo:6:20
+            \\    used at:
+            \\      project/overflow.glo:8:5
+            \\done
+            \\glosso debug allocator: 1 allocator error(s)
+    );
+    paragraph(
+        28,
+        #string,oneline
+            \\Growing a copy of an array whose original was released. The debug allocator
+            \\refuses the request, so the growth fails and the program stops with a runtime
+            \\check; the count of errors is still printed:
+    );
+    code_block(
+        29,
+        "glosso",
+        #string
+            \\// regrow.glo
+            \\#import "Io";
+            \\
+            \\main :: () {
+            \\    a: [..]s64;
+            \\    a.push(1, 2, 3, 4, 5, 6, 7, 8);
+            \\    b := a;
+            \\    a.free();
+            \\    b.push(9);
+            \\    print("{}\n", b.count);
+            \\}
+    );
+    code_block(
+        30,
+        "text",
+        #string
+            \\$ GLOSSO_DEBUG_ALLOCATOR=1 glosso compile regrow.glo 2>/dev/null && ./regrow
+            \\glosso debug allocator: realloc of freed memory
+            \\    allocated at:
+            \\      project/regrow.glo:6:5
+            \\    freed at:
+            \\      project/regrow.glo:8:5
+            \\    realloc at:
+            \\      project/regrow.glo:9:5
+            \\project/regrow.glo:9:5: runtime check failed: array.push.allocation
+            \\glosso debug allocator: 1 allocator error(s)
+    );
+    paragraph(
+        31,
+        #string,oneline
+            \\A mistake inside a loop is reported once, and its repetitions are counted:
+    );
+    code_block(
+        32,
+        "glosso",
+        #string
+            \\// rounds.glo
+            \\#import "Io";
+            \\
+            \\main :: () {
+            \\    total: s64 = 0;
+            \\    for round: 0..3 {
+            \\        xs: [..]s64;
+            \\        xs.push(round);
+            \\        view := xs.view();
+            \\        xs.free();
+            \\        total += view[0];
+            \\    }
+            \\    print("done\n");
+            \\}
+    );
+    code_block(
+        33,
+        "text",
+        #string
+            \\$ GLOSSO_DEBUG_ALLOCATOR=1 glosso compile rounds.glo 2>/dev/null && ./rounds
+            \\glosso debug allocator: use after free
+            \\    allocated at:
+            \\      project/rounds.glo:8:9
+            \\    freed at:
+            \\      project/rounds.glo:10:9
+            \\    used at:
+            \\      project/rounds.glo:11:18
+            \\done
+            \\glosso debug allocator: 1 allocator error(s), and 2 more at places already reported
+    );
+    subheading(34, "What the debug allocator sees");
+    paragraph(
+        35,
+        #string,oneline
+            \\The debug allocator records every block it hands out, with the place of the
+            \\allocation, and keeps released blocks marked as released. It checks the program's
+            \\accesses to memory, such as indexing, copies, comparisons and the reads that
+            \\printing makes, against these records, and every release and growth against them
+            \\too. These checks stay in optimized builds.
+    );
+    bullet(
+        36,
+        #string,oneline
+            \\It sees only its own blocks. Memory from the temporary arena, an `Arena` or an
+            \\allocator of your own is not tracked; misuse of it is reported only when it
+            \\reaches the debug allocator, as the `invalid free` above.
+    );
+    bullet(
+        37,
+        #string,oneline
+            \\An access just past the end of a block, or just before its start, is reported as a
+            \\`heap buffer overflow` or `heap buffer underflow`; in a build below `-O2`, the
+            \\bounds checks of arrays and views stop a bad index first.
+    );
+    bullet(
+        38,
+        #string,oneline
+            \\A leak is a block still live when the program ends. Release every owner, also at
+            \\the end of `main`, so that the report lists only real mistakes; `leak(x)` does not
+            \\hide a block from it.
+    );
+    bullet(
+        39,
+        #string,oneline
+            \\The leak report is printed also when the program stops on a failed runtime check;
+            \\the blocks that the stopped code would have released then appear as leaks.
+    );
+    subheading(40, "Reports on demand");
+    paragraph(
+        41,
+        #string,oneline
+            \\`debug_allocator_report_leaks()` (from `Context`) prints the report of live blocks
+            \\at once. It prints at most once per process: a later call, and the report at the
+            \\end of the program, print nothing. Sending `Free_All` to the debug allocator, as
+            \\`debug_allocator().free_all()`, does the same; it releases nothing.
+    );
+    paragraph(
+        42,
+        #string,oneline
+            \\`debug_allocator()` can also be installed by hand in an ordinary build, to watch
+            \\one part of a program. It then tracks only the blocks allocated through it, and
+            \\nothing prints its leak report unless the program asks:
+    );
+    code_block(
+        43,
+        "glosso",
+        #string
+            \\// by_hand.glo
+            \\#import "Io";
+            \\#import "Context";
+            \\
+            \\main :: () {
+            \\    {
+            \\        #push_allocator(debug_allocator());
+            \\        names: [..]str;
+            \\        names.push("ada", "grace");
+            \\        print("{} names\n", names.count);
+            \\    }
+            \\    print("checking\n");
+            \\    debug_allocator_report_leaks();
+            \\}
+    );
+    code_block(
+        44,
+        "text",
+        #string
+            \\$ glosso compile by_hand.glo 2>/dev/null && ./by_hand
+            \\2 names
+            \\checking
+            \\glosso debug allocator: leaked 1 allocation(s), 128 byte(s)
+            \\  leak: 128 byte(s)
+            \\    allocated at:
+            \\      project/by_hand.glo:9:9
+    );
+    subheading(45, "Runtime checks about memory");
+    paragraph(
+        46,
+        #string,oneline
+            \\Some memory errors stop the program whether or not the debug allocator is in use.
+            \\A failed runtime check writes `runtime check failed:` and the check's name,
+            \\preceded by the position, to standard error, and ends the program with status
+            \\134; the general rules are in "Runtime Checks and Feature Gates". The checks of
+            \\this part:
+    );
+    table_header(47, "Check   —   Cause");
+    table_row(48, "`context.allocator`   |   an allocation through the context in a `--no-std` program before it installed an allocator");
+    table_row(49, "`array.push.allocation`, `array.reserve.allocation`   |   the storage of a dynamic array, or of a builder or container built on one, could not grow");
+    table_row(50, "`array.bounds`   |   an index outside a dynamic array, fixed array or view");
+    table_row(51, "`pool.handle`   |   `at` or `at_mut` of a `Pool` with a stale handle");
+    table_row(52, "`pool.alias`   |   `get2_mut` of a `Pool` with the same handle twice");
+    paragraph(
+        53,
+        #string,oneline
+            \\From `-O2` up, the checks that the compiler inserts, such as `array.bounds`, are
+            \\left out. The checks that library code makes, the allocation and `pool` checks
+            \\here, remain, and print their name without a position:
+    );
+    code_block(
+        54,
+        "glosso",
+        #string
+            \\// stale.glo
+            \\// Exit: 134
+            \\#import "Io";
+            \\#import "Container/Pool";
+            \\
+            \\main :: () {
+            \\    pool := Pool(s64).new();
+            \\    defer free(&pool);
+            \\    h := pool.insert(5);
+            \\    _ := pool.remove(h);
+            \\    print("reading a removed value\n");
+            \\    print("{}\n", pool.at(h).*);
+            \\}
+    );
+    code_block(
+        55,
+        "text",
+        #string
+            \\reading a removed value
+    );
+    code_block(
+        56,
+        "text",
+        #string
+            \\$ glosso compile stale.glo 2>/dev/null && ./stale
+            \\reading a removed value
+            \\project/stale.glo:12:19: runtime check failed: pool.handle
+            \\$ glosso compile -O2 stale.glo 2>/dev/null && ./stale
+            \\reading a removed value
+            \\runtime check failed: pool.handle
+    );
+    subheading(57, "A routine");
+    bullet(
+        58,
+        #string,oneline
+            \\Build and run tests with `GLOSSO_DEBUG_ALLOCATOR=1`, and treat every report as a
+            \\failure; a clean run prints nothing.
+    );
+    bullet(
+        59,
+        #string,oneline
+            \\Register each release with `defer` next to the owner's creation, and pass
+            \\`*[..]T` to procedures that grow or release an array.
+    );
+    bullet(
+        60,
+        #string,oneline
+            \\When a report names a place inside the standard library, read its list of
+            \\positions down to the first line of your own code: that is the call to look at.
+    );
+}

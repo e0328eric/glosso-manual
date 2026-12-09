@@ -1,0 +1,2999 @@
+#import "Format";
+#import "String_Builder";
+#import "Math/Core";
+#import "clay_ui.glo";
+
+#enable(public);
+
+// Chapters 25-29: Part III, Source Text.
+
+render_section_25 :: () {
+    paragraph(
+        0,
+        #string,oneline
+            \\This chapter describes how the compiler reads the text of a source file before it
+            \\parses anything: the encoding, whitespace and line ends, the characters that may not
+            \\appear outside a comment or a literal, how positions in a file are counted, and the
+            \\comments. It assumes that you can build and run a program, as shown in "Hello,
+            \\Glosso". The tokens the text is divided into are described in "Names, Keywords, and
+            \\Directives", "Punctuation and Operator Tokens", "Number Literals" and "Text and
+            \\Character Literals".
+    );
+    subheading(1, "Encoding");
+    paragraph(
+        2,
+        #string,oneline
+            \\A source file is Unicode text encoded in UTF-8. The compiler reads no other encoding
+            \\and does not try to guess one. It checks the file named on the command line before it
+            \\does anything else with it. An invalid byte stops the build with exit status 1 and a
+            \\message that gives the byte's offset from the start of the file:
+    );
+    code_block(
+        3,
+        "text",
+        #string
+            \\$ printf '// caf\xe9\n' > latin1.glo
+            \\$ glosso compile latin1.glo
+            \\glosso: latin1.glo is not valid UTF-8 (invalid byte at offset 6)
+            \\$ echo $?
+            \\1
+    );
+    paragraph(
+        4,
+        #string,oneline
+            \\A module the program imports is checked when it is read. An invalid byte in it is
+            \\reported at the `#import` that names the module, as `error: could not read` followed by
+            \\the module's path and `stream did not contain valid UTF-8`. Errors for the names that
+            \\the importing file expected from the module follow it.
+    );
+    paragraph(
+        5,
+        #string,oneline
+            \\A file may begin with a byte order mark (U+FEFF), as some editors write one; the mark
+            \\is skipped. Anywhere else, a second mark at the start included, U+FEFF is an error like
+            \\any other character that cannot begin a token (see below): `unexpected character U+FEFF
+            \\(byte order mark)`.
+    );
+    code_block(
+        6,
+        "text",
+        #string
+            \\$ printf '\xef\xbb\xbf#import "Io";\nmain :: () { print("a BOM is fine\\n"); }\n' > bom.glo
+            \\$ glosso compile --run bom.glo
+            \\glosso: compile bom.glo (target=x86_64-pc-linux-gnu)
+            \\glosso: link bom (target=x86_64-pc-linux-gnu, -O1)
+            \\glosso: done bom  (backend=exe, target=x86_64-pc-linux-gnu, -O1)
+            \\a BOM is fine
+    );
+    subheading(7, "Whitespace and line ends");
+    paragraph(
+        8,
+        #string,oneline
+            \\Four characters are whitespace: space (U+0020), horizontal tab (U+0009), line feed
+            \\(U+000A) and carriage return (U+000D). A line feed ends a line. A carriage return ends
+            \\nothing: outside literals it is skipped like a space. A file saved with CRLF line ends
+            \\therefore compiles exactly like the same file saved with LF line ends, and its lines
+            \\are numbered the same way.
+    );
+    paragraph(
+        9,
+        #string,oneline
+            \\Line ends do not change the value of a literal either. A line break inside a quoted
+            \\string is stored as one line feed, whichever convention the file uses, and a `\\` line
+            \\of a `#string` block drops the carriage return at its end. A carriage return that is
+            \\not followed by a line feed is kept inside a quoted string. Here the file has CRLF line
+            \\ends, and the literal that spans two lines holds 9 bytes (`two`, one line feed and
+            \\`lines`):
+    );
+    code_block(
+        10,
+        "text",
+        #string
+            \\$ printf '#import "Io";\r\nmain :: () {\r\n    text := "two\r\nlines";\r\n    print("{} bytes\\n", text.count);\r\n}\r\n' > crlf.glo
+            \\$ glosso compile --run crlf.glo
+            \\glosso: compile crlf.glo (target=x86_64-pc-linux-gnu)
+            \\glosso: link crlf (target=x86_64-pc-linux-gnu, -O1)
+            \\glosso: done crlf  (backend=exe, target=x86_64-pc-linux-gnu, -O1)
+            \\9 bytes
+    );
+    paragraph(
+        11,
+        #string,oneline
+            \\Line breaks and indentation have no meaning. A statement or declaration ends with `;`
+            \\or with the closing brace of its body, not at the end of a line, and one construct may
+            \\be spread over as many lines as it needs. Spaces matter in only a few places: they keep
+            \\apart two tokens that would otherwise run together, such as two words or two
+            \\operators; a member name must follow its `.` without one; and around `?` they decide
+            \\whether it ends the operand in front of it or begins the next one. "Punctuation and
+            \\Operator Tokens" describes all three. This program is laid out badly on purpose, and
+            \\it compiles:
+    );
+    code_block(
+        12,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\
+            \\main :: () { total := 1 +
+            \\    2 +
+            \\        3; print("{}\n",
+            \\  total); }
+    );
+    code_block(
+        13,
+        "text",
+        #string
+            \\6
+    );
+    paragraph(
+        14,
+        #string,oneline
+            \\The layout the standard library uses, four-space indentation and one statement per
+            \\line, is described in "Appendix H: Style Conventions".
+    );
+    subheading(15, "Characters that cannot begin a token");
+    paragraph(
+        16,
+        #string,oneline
+            \\Outside comments and literals, every character must begin a token: a letter or `_`
+            \\begins a name, a digit begins a number, a double quote begins a string, and so on
+            \\through the next chapters. Any other character is an error. Unicode spaces other than
+            \\the four above are not whitespace, so a no-break space pasted from a web page is an
+            \\error, and so are the typographic quotes a word processor puts in place of `"`:
+    );
+    code_block(
+        17,
+        "glosso",
+        #string
+            \\// quotes.glo
+            \\// Does not compile
+            \\#import "Io";
+            \\
+            \\main :: () {
+            \\    print(“hello\n”);
+            \\}
+    );
+    code_block(
+        18,
+        "text",
+        #string
+            \\error: unexpected character '“'
+            \\  --> quotes.glo:6:11
+            \\  |
+            \\6 |     print(“hello\n”);
+            \\  |           ^
+    );
+    paragraph(
+        19,
+        #string,oneline
+            \\A visible character is quoted in the message. An invisible one is given by its code
+            \\point, and these also by name: null (U+0000), vertical tab (U+000B), form feed
+            \\(U+000C), delete (U+007F), no-break space (U+00A0), soft hyphen (U+00AD), zero width
+            \\space (U+200B), zero width non-joiner (U+200C), zero width joiner (U+200D),
+            \\left-to-right mark (U+200E), right-to-left mark (U+200F), line separator (U+2028),
+            \\paragraph separator (U+2029), narrow no-break space (U+202F), word joiner (U+2060),
+            \\ideographic space (U+3000) and byte order mark (U+FEFF). A no-break space after a
+            \\semicolon, for example, gives `error: unexpected character U+00A0 (no-break space)`.
+    );
+    paragraph(
+        20,
+        #string,oneline
+            \\Such an error ends the reading of its file, so it is the only error reported for that
+            \\file, even when later lines have mistakes of their own. Errors in other files are
+            \\still reported.
+    );
+    subheading(21, "Lines and columns");
+    paragraph(
+        22,
+        #string,oneline
+            \\Positions are counted the same way everywhere the compiler reports them. Lines count
+            \\from 1, and each line feed starts the next one. Columns count characters from 1, not
+            \\bytes: a tab is one column, and so is a Hangul syllable or any other character outside
+            \\ASCII. A diagnostic gives the position after `-->` as `file:line:column`.
+    );
+    paragraph(
+        23,
+        #string,oneline
+            \\`#source_location` is an expression whose value is the position of its own `#`. It is
+            \\a `Source_Location`, a Prelude struct with the fields `filename: str`, `line: ssize` and
+            \\`column: ssize`; no import is needed. `filename` is the absolute path of the source
+            \\file, whatever path was given on the command line. `Source_Location` has `Show`, which
+            \\prints `file:line:column`, and `Clone` and `PartialEq` instances.
+    );
+    code_block(
+        24,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\
+            \\main :: () {
+            \\    greeting := "안녕"; here := #source_location;
+            \\    print("line {}, column {}\n", here.line, here.column);
+            \\}
+    );
+    code_block(
+        25,
+        "text",
+        #string
+            \\line 4, column 31
+    );
+    paragraph(
+        26,
+        #string,oneline
+            \\The two Hangul syllables count as one column each. A procedure can also learn where it
+            \\was called from: a parameter whose default value is `#caller_location` receives the
+            \\position of the call (see "Parameter Modifiers").
+    );
+    subheading(27, "Line comments");
+    paragraph(
+        28,
+        #string,oneline
+            \\`//` begins a comment that runs to the end of the line. Everything after it on that
+            \\line is ignored, quotes and `/*` included. The last line of a file may be a comment
+            \\with no line feed after it.
+    );
+    code_block(
+        29,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\
+            \\// The area of a 3 by 4 rectangle.
+            \\main :: () {
+            \\    width := 3;    // centimetres
+            \\    height := 4;   // "four", not /* a block */
+            \\    print("{}\n", width * height);
+            \\}
+    );
+    code_block(
+        30,
+        "text",
+        #string
+            \\12
+    );
+    paragraph(
+        31,
+        #string,oneline
+            \\Since the comment always runs to the end of its line, a division mistyped as `//`
+            \\hides the rest of the line, and the error appears at the next token the parser sees:
+    );
+    code_block(
+        32,
+        "glosso",
+        #string
+            \\// half.glo
+            \\// Does not compile
+            \\#import "Io";
+            \\
+            \\main :: () {
+            \\    half := 10 //2;
+            \\    print("{}\n", half);
+            \\}
+    );
+    code_block(
+        33,
+        "text",
+        #string
+            \\error: unexpected token 'print'
+            \\  --> half.glo:7:5
+            \\  |
+            \\7 |     print("{}\n", half);
+            \\  |     ^^^^^
+    );
+    subheading(34, "Block comments");
+    paragraph(
+        35,
+        #string,oneline
+            \\`/*` begins a comment that ends at the matching `*/`. It may span lines, or sit between
+            \\two tokens of one line. Block comments nest: each `/*` inside one needs its own `*/`,
+            \\so code that already contains a block comment can be commented out as a whole. Like
+            \\`//`, a block comment begins only where a token could begin; inside a literal, `//`
+            \\and `/*` are text.
+    );
+    code_block(
+        36,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\
+            \\main :: () {
+            \\    total := 10 /* base */ + 5;
+            \\    /*
+            \\    total += 100;   /* a bonus, switched off */
+            \\    */
+            \\    print("{}\n", total);
+            \\    print("{}\n", "// and /* are text here */");
+            \\}
+    );
+    code_block(
+        37,
+        "text",
+        #string
+            \\15
+            \\// and /* are text here */
+    );
+    paragraph(
+        38,
+        #string,oneline
+            \\Inside a block comment, only `/*` and `*/` are recognized. Quotes do not protect them,
+            \\and `//` is ordinary text there. A `*/` between quotes therefore ends the comment
+            \\early; here the second quote then begins a string literal that is never closed:
+    );
+    code_block(
+        39,
+        "glosso",
+        #string
+            \\// quote.glo
+            \\// Does not compile
+            \\main :: () {
+            \\    /* a comment ends at the first "*/" even inside quotes */
+            \\}
+    );
+    code_block(
+        40,
+        "text",
+        #string
+            \\error: unterminated string literal
+            \\  --> quote.glo:4:39
+            \\  |
+            \\4 |     /* a comment ends at the first "*/" even inside quotes */
+            \\  |                                       ^^^^^^^^^^^^^^^^^^^^^^^
+    );
+    paragraph(
+        41,
+        #string,oneline
+            \\A block comment that is never closed is reported at its opening `/*`. Below, the only
+            \\`*/` closes the inner comment, and the outer one runs to the end of the file:
+    );
+    code_block(
+        42,
+        "glosso",
+        #string
+            \\// unclosed.glo
+            \\// Does not compile
+            \\main :: () {
+            \\    /* outer /* inner */
+            \\}
+    );
+    code_block(
+        43,
+        "text",
+        #string
+            \\error: unterminated block comment
+            \\  --> unclosed.glo:4:5
+            \\  |
+            \\4 |     /* outer /* inner */
+            \\  |     ^^^^^^^^^^^^^^^^^^^^
+    );
+    paragraph(
+        44,
+        #string,oneline
+            \\A `*/` outside any comment is not a comment at all. It is read as an operator token,
+            \\and since no operator `*/` exists, it is an error wherever it stands:
+    );
+    code_block(
+        45,
+        "glosso",
+        #string
+            \\// stray.glo
+            \\// Does not compile
+            \\main :: () {
+            \\    x := 6 */ 2;
+            \\}
+    );
+    code_block(
+        46,
+        "text",
+        #string
+            \\error: unexpected token '*/'
+            \\  --> stray.glo:4:12
+            \\  |
+            \\4 |     x := 6 */ 2;
+            \\  |            ^^
+    );
+    subheading(47, "Comments next to operators");
+    paragraph(
+        48,
+        #string,oneline
+            \\`/` and `*` are operator characters, and operator characters that touch each other form
+            \\one token (see "Punctuation and Operator Tokens"). A comment that touches the operator
+            \\in front of it becomes part of that operator's token:
+    );
+    code_block(
+        49,
+        "glosso",
+        #string
+            \\// glued.glo
+            \\// Does not compile
+            \\main :: () {
+            \\    x := 1 +// one more
+            \\        1;
+            \\}
+    );
+    code_block(
+        50,
+        "text",
+        #string
+            \\error: unexpected token '+//'
+            \\  --> glued.glo:4:12
+            \\  |
+            \\4 |     x := 1 +// one more
+            \\  |            ^^^
+    );
+    paragraph(
+        51,
+        #string,oneline
+            \\Leave a space between an operator and a comment: `1 + // one more` and
+            \\`1 + /* one */ 2` are read as intended.
+    );
+    subheading(52, "Documentation comments");
+    paragraph(
+        53,
+        #string,oneline
+            \\The compiler gives no comment a meaning, but documentation tools read two marked forms
+            \\of line comment. `///` lines directly above a declaration describe that declaration,
+            \\and `//!` lines in the comment block that opens a file describe the module. A further
+            \\slash cancels the mark: `////` is an ordinary comment, which the standard library uses
+            \\for section rulers. The standard library reference of this manual is generated from
+            \\these comments, and editor tools show them; to the compiler all of them are line
+            \\comments.
+    );
+    code_block(
+        54,
+        "glosso",
+        #string
+            \\//! geometry.glo: points and distances in the plane.
+            \\
+            \\#import "Math/Core";
+            \\
+            \\#enable(public);
+            \\
+            \\//// Points ////////////////////////////////////////////////
+            \\
+            \\/// A point with `f64` coordinates.
+            \\Point :: struct {
+            \\    x: f64;
+            \\    y: f64;
+            \\}
+            \\
+            \\/// The straight-line distance between `a` and `b`.
+            \\distance :: (a: Point, b: Point) -> f64 {
+            \\    dx := a.x - b.x;
+            \\    dy := a.y - b.y;
+            \\    return sqrt(dx * dx + dy * dy);
+            \\}
+    );
+}
+
+render_section_26 :: () {
+    paragraph(
+        0,
+        #string,oneline
+            \\This chapter describes the words of a program: names, the blank name `_`, the keywords,
+            \\the words that mean something only in one position, and directives, the words written
+            \\with `#`. It assumes the reading rules of "Source Text and Comments".
+    );
+    subheading(1, "Names");
+    paragraph(
+        2,
+        #string,oneline
+            \\A name (an identifier) begins with a letter or `_` and continues with letters, digits
+            \\and `_`. Letters are not limited to ASCII: any character that Unicode classifies as a
+            \\letter counts, in any script. After the first character, any character with a numeric
+            \\value may follow as well, such as a digit of another script, a superscript digit or a
+            \\fraction. A name has no length limit.
+    );
+    code_block(
+        3,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\
+            \\main :: () {
+            \\    größe := 3;
+            \\    λ := 0.5;
+            \\    名前 := "Ada";
+            \\    x² := größe * größe;
+            \\    item_2 := 7;
+            \\    _hidden := 1;
+            \\    print("{} {} {} {} {} {}\n", größe, λ, 名前, x², item_2, _hidden);
+            \\}
+    );
+    code_block(
+        4,
+        "text",
+        #string
+            \\3 0.5 Ada 9 7 1
+    );
+    paragraph(
+        5,
+        #string,oneline
+            \\Names are compared code point by code point. Case matters, so `count`, `Count` and
+            \\`COUNT` are three different names, and nothing is normalized: two names that look the
+            \\same but are made of different code points are different names.
+    );
+    paragraph(
+        6,
+        #string,oneline
+            \\Combining marks, emoji and other symbols are not name characters. A name stops in
+            \\front of such a character, and since no other token can begin with it either, the
+            \\character is an error:
+    );
+    code_block(
+        7,
+        "glosso",
+        #string
+            \\// emoji.glo
+            \\// Does not compile
+            \\main :: () {
+            \\    ok_👍 := true;
+            \\}
+    );
+    code_block(
+        8,
+        "text",
+        #string
+            \\error: unexpected character '👍'
+            \\  --> emoji.glo:4:8
+            \\  |
+            \\4 |     ok_👍 := true;
+            \\  |        ^^
+    );
+    paragraph(
+        9,
+        #string,oneline
+            \\The same happens to a name spelled with a separate combining accent, an `e` followed by
+            \\U+0301 instead of the single character `é`: the message is `unexpected character
+            \\U+0301`.
+    );
+    paragraph(
+        10,
+        #string,oneline
+            \\A name cannot begin with a digit. A character that Unicode counts as a digit begins a
+            \\number, and only the ASCII digits may make one up. `2nd` is therefore the number `2`
+            \\followed by the name `nd`, and `²a` is an error, `number literals must use ASCII
+            \\digits`. A word that begins with `_` is always a name, so `_1` is one.
+    );
+    code_block(
+        11,
+        "glosso",
+        #string
+            \\// digit.glo
+            \\// Does not compile
+            \\main :: () {
+            \\    2nd := 1;
+            \\}
+    );
+    code_block(
+        12,
+        "text",
+        #string
+            \\error: unexpected token 'nd'
+            \\  --> digit.glo:4:6
+            \\  |
+            \\4 |     2nd := 1;
+            \\  |      ^^
+    );
+    subheading(13, "The blank name `_`");
+    paragraph(
+        14,
+        #string,oneline
+            \\`_` is a name that binds nothing. Declaring it evaluates the initializer and throws the
+            \\value away, and assigning to it, `_ = value;`, does the same. It may be declared any
+            \\number of times in one scope: as struct fields that only take up room, as parameters a
+            \\procedure ignores, as loop variables, and in a declaration that takes several values
+            \\apart.
+    );
+    code_block(
+        15,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\#import "Meta";
+            \\
+            \\Header :: struct #c_call {
+            \\    tag: u8;
+            \\    _: u8;
+            \\    _: u16;
+            \\    length: u32;
+            \\}
+            \\
+            \\on_event :: (_: s32, code: s32) -> s32 #must {
+            \\    return code * 2;
+            \\}
+            \\
+            \\pair :: () -> (s64, s64) {
+            \\    return .(3, 4);
+            \\}
+            \\
+            \\main :: () {
+            \\    print("{}\n", size_of(Header));
+            \\    _ := on_event(1, 2);
+            \\    _ = on_event(3, 4);
+            \\    _, last := pair();
+            \\    print("{}\n", last);
+            \\    for _: 0..2 print("tick\n");
+            \\}
+    );
+    code_block(
+        16,
+        "text",
+        #string
+            \\8
+            \\4
+            \\tick
+            \\tick
+    );
+    paragraph(
+        17,
+        #string,oneline
+            \\`_` can never be read: an expression that uses it fails with `unbound '_'`. Binding
+            \\to `_` is how a program drops the result of a procedure marked `#must` (see "Procedure
+            \\Directives"). Calling such a procedure as a bare statement is an error, and its help
+            \\says so:
+    );
+    code_block(
+        18,
+        "glosso",
+        #string
+            \\// must.glo
+            \\// Does not compile
+            \\on_event :: (_: s32, code: s32) -> s32 #must {
+            \\    return code * 2;
+            \\}
+            \\
+            \\main :: () {
+            \\    on_event(1, 2);
+            \\}
+    );
+    code_block(
+        19,
+        "text",
+        #string
+            \\error: discarded return value of #must function 'on_event'
+            \\  --> must.glo:8:5
+            \\  |
+            \\8 |     on_event(1, 2);
+            \\  |     ^^^^^^^^
+            \\help: bind it explicitly, for example `_ := on_event(...);`, if discarding is intentional
+    );
+    paragraph(
+        20,
+        #string,oneline
+            \\`_` has two more roles. As the length of an array type, `[_]T` takes the length from
+            \\the initializer (see "Arrays, Views, Dynamic Arrays, Ranges, and Slicing"), and in a
+            \\pattern `_` matches any value (see "Pattern Matching").
+    );
+    subheading(21, "Names of built-in types");
+    paragraph(
+        22,
+        #string,oneline
+            \\The names of the built-in types, such as `s32`, `u8`, `f64`, `bool`, `str`, `rune`,
+            \\`type` and `any`, are not keywords (see "Built-in Types" for the full list). They are
+            \\names declared before your program, and a declaration of your own may reuse one: a
+            \\local variable, or a declaration in a private region of a module. In its scope the
+            \\name then means your declaration, not the type:
+    );
+    code_block(
+        23,
+        "glosso",
+        #string
+            \\// shadow.glo
+            \\// Does not compile
+            \\main :: () {
+            \\    s32 := 5;
+            \\    y : s32 = 3;
+            \\}
+    );
+    code_block(
+        24,
+        "text",
+        #string
+            \\error: 's32' is a variable, not a type
+            \\  --> shadow.glo:5:9
+            \\  |
+            \\5 |     y : s32 = 3;
+            \\  |         ^^^
+    );
+    paragraph(
+        25,
+        #string,oneline
+            \\A public declaration cannot reuse a built-in type name, because every module that can
+            \\see it would find the built-in type hidden. The help names the alternatives (regions
+            \\are described in "Visibility and Units"):
+    );
+    code_block(
+        26,
+        "glosso",
+        #string
+            \\// public_name.glo
+            \\// Does not compile
+            \\#enable(public);
+            \\
+            \\u8 :: struct { value: s64; }
+    );
+    code_block(
+        27,
+        "text",
+        #string
+            \\error: 'u8' is a builtin type name; a public declaration cannot reuse it
+            \\  --> public_name.glo:5:1
+            \\  |
+            \\5 | u8 :: struct { value: s64; }
+            \\  | ^^
+            \\help: a public name is shared with every module, where it would hide the builtin type; declare it in a private or #enable(public,unit) region to keep it out of other modules, or rename it
+    );
+    paragraph(
+        28,
+        #string,oneline
+            \\Four names are reserved in every module, and a program cannot declare them. `Option`
+            \\and `Result` name the built-in option and result types, which are written `?T` and
+            \\`E!T` (see "`?T` and `E!T`"). `OUT` and `EXEC` are the constants that describe the
+            \\machine a build is for and the machine its code runs on (see "Conditional Compilation:
+            \\`#if`, `#assert`, and `#compile_error`"). A declaration with one of the four names is
+            \\an error:
+    );
+    code_block(
+        29,
+        "glosso",
+        #string
+            \\// reserved.glo
+            \\// Does not compile
+            \\OUT :: "build/report.txt";
+            \\
+            \\main :: () {}
+    );
+    code_block(
+        30,
+        "text",
+        #string
+            \\error: 'OUT' is reserved: the compiler defines 'OUT', the build's target, for every module
+            \\  --> reserved.glo:3:1
+            \\  |
+            \\3 | OUT :: "build/report.txt";
+            \\  | ^^^
+            \\help: rename the declaration
+    );
+    paragraph(
+        31,
+        #string,oneline
+            \\Wherever a type or an expression reads `Option` or `Result`, the error says how to
+            \\write the type instead. For `Result` the message is `the built-in result type is
+            \\written 'E!T'; its variants are '.Ok(x)' and '.Err(e)'`.
+    );
+    code_block(
+        32,
+        "glosso",
+        #string
+            \\// option.glo
+            \\// Does not compile
+            \\find :: (key: s64) -> Option(s64) {
+            \\    return null;
+            \\}
+    );
+    code_block(
+        33,
+        "text",
+        #string
+            \\error: the built-in option type is written '?T'; its values are '?x' and 'null'
+            \\  --> option.glo:3:23
+            \\  |
+            \\3 | find :: (key: s64) -> Option(s64) {
+            \\  |                       ^^^^^^
+    );
+    subheading(34, "Keywords");
+    paragraph(
+        35,
+        #string,oneline
+            \\Nineteen words are keywords. They cannot be used as names anywhere:
+    );
+    table_header(36, "Keywords   —   Use");
+    table_row(37, "`if` `else` `ifx`   |   conditional statements and expressions, switches");
+    table_row(38, "`case`   |   an arm of a switch");
+    table_row(39, "`while` `for` `break` `continue`   |   loops");
+    table_row(40, "`return`   |   leaves a procedure");
+    table_row(41, "`defer`   |   runs a statement when its scope ends");
+    table_row(42, "`struct` `union` `enum`   |   type declarations");
+    table_row(43, "`cast` `acast`   |   conversions");
+    table_row(44, "`using`   |   makes the fields of a struct visible as names");
+    table_row(45, "`context`   |   the implicit context of a procedure");
+    table_row(46, "`where`   |   constraints of generic declarations");
+    table_row(47, "`noalias`   |   a pointer parameter whose memory nothing else reaches during the call");
+    paragraph(
+        48,
+        #string,oneline
+            \\They are described in "Conditionals: `if` and `ifx`", "Switches", "Loops",
+            \\"Statements and Assignment", "Deferred Statements", "Struct Types", "Tagged and
+            \\Untagged Unions", "`enum` and `enum_flags`", "Conversions and Casts", "Scopes and Name
+            \\Lookup", "The Implicit Context", "`where` Clauses" and "Parameter Modifiers".
+    );
+    paragraph(
+        49,
+        #string,oneline
+            \\The compiler reads a whole word before it compares it with the keywords, so a longer
+            \\word that begins with a keyword is an ordinary name: `iffy`, `format`, `structure` and
+            \\`returns` are fine. A keyword in the place of a name is an error, and the message
+            \\depends on how far the keyword's own syntax gets. `if := 1;` gives `unexpected token
+            \\':='`, `struct := 1;` gives `unexpected token 'struct'`, and `cast := 1;` gives `cast
+            \\requires a type in parentheses; use acast for contextual casts`.
+    );
+    code_block(
+        50,
+        "glosso",
+        #string
+            \\// keyword.glo
+            \\// Does not compile
+            \\#import "Io";
+            \\
+            \\main :: () {
+            \\    where := "home";
+            \\    print("{}\n", where);
+            \\}
+    );
+    code_block(
+        51,
+        "text",
+        #string
+            \\error: unexpected token 'where'
+            \\  --> keyword.glo:6:5
+            \\  |
+            \\6 |     where := "home";
+            \\  |     ^^^^^
+    );
+    subheading(52, "Words with a meaning in one position");
+    paragraph(
+        53,
+        #string,oneline
+            \\Some words mean something only in one position, and are ordinary names everywhere
+            \\else:
+    );
+    bullet(
+        54,
+        #string,oneline
+            \\`typeclass`, `distinct` and `enum_flags` directly after `Name ::` begin a declaration
+            \\of that kind, and `instance` follows `:::` in an instance declaration.
+    );
+    bullet(
+        55,
+        #string,oneline
+            \\`const` and `volatile` qualify the target of a pointer type, as in `*const u8`. After
+            \\`cast,`, the words `const`, `volatile`, `align`, `pun` and `addr` choose the kind of
+            \\pointer conversion (see "Conversions and Casts").
+    );
+    bullet(
+        56,
+        #string,oneline
+            \\`it` and `it_index` are the element and the index of the current pass of a `for` loop.
+            \\Every pass binds them, also when the loop names its own element and index (see
+            \\"Loops"). Outside a loop they are unbound.
+    );
+    bullet(
+        57,
+        #string,oneline
+            \\`true`, `false` and `null` are literals. In an expression they always mean the
+            \\literal, so they cannot serve as names.
+    );
+    bullet(
+        58,
+        #string,oneline
+            \\The built-in type names, among them `type`, `any`, `label`, `Code`, `Pattern` and
+            \\`Namespace`, are predeclared names, as described above.
+    );
+    bullet(
+        59,
+        #string,oneline
+            \\Words after a directive's comma or inside its parentheses, such as `oneline` in
+            \\`#string,oneline` or `left` in `#operator(left, 17)`, belong to that directive (see
+            \\"Appendix D: Directive Index").
+    );
+    code_block(
+        60,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\
+            \\main :: () {
+            \\    iffy := 1;
+            \\    distinct := 2;
+            \\    instance := 3;
+            \\    const := 4;
+            \\    type := 5;
+            \\    pun := 6;
+            \\    print("{} {} {} {} {} {}\n", iffy, distinct, instance, const, type, pun);
+            \\}
+    );
+    code_block(
+        61,
+        "text",
+        #string
+            \\1 2 3 4 5 6
+    );
+    subheading(62, "Names with a backtick or a dollar sign");
+    paragraph(
+        63,
+        #string,oneline
+            \\Three marks in front of a name give it another role. A name with a backtick directly in
+            \\front of it, inside a macro, is the caller's variable of that name. A name with two
+            \\backticks in front of it, inside a code quote, is replaced by the compile-time value of
+            \\that name. In a pattern quote, both forms compare with a value instead of capturing
+            \\one. `$` in front of a name in a parameter's type introduces a type parameter, as in
+            \\`$T`. The backticks must touch the name; a backtick with no name after it is an
+            \\unexpected character. The three forms are described in "Macros: `#expand`", "Quoting
+            \\and Inserting Code: `#code` and `#insert`", "Patterns as Values" and "Type, Value, and
+            \\Constructor Binders".
+    );
+    code_block(
+        64,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\
+            \\Point :: struct { x: s64; y: s64; }
+            \\
+            \\// One backtick: the caller's variable of that name.
+            \\bump :: () #expand {
+            \\    `count += 1;
+            \\}
+            \\
+            \\// Two backticks: a compile-time value spliced into a quote.
+            \\field :: (#comptime name: str) -> Code {
+            \\    return #code (point.``name);
+            \\}
+            \\
+            \\// A dollar sign: a type parameter, bound by the argument.
+            \\both :: (value: $T) -> (T, T) {
+            \\    return .(value, value);
+            \\}
+            \\
+            \\main :: () {
+            \\    count := 0;
+            \\    bump();
+            \\    bump();
+            \\    point := Point.{ 3, 4 };
+            \\    a, b := both(count);
+            \\    print("{} {} {}\n", count, #insert field("y"), a + b);
+            \\}
+    );
+    code_block(
+        65,
+        "text",
+        #string
+            \\2 4 4
+    );
+    subheading(66, "Directives");
+    paragraph(
+        67,
+        #string,oneline
+            \\A directive is `#` followed directly by a name, as in `#import` or `#if`; the two form
+            \\one token. Directive names are not reserved words: they always carry the `#`, so no
+            \\directive can clash with a name of yours. Some directives take modifiers after commas,
+            \\as in `#string,oneline`, `#inline,never` and `#library,system`, and some take
+            \\arguments in parentheses, as in `#enable(public)` and `#operator(left, 17)`.
+    );
+    paragraph(
+        68,
+        #string,oneline
+            \\A space between `#` and the name is an error, and so is a `#!` line at the top of a
+            \\file, since `!` cannot begin a name. A source file therefore cannot start with a
+            \\Unix interpreter line.
+    );
+    code_block(
+        69,
+        "glosso",
+        #string
+            \\// space.glo
+            \\// Does not compile
+            \\# import "Io";
+    );
+    code_block(
+        70,
+        "text",
+        #string
+            \\error: expected a directive name after '#'
+            \\  --> space.glo:3:1
+            \\  |
+            \\3 | # import "Io";
+            \\  | ^
+    );
+    paragraph(
+        71,
+        #string,oneline
+            \\A directive the compiler does not know is an error. Inside a procedure the message is
+            \\`unexpected directive 'name'`; at the top level of a module it is `bad decl name
+            \\'#name'`.
+    );
+    code_block(
+        72,
+        "glosso",
+        #string
+            \\// typo.glo
+            \\// Does not compile
+            \\main :: () {
+            \\    count := 3;
+            \\    #asert count > 0;
+            \\}
+    );
+    code_block(
+        73,
+        "text",
+        #string
+            \\error: unexpected directive 'asert'
+            \\  --> typo.glo:5:5
+            \\  |
+            \\5 |     #asert count > 0;
+            \\  |     ^^^^^^
+    );
+    paragraph(
+        74,
+        #string,oneline
+            \\`#char` is handled while the file is read: `#char "A"` becomes an integer token at
+            \\once (see "Text and Character Literals"). Every other directive is a token that the
+            \\parser interprets. This table groups the directives by purpose; "Appendix D:
+            \\Directive Index" lists each one with the places where it may be written and the
+            \\chapter that describes it.
+    );
+    table_header(75, "Purpose   —   Directives");
+    table_row(
+        76,
+        "Modules and libraries   |   `#import` `#export` `#module_params` `#enable` `#disable` `#library` `#foreign`"
+    );
+    table_row(77, "Literals and positions   |   `#string` `#char` `#source_location` `#caller_location`");
+    table_row(78, "Variables and storage   |   `#undefined` `#thread_local` `#align` `#link_section`");
+    table_row(
+        79,
+        "Types   |   `#packed` `#raw` `#as` `#from` `#empty` `#soa` `#aos` `#Never` `#Context` `#fn_ptr` `#simd` `#matrix`"
+    );
+    table_row(
+        80,
+        "Procedures   |   `#must` `#inline` `#no_context` `#c_call` `#callconv` `#returns_twice` `#lazy` `#self` `#Self_Type` `#capture` `#mutable` `#forall` `#operator`"
+    );
+    table_row(81, "Typeclasses   |   `#derive` `#minimal` `#require` `#concept`");
+    table_row(
+        82,
+        "Statements and control flow   |   `#partial` `#falling` `#pattern` `#try` `#push_context` `#push_allocator` `#temp_scope`"
+    );
+    table_row(
+        83,
+        "Compile-time code   |   `#comptime` `#if` `#assert` `#compile_error` `#code` `#insert` `#expand` `#magic` `#dump`"
+    );
+    table_row(84, "Machine code   |   `#asm` `#bytes`");
+}
+
+render_section_27 :: () {
+    paragraph(
+        0,
+        #string,oneline
+            \\This chapter lists the punctuation of Glosso and explains how operator characters are
+            \\grouped into tokens. Operators are not a fixed set: a program can declare new ones, and
+            \\the rules here decide how any run of operator characters is read. It assumes "Source
+            \\Text and Comments" and "Names, Keywords, and Directives". What the operators mean, how
+            \\tightly they bind and how to declare one are described in "Operators: Declarations and
+            \\Precedence".
+    );
+    subheading(1, "Punctuation");
+    paragraph(
+        2,
+        #string,oneline
+            \\These tokens have fixed meanings, which the parser knows without looking anything up:
+    );
+    table_header(3, "Token   —   Use");
+    table_row(4, "`;`   |   ends a declaration, a simple statement or a case label");
+    table_row(5, "`,`   |   separates the items of a list; never part of an operator");
+    table_row(6, "`(` `)`   |   grouping, parameter lists, calls, tuple types");
+    table_row(7, "`{` `}`   |   blocks and the bodies of declarations");
+    table_row(8, "`[` `]`   |   array types, indexing and slicing");
+    table_row(9, "`.`   |   member access, and the shorthand for an enum member or union variant");
+    table_row(10, "`.{` `.[`   |   begin a struct literal, an array literal");
+    table_row(11, "`.` `(`   |   begin a tuple literal: a dot, then a parenthesis");
+    table_row(12, "`.*` `.&` `.&!`   |   dereference, address, address as a many-item pointer");
+    table_row(13, "`..` `..=`   |   exclusive and inclusive ranges");
+    table_row(
+        14,
+        "`...`   |   a variadic parameter, the C variadic marker, a pack passed on as `xs...`, the rest of a slice or struct pattern"
+    );
+    table_row(15, "`:`   |   the type of a declaration, parameter or field");
+    table_row(16, "`::` `:=` `::=`   |   declare a constant, a variable, a compile-time variable");
+    table_row(17, "`:::`   |   between a type and its methods, or a type and an instance");
+    table_row(18, "`=`   |   assignment, default values, pattern tests");
+    table_row(19, "`->`   |   the result type of a procedure");
+    table_row(20, "`$`   |   a type parameter, as in `$T`");
+    table_row(21, "`?`   |   the option type `?T`, a present value `?x`, propagation `x?`");
+    table_row(22, "`@`   |   in a pattern, binds the whole value: `name @ pattern`");
+    table_row(23, "`,,`   |   a label of another procedure, as in `worker,,'entry`");
+    table_row(24, "`'name`   |   a label");
+    table_row(25, "`'op'`   |   an operator named by its spelling");
+    table_row(26, "`#name`   |   a directive");
+    table_row(27, "`\\\\` to the end of the line   |   a line of a `#string` block or an `#asm` body");
+    paragraph(
+        28,
+        #string,oneline
+            \\The constructs are described in their chapters: declarations in "Constants,
+            \\Variables, and Globals", literals in "Aggregate Literals", pointers in "Pointer
+            \\Types", ranges and slices in "Arrays, Views, Dynamic Arrays, Ranges, and Slicing",
+            \\variadic parameters in "Variadic Procedures" and "C Variadics: `...` and `Va_List`",
+            \\patterns in "Pattern Matching", labels in "Labels, `goto`, and Non-Local Transfers",
+            \\and `?` in "`?T` and `E!T`" and "Error Propagation: `Try`, `?`, `#try`, and
+            \\`Termination`". Names written with backticks are described in "Names, Keywords, and
+            \\Directives".
+    );
+    paragraph(
+        29,
+        #string,oneline
+            \\Two more spellings are tokens that no construct accepts: `$=` and `:$=`. Writing
+            \\either is an error, `unexpected token '$='`.
+    );
+    subheading(30, "Operator characters");
+    paragraph(
+        31,
+        #string,oneline
+            \\Eighteen characters are operator characters: `+ - * / < > ! @ % ^ & | ~ ? . , : =`.
+            \\A run of operator characters with nothing between them is read as one token, the
+            \\longest the run allows, whether or not an operator with that spelling exists. That is
+            \\what lets a program declare operators such as `<->` or `**`. It also means that two
+            \\operators written together are not two tokens:
+    );
+    code_block(
+        32,
+        "glosso",
+        #string
+            \\// glued.glo
+            \\// Does not compile
+            \\main :: () {
+            \\    offset := 0;
+            \\    offset =-1;
+            \\}
+    );
+    code_block(
+        33,
+        "text",
+        #string
+            \\error: unexpected token '=-'; no operator '=-' is declared, and adjacent operator characters form one token - write '= -' with spaces
+            \\  --> glued.glo:5:12
+            \\  |
+            \\5 |     offset =-1;
+            \\  |            ^^
+    );
+    paragraph(
+        34,
+        #string,oneline
+            \\When the run is not an operator but splits into operators that exist, the message says
+            \\where to put the space. `2*-x` gives `write '* -' with spaces`, and `!!done` gives
+            \\`write '! !' with spaces`. A few rules keep the common spellings working without
+            \\spaces:
+    );
+    bullet(
+        35,
+        #string,oneline
+            \\`?` and `,` always stand alone. They end a run of operator characters and never begin
+            \\one, so `x:?s32` and `f(1,-1)` need no spaces.
+    );
+    bullet(
+        36,
+        #string,oneline
+            \\A run that begins with one of the fixed tokens `::`, `:::`, `:=`, `::=`, `->`, `..`,
+            \\`..=`, `...`, `.{`, `.[`, `.*`, `.&`, `.&!` or `,,` yields that token first, and the
+            \\rest of the run is read after it, so `x:=-1` is `x := -1`. A `:` followed by `*` stays
+            \\a `:` of its own, so `p:*s32` reads as `p : *s32`.
+    );
+    bullet(
+        37,
+        #string,oneline
+            \\A run that ends in `.` gives the dot back when a name, a digit, `(`, `{`, `[`, a quote
+            \\or a backtick follows it. `c ==.Red` therefore reads as `c == .Red`, and `b =.{4, 5}`
+            \\as `b = .{4, 5}`.
+    );
+    code_block(
+        38,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\
+            \\Pair :: struct { a: s32; b: s32; }
+            \\Color :: enum { Red; Green; }
+            \\
+            \\main :: () {
+            \\    n:s32=5;
+            \\    x:?s32=?n;
+            \\    p:*s32 = &n;
+            \\    c:=Color.Red;
+            \\    b:Pair;
+            \\    b=.{4, 5};
+            \\    print("{} {} {} {} {}\n", x, p.*, c==.Red, b.b, -n+ -3);
+            \\}
+    );
+    code_block(
+        39,
+        "text",
+        #string
+            \\?5 5 true 5 -8
+    );
+    paragraph(
+        40,
+        #string,oneline
+            \\The spacing in this example is legal but not good style; it only shows which runs
+            \\split by themselves. `p:*s32=&n` would not compile, because `=&` is one token, and
+            \\neither would `-n+-3`.
+    );
+    paragraph(
+        41,
+        #string,oneline
+            \\An operator token never ends with `.`, so `2 *. 3` is an error, `operator token cannot
+            \\end with '.'`. A `.` that nothing can follow is an error of its own. After a number
+            \\it reads as a float with its fraction missing: `5.;` gives `float literal '5.' needs a
+            \\digit after the '.'; write '5.0'`. Elsewhere it is a stray dot, for example when a
+            \\space separates a member name from its dot:
+    );
+    code_block(
+        42,
+        "glosso",
+        #string
+            \\// dot.glo
+            \\// Does not compile
+            \\Point :: struct { x: s64; y: s64; }
+            \\
+            \\main :: () {
+            \\    p := Point.{ 1, 2 };
+            \\    a := p . x;
+            \\}
+    );
+    code_block(
+        43,
+        "text",
+        #string
+            \\error: stray '.': a member name must follow '.' directly, with no space between them
+            \\  --> dot.glo:7:12
+            \\  |
+            \\7 |     a := p . x;
+            \\  |            ^
+    );
+    paragraph(
+        44,
+        #string,oneline
+            \\There is no prefix `+`: `x := +5;` is an error, `unexpected token '+'`. A number has no
+            \\sign of its own, and `-5` is the prefix operator `-` applied to `5`.
+    );
+    subheading(45, "Spaces around an operator");
+    paragraph(
+        46,
+        #string,oneline
+            \\Between two operands, the spaces around an operator usually change nothing: `a-b`,
+            \\`a - b` and `a -b` are all a subtraction. They matter for an operator that can also
+            \\stand after an operand, like the propagation `?`, when an operand follows it. Touching
+            \\only the operand in front of it, such an operator ends that operand, as in `x? y`.
+            \\Touching only the operand after it, it begins the next expression, as in `x ?y`. With
+            \\spaces on both sides it is the infix operator of that spelling, if there is one:
+    );
+    code_block(
+        47,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\
+            \\half :: (n: s64) -> ?s64 {
+            \\    if n % 2 != 0 return null;
+            \\    return ?(n / 2);
+            \\}
+            \\
+            \\quarter :: (n: s64) -> ?s64 {
+            \\    h := half(n)?;
+            \\    return half(h);
+            \\}
+            \\
+            \\main :: () {
+            \\    flag := true;
+            \\    a := 4;
+            \\    print("{} {}\n", ifx flag ?a else null, quarter(12));
+            \\}
+    );
+    code_block(
+        48,
+        "text",
+        #string
+            \\?4 ?3
+    );
+    paragraph(
+        49,
+        #string,oneline
+            \\In `half(n)?` the `?` ends its operand, and returns `null` from `quarter` when
+            \\`half(n)` is `null` (see "Error Propagation: `Try`, `?`, `#try`, and `Termination`");
+            \\in `ifx flag ?a else null` it begins the present value `?a`. `?` has no infix form, so
+            \\with spaces on both sides it is an error. Operators that a program declares both as
+            \\suffix and as infix follow the same rule (see "Operators: Declarations and
+            \\Precedence").
+    );
+    code_block(
+        50,
+        "glosso",
+        #string
+            \\// ambiguous.glo
+            \\// Does not compile
+            \\main :: () {
+            \\    flag := true;
+            \\    a := 4;
+            \\    r := ifx flag ? a else null;
+            \\}
+    );
+    code_block(
+        51,
+        "text",
+        #string
+            \\error: '?' with a space on both sides is ambiguous
+            \\  --> ambiguous.glo:6:19
+            \\  |
+            \\6 |     r := ifx flag ? a else null;
+            \\  |                   ^
+            \\note: write 'x? y' for the try operator, or 'x ?y' for a present value
+    );
+    subheading(52, "Reserved spellings");
+    paragraph(
+        53,
+        #string,oneline
+            \\These spellings are punctuation and can never name an operator: `=`, `.`, `,`, `,,`,
+            \\`:`, `::`, `:::`, `:=`, `::=`, `->`, `.*`, `.&`, `.&!`, `...` and a lone `@`, and
+            \\neither can one or two backticks. A quoted operator name with one of them is an error,
+            \\so `@` cannot be declared as a matrix product, for instance; a longer spelling such as
+            \\`@@` can:
+    );
+    code_block(
+        54,
+        "glosso",
+        #string
+            \\// at.glo
+            \\// Does not compile
+            \\Matmul :: typeclass(T: type) {
+            \\    '@' :: (a: T, b: T) -> T #operator(left, 18);
+            \\}
+    );
+    code_block(
+        55,
+        "text",
+        #string
+            \\error: reserved operator token '@' (operator '@' cannot be overloaded)
+            \\  --> at.glo:4:5
+            \\  |
+            \\4 |     '@' :: (a: T, b: T) -> T #operator(left, 18);
+            \\  |     ^^^
+    );
+    subheading(56, "Quoted operator names");
+    paragraph(
+        57,
+        #string,oneline
+            \\An operator is named by writing its spelling between single quotes: `'+'`, `'<=>'`,
+            \\`'<->'`. A quoted name is how an operator is declared, and it turns any operator into
+            \\something that can be called like a procedure, qualified with the name of a class or
+            \\a module, and listed in an import list. Called with one argument, `'-'` is the prefix
+            \\minus; `Add.'+'` is the `+` of the Prelude class `Add`:
+    );
+    code_block(
+        58,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\
+            \\main :: () {
+            \\    x := 1;
+            \\    print("{} {} {}\n", '+'(10, 4), '-'(10), '<=>'(1, 2));
+            \\    print("{} {}\n", '=='(x, 1), Add.'+'(x, 2));
+            \\}
+    );
+    code_block(
+        59,
+        "text",
+        #string
+            \\14 -10 Less
+            \\true 3
+    );
+    paragraph(
+        60,
+        #string,oneline
+            \\A quoted name is one token. It must close on the same line, and its spelling must be a
+            \\possible operator token:
+    );
+    table_header(61, "Written   —   Error");
+    table_row(62, "`''`   |   `operator name must not be empty`");
+    table_row(63, "`'+ '`   |   `operator name '+ ' must not contain whitespace`");
+    table_row(64, "`'+,'`   |   `operator name '+,' must not contain ','`");
+    table_row(65, "`'+.'`   |   `operator token cannot end with '.'`");
+    table_row(66, "`'::'`   |   `reserved operator token '::' (operator '::' cannot be overloaded)`");
+    table_row(67, "`'+(1, 2)` with no closing quote   |   `unterminated quoted operator name`");
+    paragraph(
+        68,
+        #string,oneline
+            \\A quote followed by a name and no closing quote is a label, as in `'retry` (see
+            \\"Labels, `goto`, and Non-Local Transfers"); with a closing quote, `'retry'`, it is an
+            \\operator name. An operator may be named with letters, like `'avg'`. Such an operator
+            \\can only be called by its quoted name, `'avg'(4, 10)`; written between two operands,
+            \\the word is just a name, and an error:
+    );
+    code_block(
+        69,
+        "glosso",
+        #string
+            \\// word_op.glo
+            \\// Does not compile
+            \\Mix :: typeclass(T: type) {
+            \\    'avg' :: (a: T, b: T) -> T #operator(left, 17);
+            \\}
+            \\
+            \\s64 ::: instance Mix {
+            \\    'avg' :: (a: s64, b: s64) -> s64 { return (a + b) / 2; }
+            \\}
+            \\
+            \\main :: () {
+            \\    x := 4 avg 10;
+            \\}
+    );
+    code_block(
+        70,
+        "text",
+        #string
+            \\error: unexpected token 'avg'
+            \\   --> word_op.glo:12:12
+            \\   |
+            \\12 |     x := 4 avg 10;
+            \\   |            ^^^
+    );
+    subheading(71, "Operators are known before parsing");
+    paragraph(
+        72,
+        #string,oneline
+            \\The parser must know which operators exist, and how tightly each binds, before it can
+            \\read an expression. Before it parses a module, the compiler therefore scans the
+            \\module's tokens for operator declarations (a quoted name, `::`, a parameter list and
+            \\`#operator(...)`) and records them. An operator can be used anywhere in its module,
+            \\above its declaration too:
+    );
+    code_block(
+        73,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\
+            \\main :: () {
+            \\    print("{} {}\n", 3 <-> 10, 10 <-> 3);
+            \\    print("{}\n", '<->'(1, 4));
+            \\}
+            \\
+            \\Distance :: typeclass(T: type) {
+            \\    '<->' :: (a: T, b: T) -> T #operator(left, 17);
+            \\}
+            \\
+            \\s64 ::: instance Distance {
+            \\    '<->' :: (a: s64, b: s64) -> s64 {
+            \\        if a > b return a - b;
+            \\        return b - a;
+            \\    }
+            \\}
+    );
+    code_block(
+        74,
+        "text",
+        #string
+            \\7 7
+            \\3
+    );
+    paragraph(
+        75,
+        #string,oneline
+            \\Because the scan happens before any expression is evaluated, the precedence level in
+            \\`#operator(left, 17)` must be an integer literal; a named constant is not read there:
+    );
+    code_block(
+        76,
+        "glosso",
+        #string
+            \\// level.glo
+            \\// Does not compile
+            \\LEVEL :: 17;
+            \\
+            \\Distance :: typeclass(T: type) {
+            \\    '<->' :: (a: T, b: T) -> T #operator(left, LEVEL);
+            \\}
+    );
+    code_block(
+        77,
+        "text",
+        #string
+            \\error: unexpected token 'LEVEL'
+            \\  --> level.glo:6:48
+            \\  |
+            \\6 |     '<->' :: (a: T, b: T) -> T #operator(left, LEVEL);
+            \\  |                                                ^^^^^
+    );
+    paragraph(
+        78,
+        #string,oneline
+            \\An operator cannot be declared inside a module-level `#if` either, since the table is
+            \\built before such a condition is decided:
+    );
+    code_block(
+        79,
+        "glosso",
+        #string
+            \\// in_if.glo
+            \\// Does not compile
+            \\#if OUT.os == .Linux {
+            \\    Distance :: typeclass(T: type) {
+            \\        '<->' :: (a: T, b: T) -> T #operator(left, 17);
+            \\    }
+            \\}
+    );
+    code_block(
+        80,
+        "text",
+        #string
+            \\error: custom operator declarations must be outside module #if blocks
+            \\  --> in_if.glo:5:9
+            \\  |
+            \\5 |         '<->' :: (a: T, b: T) -> T #operator(left, 17);
+            \\  |         ^^^^^
+    );
+    subheading(81, "Operators from other modules");
+    paragraph(
+        82,
+        #string,oneline
+            \\An import brings a module's public operators into the importing module's table, so
+            \\they can be written between operands there. Take this module:
+    );
+    code_block(
+        83,
+        "glosso",
+        #string
+            \\// distance.glo
+            \\#enable(public);
+            \\
+            \\Distance :: typeclass(T: type) {
+            \\    '<->' :: (a: T, b: T) -> T #operator(left, 17);
+            \\}
+            \\
+            \\s64 ::: instance Distance {
+            \\    '<->' :: (a: s64, b: s64) -> s64 {
+            \\        if a > b return a - b;
+            \\        return b - a;
+            \\    }
+            \\}
+    );
+    paragraph(
+        84,
+        #string,oneline
+            \\`#import "distance.glo";` makes `<->` usable, and so does an import list that names
+            \\the operator by its quoted name:
+    );
+    code_block(
+        85,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\#import "distance.glo" { '<->' };
+            \\
+            \\main :: () {
+            \\    print("{}\n", 3 <-> 10);
+            \\}
+    );
+    code_block(
+        86,
+        "text",
+        #string
+            \\7
+    );
+    paragraph(
+        87,
+        #string,oneline
+            \\A namespace import, `D :: #import "distance.glo";`, adds no operators to the table.
+            \\The operator can then only be called by its qualified quoted name, `D.'<->'(3, 10)`;
+            \\written between operands, it is not a token the parser knows:
+    );
+    code_block(
+        88,
+        "glosso",
+        #string
+            \\// infix.glo
+            \\// Does not compile
+            \\#import "Io";
+            \\D :: #import "distance.glo";
+            \\
+            \\main :: () {
+            \\    print("{}\n", 3 <-> 10);
+            \\}
+    );
+    code_block(
+        89,
+        "text",
+        #string
+            \\error: unexpected token '<->'
+            \\  --> infix.glo:7:21
+            \\  |
+            \\7 |     print("{}\n", 3 <-> 10);
+            \\  |                     ^^^
+    );
+}
+
+render_section_28 :: () {
+    paragraph(
+        0,
+        #string,oneline
+            \\This chapter describes how integers and floating-point numbers are written and which
+            \\values the literals stand for. It assumes "Source Text and Comments". How a literal
+            \\takes its type from the place where it is used is described in "Literal Typing", and
+            \\the number types themselves in "Integers" and "Floating-Point and Complex Numbers".
+    );
+    subheading(1, "Decimal integers");
+    paragraph(
+        2,
+        #string,oneline
+            \\A decimal integer literal is a run of the ASCII digits `0` to `9`; a digit of another
+            \\script in it is an error, `number literals must use ASCII digits`. Leading zeros are
+            \\allowed and change nothing: `007` is 7. A literal has no sign; `-5` is the prefix
+            \\operator `-` applied to the literal `5`. A literal has no type suffix either: `10u8`
+            \\is the literal `10` followed by the name `u8`, an error (`unexpected token 'u8'`). The
+            \\type comes from the context instead, as in `x : u8 = 10;` or `cast(u8) 10`.
+    );
+    subheading(3, "Integers in other bases");
+    paragraph(
+        4,
+        #string,oneline
+            \\A based literal is the base, written in decimal from 2 to 36, then `#`, then the
+            \\digits: `16#ff`, `2#1010`, `8#755`, `36#zz`. The digits above 9 are the letters `a` to
+            \\`z`, in either case, so `16#FF` and `16#ff` are the same number. Every digit must be
+            \\less than the base.
+    );
+    code_block(
+        5,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\
+            \\main :: () {
+            \\    print("{} {} {}\n", 1_000_000, 007, 0);
+            \\    print("{} {} {}\n", 16#ff, 16#FF, 2#1010_0101);
+            \\    print("{} {} {}\n", 8#755, 36#zz, 3#12);
+            \\    print("{}\n", 16#dead_beef);
+            \\}
+    );
+    code_block(
+        6,
+        "text",
+        #string
+            \\1000000 7 0
+            \\255 255 165
+            \\493 1295 5
+            \\3735928559
+    );
+    paragraph(
+        7,
+        #string,oneline
+            \\There are no `0x`, `0b` or `0o` prefixes. The first two give an error that names the
+            \\form to use; `0o7` reads as the number `0` followed by the name `o7`, an error
+            \\(`unexpected token 'o7'`).
+    );
+    code_block(
+        8,
+        "glosso",
+        #string
+            \\// hex.glo
+            \\// Does not compile
+            \\main :: () {
+            \\    mask := 0xff;
+            \\}
+    );
+    code_block(
+        9,
+        "text",
+        #string
+            \\error: legacy '0x' integer literals are not supported; use '16#digits'
+            \\  --> hex.glo:4:13
+            \\  |
+            \\4 |     mask := 0xff;
+            \\  |             ^^^^
+    );
+    paragraph(
+        10,
+        #string,oneline
+            \\The other mistakes in a based literal:
+    );
+    table_header(11, "Written   —   Error");
+    table_row(12, "`1#1`, `37#z`   |   `integer literal base must be between 2 and 36, got 1` (`got 37`)");
+    table_row(13, "`2#102`   |   `digit '2' is not valid for base 2`");
+    table_row(14, "`16#`   |   `base-16 integer literal needs at least one digit`");
+    table_row(15, "`0b101`   |   `legacy '0b' integer literals are not supported; use '2#digits'`");
+    subheading(16, "Digit separators");
+    paragraph(
+        17,
+        #string,oneline
+            \\An underscore may stand between two digits to group them, in any kind of literal:
+            \\`1_000_000`, `16#dead_beef`, `2#1010_0101`, `1_234.5_6`. It may not begin or end a
+            \\group of digits or stand next to another underscore. Each part of a literal is checked
+            \\on its own, and the message names the part:
+    );
+    table_header(18, "Written   —   Error");
+    table_row(19, "`1__000`, `1_`   |   `invalid '_' separator in number literal`");
+    table_row(20, "`16#_ff`, `16#ff_`   |   `invalid '_' separator in base integer literal`");
+    table_row(21, "`1.5_`   |   `invalid '_' separator in fractional literal`");
+    table_row(22, "`1e_5`   |   `invalid '_' separator in scientific exponent`");
+    code_block(
+        23,
+        "glosso",
+        #string
+            \\// separator.glo
+            \\// Does not compile
+            \\main :: () {
+            \\    limit := 1_000_;
+            \\}
+    );
+    code_block(
+        24,
+        "text",
+        #string
+            \\error: invalid '_' separator in number literal
+            \\  --> separator.glo:4:14
+            \\  |
+            \\4 |     limit := 1_000_;
+            \\  |              ^^^^^^
+    );
+    paragraph(
+        25,
+        #string,oneline
+            \\A word that begins with `_` is a name, never a number: `_1000` is a name.
+    );
+    subheading(26, "Integer values");
+    paragraph(
+        27,
+        #string,oneline
+            \\A decimal literal stands for its exact value, however many digits it has. Where it
+            \\meets a type, the value must be in that type's range; it is never wrapped or cut down:
+    );
+    code_block(
+        28,
+        "glosso",
+        #string
+            \\// fit.glo
+            \\// Does not compile
+            \\main :: () {
+            \\    lowest : s8 = -128;
+            \\    level : s8 = 200;
+            \\}
+    );
+    code_block(
+        29,
+        "text",
+        #string
+            \\error: 200 does not fit s8, whose range is -128..=127
+            \\  --> fit.glo:5:18
+            \\  |
+            \\5 |     level : s8 = 200;
+            \\  |                  ^^^
+    );
+    paragraph(
+        30,
+        #string,oneline
+            \\The sign is not part of the literal, but the check sees the whole constant: `-128`
+            \\fits `s8`, and `u8` rejects `-1` with `-1 does not fit u8, whose range is 0..=255`.
+            \\When nothing gives a literal a type, it is an `ssize`. A literal too large for `ssize`
+            \\takes a wider signed type, here `s128` ("Literal Typing" gives the exact rule):
+    );
+    code_block(
+        31,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\#import "Meta";
+            \\
+            \\main :: () {
+            \\    small := 1;
+            \\    large := 9_223_372_036_854_775_808;
+            \\    print("{} {}\n", type_name(type_of(small)), type_name(type_of(large)));
+            \\}
+    );
+    code_block(
+        32,
+        "text",
+        #string
+            \\ssize s128
+    );
+    subheading(33, "Based literals are bit patterns");
+    paragraph(
+        34,
+        #string,oneline
+            \\A based literal names a pattern of bits rather than a magnitude. Given a type, it fits
+            \\when it fits the type's width, and its bits are then read the way the type reads them.
+            \\In a signed type, a pattern with the top bit set is negative:
+    );
+    code_block(
+        35,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\
+            \\main :: () {
+            \\    all_ones : s8 = 16#ff;
+            \\    top_bit : s8 = 16#80;
+            \\    byte : u8 = 16#ff;
+            \\    mask : s32 = 2#1111_1111_1111_1111_1111_1111_1111_1111;
+            \\    print("{} {} {} {}\n", all_ones, top_bit, byte, mask);
+            \\}
+    );
+    code_block(
+        36,
+        "text",
+        #string
+            \\-1 -128 255 -1
+    );
+    paragraph(
+        37,
+        #string,oneline
+            \\A pattern wider than the type is an error, and a note gives the reason:
+    );
+    code_block(
+        38,
+        "glosso",
+        #string
+            \\// wide_pattern.glo
+            \\// Does not compile
+            \\main :: () {
+            \\    flags : s8 = 16#1ff;
+            \\}
+    );
+    code_block(
+        39,
+        "text",
+        #string
+            \\error: 511 does not fit s8, whose range is -128..=127
+            \\  --> wide_pattern.glo:4:18
+            \\  |
+            \\4 |     flags : s8 = 16#1ff;
+            \\  |                  ^^^^^^
+            \\note: a based literal is a bit pattern, so it may use every bit of s8 - this one is wider than that
+    );
+    paragraph(
+        40,
+        #string,oneline
+            \\Only the literal itself is read as a bit pattern. A `-` in front of it, or any other
+            \\arithmetic, gives an ordinary number, which must fit by value: `-16#ff` is -255 and
+            \\does not fit `s8`, and `-16#8000_0000_0000_0000` is the smallest `s64`. A based literal
+            \\that nothing gives a type is its magnitude: `x := 16#ffff_ffff_ffff_ffff;` makes `x`
+            \\the `s128` value 18446744073709551615.
+    );
+    subheading(41, "Very wide integers");
+    paragraph(
+        42,
+        #string,oneline
+            \\Integer types go up to 65535 bits (see "Integers"), and a decimal literal may have as
+            \\many digits as such a type needs. A based literal is limited to 128 bits, even when its
+            \\type is wider; write a wider value in decimal or compute it, as in `1 << 130`.
+    );
+    code_block(
+        43,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\
+            \\main :: () {
+            \\    big : u192 = 1_000_000_000_000_000_000_000_000_000_000_000_000_000;
+            \\    print("{}\n", big + 1);
+            \\}
+    );
+    code_block(
+        44,
+        "text",
+        #string
+            \\1000000000000000000000000000000000000001
+    );
+    code_block(
+        45,
+        "glosso",
+        #string
+            \\// based_wide.glo
+            \\// Does not compile
+            \\main :: () {
+            \\    big : u192 = 16#1_0000_0000_0000_0000_0000_0000_0000_0000;
+            \\}
+    );
+    code_block(
+        46,
+        "text",
+        #string
+            \\error: base-16 integer literal does not fit in 128 bits
+            \\  --> based_wide.glo:4:18
+            \\  |
+            \\4 |     big : u192 = 16#1_0000_0000_0000_0000_0000_0000_0000_0000;
+            \\  |                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    );
+    subheading(47, "Floating-point literals");
+    paragraph(
+        48,
+        #string,oneline
+            \\A floating-point literal has a fraction, an exponent, or both. A fraction is `.`
+            \\followed by at least one digit. An exponent is `e` or `E`, an optional sign and at
+            \\least one digit, and it may follow the integer digits directly: `1.25`, `0.001`, `1e3`,
+            \\`2.5E-3`, `6.02e+23`. Separators may group the digits of each part. There are no
+            \\hexadecimal float literals, no suffixes, and no literals for infinity or NaN.
+    );
+    code_block(
+        49,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\
+            \\main :: () {
+            \\    print("{} {} {}\n", 1.25, 1_234.5_6, 0.001);
+            \\    print("{} {} {}\n", 1e3, 2.5E-3, 6.02e+23);
+            \\    print("{} {}\n", 1_0e1_0, 007.5);
+            \\}
+    );
+    code_block(
+        50,
+        "text",
+        #string
+            \\1.25 1234.56 1.0e-3
+            \\1000.0 2.5e-3 6.02e23
+            \\1.0e11 7.5
+    );
+    paragraph(
+        51,
+        #string,oneline
+            \\`print` shows a float with the fewest digits that read back as the same value, and
+            \\with an exponent when the value is very small or very large (see "Floating-Point and
+            \\Complex Numbers"). These spellings are floats in some other languages, but not here:
+    );
+    table_header(52, "Written   —   Read as");
+    table_row(53, "`.5`   |   `.` and `5`, an error: `unexpected token '5'`; write `0.5`");
+    table_row(54, "`1.`   |   `float literal '1.' needs a digit after the '.'; write '1.0'`");
+    table_row(55, "`1.e3`   |   the member `e3` of `1`: `member of non-struct`");
+    table_row(56, "`1.5e`, `1e+`   |   `scientific number literal needs exponent digits after 'e' or 'E'`");
+    table_row(57, "`16#1.5`   |   the integer `16#1` and a member `5`: `member of non-struct`");
+    table_row(58, "`1.5f`   |   `1.5` and the name `f`: `unexpected token 'f'`");
+    paragraph(
+        59,
+        #string,oneline
+            \\Directly after a member-access `.`, digits are a tuple index, never a fraction:
+            \\`t.1.0` is element 0 of element 1 of `t`.
+    );
+    code_block(
+        60,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\
+            \\main :: () {
+            \\    t := .(1, .(2, 3));
+            \\    print("{} {}\n", t.1.0, t.1.1);
+            \\}
+    );
+    code_block(
+        61,
+        "text",
+        #string
+            \\2 3
+    );
+    subheading(62, "Float values and their types");
+    paragraph(
+        63,
+        #string,oneline
+            \\A float literal that nothing gives a type is an `f64`. A float literal never becomes
+            \\an integer, even when its value is whole; an integer literal can become a float, as in
+            \\`c : f64 = 3;`, which is 3.0.
+    );
+    code_block(
+        64,
+        "glosso",
+        #string
+            \\// to_int.glo
+            \\// Does not compile
+            \\main :: () {
+            \\    count : s64 = 2.0;
+            \\}
+    );
+    code_block(
+        65,
+        "text",
+        #string
+            \\error: cannot implicitly convert comptime_float to s64
+            \\  --> to_int.glo:4:19
+            \\  |
+            \\4 |     count : s64 = 2.0;
+            \\  |                   ^^^
+    );
+    paragraph(
+        66,
+        #string,oneline
+            \\Every float literal is first read as an `f64`. Given `f16` or `f32`, its decimal digits
+            \\are rounded once more, directly to that format. Given `f80` or `f128`, its value is the
+            \\`f64` reading, so digits beyond the precision of `f64` are lost:
+    );
+    code_block(
+        67,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\
+            \\main :: () {
+            \\    a : f128 = 1.0000000000000000001;
+            \\    b : f32 = 16777217.0;
+            \\    c : f16 = 0.1;
+            \\    print("{} {} {}\n", a == 1.0, b, c);
+            \\}
+    );
+    code_block(
+        68,
+        "text",
+        #string
+            \\true 1.6777216e7 0.1
+    );
+    paragraph(
+        69,
+        #string,oneline
+            \\16777217 needs 25 bits of precision and `f32` has 24, so the literal becomes the
+            \\nearest `f32`. A literal outside the range of `f64`, or a nonzero literal that rounds
+            \\to zero there, is rejected as soon as it is read, whatever type it is given:
+    );
+    code_block(
+        70,
+        "glosso",
+        #string
+            \\// huge.glo
+            \\// Does not compile
+            \\main :: () {
+            \\    x : f128 = 1e400;
+            \\}
+    );
+    code_block(
+        71,
+        "text",
+        #string
+            \\error: float literal '1e400' is out of range for f64; float literals are read as f64 values, including those given an f80 or f128 type
+            \\  --> huge.glo:4:16
+            \\  |
+            \\4 |     x : f128 = 1e400;
+            \\  |                ^^^^^
+    );
+    paragraph(
+        72,
+        #string,oneline
+            \\For `f16` and `f32` the range is also checked against the type, and a note gives the
+            \\limit. A nonzero literal that rounds to zero in `f16` is out of range as well, with the
+            \\note `the smallest positive f16 is 5.96e-8, and this literal rounds to zero`, and an
+            \\integer literal that is too large gets `70000 does not fit f16, whose largest finite
+            \\value is 65504`.
+    );
+    code_block(
+        73,
+        "glosso",
+        #string
+            \\// half.glo
+            \\// Does not compile
+            \\main :: () {
+            \\    big : f16 = 100000.0;
+            \\}
+    );
+    code_block(
+        74,
+        "text",
+        #string
+            \\error: float literal '100000.0' is out of range for f16
+            \\  --> half.glo:4:17
+            \\  |
+            \\4 |     big : f16 = 100000.0;
+            \\  |                 ^^^^^^^^
+            \\note: the largest finite f16 is 65504
+    );
+    paragraph(
+        75,
+        #string,oneline
+            \\A float literal given a complex type is a complex number with that real part and a zero
+            \\imaginary part. The range check then names the parts, as in `float literal '1e40' is
+            \\out of range for the f32 parts of c64`. Printing a complex number needs `Math/Complex`:
+    );
+    code_block(
+        76,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\#import "Math/Complex";
+            \\
+            \\main :: () {
+            \\    z : c64 = 1.5;
+            \\    print("{}\n", z);
+            \\}
+    );
+    code_block(
+        77,
+        "text",
+        #string
+            \\(1.5, 0.0)
+    );
+    paragraph(
+        78,
+        #string,oneline
+            \\There is no literal for infinity or NaN, and `-0.0` is the prefix `-` applied to `0.0`,
+            \\which gives negative zero. `Math/Core` has `positive_infinity()`,
+            \\`negative_infinity()`, `quiet_nan()` and `negative_zero()`, and `f64.from_bits` makes
+            \\any value from its bits:
+    );
+    code_block(
+        79,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\#import "Math/Core";
+            \\
+            \\main :: () {
+            \\    print("{} {}\n", positive_infinity(), quiet_nan());
+            \\    print("{} {}\n", -0.0, f64.from_bits(16#3ff8_0000_0000_0000));
+            \\}
+    );
+    code_block(
+        80,
+        "text",
+        #string
+            \\Infinity NaN
+            \\-0.0 1.5
+    );
+}
+
+render_section_29 :: () {
+    paragraph(
+        0,
+        #string,oneline
+            \\This chapter describes how text is written in a program: quoted string literals and
+            \\their escape sequences, the `c` and `b` prefixes, `#string` blocks, and `#char`
+            \\character literals. It assumes "Source Text and Comments". The text types themselves
+            \\are described in "Text Types: `str`, `cstr`, and UTF-16", and `rune` in "`bool`,
+            \\`rune`, and Conditions".
+    );
+    subheading(1, "Quoted strings");
+    paragraph(
+        2,
+        #string,oneline
+            \\A string literal is text between double quotes. Its value is a `str`, a view of UTF-8
+            \\bytes in static storage, unless the place where it is used asks for another text type.
+            \\The same literal is then encoded for that type: a `cstr` gets the UTF-8 bytes and a
+            \\terminating zero, a `string16` the UTF-16 code units, and a `cstring16` the code units
+            \\and a terminating zero. `.count` counts the bytes or code units without the terminator:
+    );
+    code_block(
+        3,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\#import "Meta";
+            \\
+            \\main :: () {
+            \\    a := "héllo";
+            \\    b : cstr = "héllo";
+            \\    c : string16 = "héllo";
+            \\    d : cstring16 = "héllo";
+            \\    print("{} {} {} {}\n", a.count, b.count, c.count, d.count);
+            \\    print("{}\n", type_name(type_of(a)));
+            \\}
+    );
+    code_block(
+        4,
+        "text",
+        #string
+            \\6 6 5 5
+            \\str
+    );
+    paragraph(
+        5,
+        #string,oneline
+            \\`é` takes two bytes in UTF-8 and one code unit in UTF-16. A literal may contain line
+            \\breaks and tabs as written. A backslash at the end of a line inside a literal stands for
+            \\the line break as well, so the two literals below are equal. Either way the line break
+            \\is stored as one line feed, whether the file has LF or CRLF line ends.
+    );
+    code_block(
+        6,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\
+            \\main :: () {
+            \\    poem := "roses are red,
+            \\violets are blue";
+            \\    same := "roses are red,\
+            \\violets are blue";
+            \\    print("{}\n", poem);
+            \\    print("{}\n", poem == same);
+            \\}
+    );
+    code_block(
+        7,
+        "text",
+        #string
+            \\roses are red,
+            \\violets are blue
+            \\true
+    );
+    paragraph(
+        8,
+        #string,oneline
+            \\A literal ends at the next double quote that no backslash escapes, wherever that is.
+            \\When there is none, the literal is reported at its opening quote:
+    );
+    code_block(
+        9,
+        "glosso",
+        #string
+            \\// open.glo
+            \\// Does not compile
+            \\#import "Io";
+            \\
+            \\main :: () {
+            \\    print("unfinished);
+            \\}
+    );
+    code_block(
+        10,
+        "text",
+        #string
+            \\error: unterminated string literal
+            \\  --> open.glo:6:11
+            \\  |
+            \\6 |     print("unfinished);
+            \\  |           ^^^^^^^^^^^^^
+    );
+    subheading(11, "Escape sequences");
+    paragraph(
+        12,
+        #string,oneline
+            \\A backslash begins an escape sequence. The set of escapes is closed: a backslash
+            \\followed by any other character is an error.
+    );
+    table_header(13, "Escape   —   Meaning");
+    table_row(
+        14,
+        #string
+            \\`\n` `\r` `\t`   |   line feed, carriage return, horizontal tab (U+000A, U+000D, U+0009)
+    );
+    table_row(
+        15,
+        #string
+            \\`\a` `\b` `\f` `\v`   |   bell, backspace, form feed, vertical tab (U+0007, U+0008, U+000C, U+000B)
+    );
+    table_row(
+        16,
+        #string
+            \\`\0`   |   the character U+0000
+    );
+    table_row(
+        17,
+        #string
+            \\`\\` `\"` `\'` `\?`   |   backslash, double quote, apostrophe, question mark
+    );
+    table_row(
+        18,
+        #string
+            \\`\xHH`   |   the character U+00HH, with exactly two hexadecimal digits
+    );
+    table_row(
+        19,
+        #string
+            \\`\u{H}` to `\u{HHHHHH}`   |   any Unicode scalar value, with one to six hexadecimal digits
+    );
+    table_row(
+        20,
+        #string
+            \\backslash at the end of a line   |   the line break
+    );
+    table_row(
+        21,
+        #string
+            \\`\%`   |   kept as written: the two characters backslash and percent sign
+    );
+    code_block(
+        22,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\
+            \\main :: () {
+            \\    controls := "\a\b\f\n\r\t\v\0";
+            \\    for i: 0..controls.count print("{},", controls[i]);
+            \\    print("\n");
+            \\    print("[\\] [\"] [\'] [\?] [\x41] [\u{3bb}] [\u{1F600}]\n");
+            \\    high := "\xff";
+            \\    print("{} bytes: {} {}\n", high.count, high[0], high[1]);
+            \\}
+    );
+    code_block(
+        23,
+        "text",
+        #string
+            \\7,8,12,10,13,9,11,0,
+            \\[\] ["] ['] [?] [A] [λ] [😀]
+            \\2 bytes: 195 191
+    );
+    paragraph(
+        24,
+        #string,oneline
+            \\`\x` names a code point, not a byte: `"\xff"` is the character U+00FF, which takes two
+            \\bytes in a `str`. A byte string, described below, holds single bytes. `\%` is accepted
+            \\and kept as written; it means nothing more.
+    );
+    paragraph(
+        25,
+        #string,oneline
+            \\An invalid escape is found while the file is read, and the message points at it. A
+            \\Windows path is a common way to write one by accident:
+    );
+    code_block(
+        26,
+        "glosso",
+        #string
+            \\// path.glo
+            \\// Does not compile
+            \\#import "Io";
+            \\
+            \\main :: () {
+            \\    folder := "C:\Users\ada";
+            \\    print("{}\n", folder);
+            \\}
+    );
+    code_block(
+        27,
+        "text",
+        #string
+            \\error: unknown string escape '\U'
+            \\  --> path.glo:6:15
+            \\  |
+            \\6 |     folder := "C:\Users\ada";
+            \\  |               ^^^^^
+    );
+    paragraph(
+        28,
+        #string,oneline
+            \\Write such a path with `\\` between its parts. The other escape errors are these; in
+            \\a literal that spans lines, each is reported on the line of its escape:
+    );
+    table_header(29, "Written   —   Error");
+    table_row(
+        30,
+        #string
+            \\`"\xA"`   |   `\x escape needs exactly two hexadecimal digits`
+    );
+    table_row(
+        31,
+        #string
+            \\`"\u41"`   |   `\u escape must use \u{hex-digits}`
+    );
+    table_row(
+        32,
+        #string
+            \\`"\u{}"`, `"\u{41"`   |   `\u escape needs hexadecimal digits and a closing '}'`
+    );
+    table_row(
+        33,
+        #string
+            \\`"\u{12g}"`   |   `\u escape contains a non-hexadecimal digit`
+    );
+    table_row(
+        34,
+        #string
+            \\`"\u{1234567}"`   |   `\u escape may contain at most six hexadecimal digits`
+    );
+    table_row(
+        35,
+        #string
+            \\`"\u{d800}"`, `"\u{110000}"`   |   `\u escape is not a Unicode scalar value`
+    );
+    subheading(36, "C strings and byte strings");
+    paragraph(
+        37,
+        #string,oneline
+            \\A `c` directly in front of the opening quote makes a `cstr` literal, whatever the
+            \\context: the UTF-8 text and a terminating zero, in static storage. It converts to the
+            \\pointer `[*]const u8` that C functions take, but never to a `string16` (`got cstr,
+            \\expected string16`).
+    );
+    paragraph(
+        38,
+        #string,oneline
+            \\A `b` in front of the quote makes a byte string: a fixed array `[N]u8` with no
+            \\terminator. Text and `\u` escapes are stored as UTF-8, and each `\xHH` is the single
+            \\byte HH. The array is an ordinary value: a variable that holds it can be changed, and
+            \\`[_]u8` takes its length from the literal. A declared length that does not match is an
+            \\error, as in `fixed array literal has 4 element(s), expected 3`.
+    );
+    code_block(
+        39,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\#import "Meta";
+            \\
+            \\main :: () {
+            \\    title := c"window";
+            \\    print("{} {} {}\n", title, title.count, type_name(type_of(title)));
+            \\    bytes := b"A\xff\u{e9}";
+            \\    print("{}: ", type_name(type_of(bytes)));
+            \\    print("{} {} {} {}\n", bytes[0], bytes[1], bytes[2], bytes[3]);
+            \\    magic : [_]u8 = b"\x89PNG";
+            \\    magic[0] = 0;
+            \\    print("{} {}\n", magic.count, magic[0]);
+            \\}
+    );
+    code_block(
+        40,
+        "text",
+        #string
+            \\window 6 cstr
+            \\[4]u8: 65 255 195 169
+            \\4 0
+    );
+    paragraph(
+        41,
+        #string,oneline
+            \\Like any fixed array, a byte string is not a view by itself. Where a `[]u8` is expected,
+            \\pass `&magic` or `magic[..]`:
+    );
+    code_block(
+        42,
+        "glosso",
+        #string
+            \\// view.glo
+            \\// Does not compile
+            \\main :: () {
+            \\    magic := b"\x89PNG";
+            \\    bytes : []u8 = magic;
+            \\}
+    );
+    code_block(
+        43,
+        "text",
+        #string
+            \\error: got [4]u8, expected []u8
+            \\  --> view.glo:5:20
+            \\  |
+            \\5 |     bytes : []u8 = magic;
+            \\  |                    ^^^^^
+            \\help: a fixed array is not a view by itself; write &magic or magic[..] for a view of its elements
+    );
+    paragraph(
+        44,
+        #string,oneline
+            \\The prefix is exactly one lowercase `c` or `b` touching the quote. `C"x"`, `c "x"` and
+            \\`cb"x"` are a name followed by a string literal, and fail with `unexpected token
+            \\'"x"'`.
+    );
+    subheading(45, "Joining strings");
+    paragraph(
+        46,
+        #string,oneline
+            \\`+` joins strings whose values are known while compiling: literals, constants and
+            \\`#string` blocks. The result is a constant string.
+    );
+    code_block(
+        47,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\
+            \\NAME :: "glosso";
+            \\GREETING :: "hello, " + NAME + "!";
+            \\
+            \\main :: () {
+            \\    print("{}\n", GREETING);
+            \\}
+    );
+    code_block(
+        48,
+        "text",
+        #string
+            \\hello, glosso!
+    );
+    paragraph(
+        49,
+        #string,oneline
+            \\Two literals written next to each other are not joined:
+    );
+    code_block(
+        50,
+        "glosso",
+        #string
+            \\// adjacent.glo
+            \\// Does not compile
+            \\#import "Io";
+            \\
+            \\main :: () {
+            \\    print("hello, " "world\n");
+            \\}
+    );
+    code_block(
+        51,
+        "text",
+        #string
+            \\error: unexpected token '"world\n"'
+            \\  --> adjacent.glo:6:21
+            \\  |
+            \\6 |     print("hello, " "world\n");
+            \\  |                     ^^^^^^^^^
+    );
+    paragraph(
+        52,
+        #string,oneline
+            \\`+` and `+=` do not join strings at run time. Build such a string with
+            \\`String_Builder` or `format` (see "Working with Text"):
+    );
+    code_block(
+        53,
+        "glosso",
+        #string
+            \\// runtime.glo
+            \\// Does not compile
+            \\main :: () {
+            \\    name := "ada";
+            \\    greeting := "hello, " + name;
+            \\}
+    );
+    code_block(
+        54,
+        "text",
+        #string
+            \\error: string concatenation with '+' requires constant strings; use String_Builder at runtime
+            \\  --> runtime.glo:5:27
+            \\  |
+            \\5 |     greeting := "hello, " + name;
+            \\  |                           ^
+    );
+    subheading(55, "Block strings: `#string`");
+    paragraph(
+        56,
+        #string,oneline
+            \\`#string` followed by lines that begin with `\\` is a string literal written over
+            \\several lines. Each `\\` line contributes the text after the marker, up to the end of
+            \\the line; indentation in front of the marker is ignored. The lines are joined with line
+            \\feeds, a marker alone makes an empty line, and no line feed follows the last line.
+            \\Nothing in the text is interpreted: quotes, backslashes and `//` stay as they are.
+    );
+    code_block(
+        57,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\
+            \\USAGE :: #string
+            \\    \\usage: tally [options] FILE
+            \\    \\
+            \\    \\  -c    count "lines" \t // as written
+            \\;
+            \\
+            \\main :: () {
+            \\    print("{}\n", USAGE);
+            \\    print("{}\n", USAGE.count);
+            \\}
+    );
+    code_block(
+        58,
+        "text",
+        #string
+            \\usage: tally [options] FILE
+            \\
+            \\  -c    count "lines" \t // as written
+            \\67
+    );
+    paragraph(
+        59,
+        #string,oneline
+            \\The block is the run of `\\` lines after `#string`. Blank lines and comments between
+            \\them do not end it; any other token does. Since a `\\` line runs to the end of its
+            \\line, whatever follows the block, such as `;`, `)` or `,`, goes on a later line:
+    );
+    code_block(
+        60,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\
+            \\main :: () {
+            \\    query := #string
+            \\        \\SELECT name
+            \\        // a comment between the lines does not end the block
+            \\        \\FROM people
+            \\
+            \\        \\WHERE age > 30
+            \\    ;
+            \\    print("[{}]\n", query);
+            \\}
+    );
+    code_block(
+        61,
+        "text",
+        #string
+            \\[SELECT name
+            \\FROM people
+            \\WHERE age > 30]
+    );
+    code_block(
+        62,
+        "glosso",
+        #string
+            \\// same_line.glo
+            \\// Does not compile
+            \\LINE :: #string \\text;
+    );
+    code_block(
+        63,
+        "text",
+        #string
+            \\error: declaration must end with ';'
+            \\  --> same_line.glo:3:24
+            \\  |
+            \\3 | LINE :: #string \\text;
+            \\  |                        ^
+    );
+    paragraph(
+        64,
+        #string,oneline
+            \\A `#string` block stands wherever a quoted literal can: as a constant, as an argument,
+            \\as the format string of `print`, and as a `cstr` or a `string16` when the context asks
+            \\for one. Only `#string` and `#asm` read `\\` lines (see "Inline Assembly"); anywhere
+            \\else a `\\` line is an error, `unexpected token '\\line one'`.
+    );
+    code_block(
+        65,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\
+            \\main :: () {
+            \\    label : cstr = #string
+            \\        \\two
+            \\        \\lines
+            \\    ;
+            \\    print(#string
+            \\        \\{} has {} bytes
+            \\        \\
+            \\    , "label", label.count);
+            \\}
+    );
+    code_block(
+        66,
+        "text",
+        #string
+            \\label has 9 bytes
+    );
+    subheading(67, "Block string modifiers");
+    paragraph(
+        68,
+        #string,oneline
+            \\Two modifiers change how the lines become text. They follow `#string` after commas, in
+            \\either order: `#string,oneline`, `#string,escape`, `#string,oneline,escape`. With both,
+            \\the lines are first joined with spaces and the escapes are then decoded.
+    );
+    bullet(
+        69,
+        #string,oneline
+            \\`oneline` joins the lines with one space instead of a line feed, for prose that is too
+            \\long for one source line. An empty `\\` line still counts as a line, so it adds a second
+            \\space.
+    );
+    bullet(
+        70,
+        #string,oneline
+            \\`escape` decodes the escape sequences of quoted strings in the joined text. A backslash
+            \\at the end of a line is then the escape for the line break that follows, which keeps
+            \\it. With `oneline` that line break is a space, and a backslash in front of it is an
+            \\error, `unknown string escape '\ '`. A backslash at the end of the last line has
+            \\nothing to escape, `incomplete string escape`. An invalid escape is reported on its
+            \\own line.
+    );
+    code_block(
+        71,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\
+            \\SUMMARY :: #string,oneline
+            \\    \\A sentence that is too long
+            \\    \\for one source line.
+            \\;
+            \\
+            \\LEGEND :: #string,escape
+            \\    \\\u{2714} passed
+            \\    \\\u{2718} failed
+            \\;
+            \\
+            \\STATUS :: #string,oneline,escape
+            \\    \\Build finished \u{2014} 3 warnings,
+            \\    \\0 errors.
+            \\;
+            \\
+            \\main :: () {
+            \\    print("[{}]\n", SUMMARY);
+            \\    print("{}\n", LEGEND);
+            \\    print("[{}]\n", STATUS);
+            \\}
+    );
+    code_block(
+        72,
+        "text",
+        #string
+            \\[A sentence that is too long for one source line.]
+            \\✔ passed
+            \\✘ failed
+            \\[Build finished — 3 warnings, 0 errors.]
+    );
+    paragraph(
+        73,
+        #string,oneline
+            \\Any other modifier is an error that names the two, and so is a repeated one
+            \\(`duplicate #string modifier 'oneline'`). A `#string` with no lines after it is an
+            \\error too, `#string expects one or more '\\' lines`.
+    );
+    code_block(
+        74,
+        "glosso",
+        #string
+            \\// raw.glo
+            \\// Does not compile
+            \\PATTERN :: #string,raw
+            \\    \\[a-z]+
+            \\;
+    );
+    code_block(
+        75,
+        "text",
+        #string
+            \\error: unknown #string modifier 'raw'; expected 'oneline' or 'escape'
+            \\  --> raw.glo:3:20
+            \\  |
+            \\3 | PATTERN :: #string,raw
+            \\  |                    ^^^
+    );
+    subheading(76, "Character literals: `#char`");
+    paragraph(
+        77,
+        #string,oneline
+            \\`#char` followed by a quoted string of exactly one character is the number of that
+            \\character's code point. The compiler turns it into an integer token as it reads the
+            \\file. Spaces or tabs may separate `#char` from the quote. The literal adapts to the
+            \\type it is given, within limits that depend on the character:
+    );
+    table_header(78, "Character   —   Possible types   —   With no other type");
+    table_row(79, "ASCII, U+0000 to U+007F   |   `u8` `s8` `u16` `rune` `u32`   |   `u8`");
+    table_row(80, "U+0080 to U+FFFF   |   `u16` `rune` `u32`   |   `rune`");
+    table_row(81, "above U+FFFF   |   `rune` `u32`   |   `rune`");
+    code_block(
+        82,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\#import "Meta";
+            \\
+            \\main :: () {
+            \\    a := #char "A";
+            \\    l := #char "λ";
+            \\    print("{} {}\n", type_name(type_of(a)), type_name(type_of(l)));
+            \\    signed : s8 = #char "A";
+            \\    unit : u16 = #char "가";
+            \\    wide : u32 = #char "😀";
+            \\    print("{} {} {} {}\n", a, signed, unit, wide);
+            \\    digit := #char "7" - #char "0";
+            \\    print("{} {}\n", digit, a + 1);
+            \\}
+    );
+    code_block(
+        83,
+        "text",
+        #string
+            \\u8 rune
+            \\65 65 44032 128512
+            \\7 66
+    );
+    paragraph(
+        84,
+        #string,oneline
+            \\Arithmetic on `#char` literals is arithmetic on their numbers, which suits digit and
+            \\letter computations such as `#char "7" - #char "0"`. A type outside the list is an
+            \\error that names the possible ones. For a character above U+FFFF given `u16`, the
+            \\message adds that the character takes two UTF-16 code units.
+    );
+    code_block(
+        85,
+        "glosso",
+        #string
+            \\// byte.glo
+            \\// Does not compile
+            \\main :: () {
+            \\    letter : u8 = #char "λ";
+            \\}
+    );
+    code_block(
+        86,
+        "text",
+        #string
+            \\error: #char literal can infer only as u16, rune, or u32, not u8
+            \\  --> byte.glo:4:19
+            \\  |
+            \\4 |     letter : u8 = #char "λ";
+            \\  |                   ^^^^^^^^^
+    );
+    paragraph(
+        87,
+        #string,oneline
+            \\A constant defined as a `#char` keeps this flexibility, so one constant can initialize
+            \\a `u8`, a `u16`, a `rune` and a `u32`; a variable has the one type it got. Where
+            \\several types would fit, as with a typeclass that has instances for several of them, an
+            \\ASCII character takes the first of `u8`, `s8`, `rune`, `u32` and `u16` that the
+            \\context accepts, and any other character the first of `rune`, `u32` and `u16` (see
+            \\"Literal Typing").
+    );
+    code_block(
+        88,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\
+            \\COMMA :: #char ",";
+            \\
+            \\main :: () {
+            \\    b : u8 = COMMA;
+            \\    w : u16 = COMMA;
+            \\    r : rune = COMMA;
+            \\    n : u32 = COMMA;
+            \\    print("{} {} {c} {}\n", b, w, r, n);
+            \\}
+    );
+    code_block(
+        89,
+        "text",
+        #string
+            \\44 44 , 44
+    );
+    paragraph(
+        90,
+        #string,oneline
+            \\The escapes of quoted strings work in `#char` too, except `\%` and the backslash at
+            \\the end of a line. `\xHH` is the code point U+00HH, so `#char "\xff"` is a `rune`, not
+            \\the byte 255. A `#char` literal never spans lines. The mistakes and their messages:
+    );
+    table_header(91, "Written   —   Error");
+    table_row(
+        92,
+        #string
+            \\`#char "ab"`   |   `#char string literal must contain exactly one character`
+    );
+    table_row(
+        93,
+        #string
+            \\`#char ""`   |   `#char expects one character`
+    );
+    table_row(
+        94,
+        #string
+            \\`#char x`   |   `#char expects a string literal`
+    );
+    table_row(
+        95,
+        #string
+            \\`#char "\q"`, `#char "\%"`   |   `unknown #char escape '\q'` (`'\%'`)
+    );
+    table_row(
+        96,
+        #string
+            \\`#char "\x4"`   |   `#char \x escape needs exactly two hexadecimal digits`
+    );
+    table_row(
+        97,
+        #string
+            \\`#char "\u41"`   |   `#char \u escape needs \u{...} with one to six hexadecimal digits`
+    );
+    table_row(
+        98,
+        #string
+            \\a line break before the closing quote   |   `unterminated #char string literal; write a line break as \n`
+    );
+    table_row(
+        99,
+        #string
+            \\`c : s16 = #char "A";`   |   `#char literal can infer only as u8, s8, u16, rune, or u32, not s16`
+    );
+    subheading(100, "Bytes, runes and text");
+    paragraph(
+        101,
+        #string,oneline
+            \\There is no character type. A byte of UTF-8 text is a `u8`, and a Unicode scalar value
+            \\is a `rune`: 4 bytes, but not an integer. Runes compare with `==`, `<` and the other
+            \\comparisons, but they have no arithmetic and no implicit conversion to or from
+            \\integers; `cast(u32) r` and `cast(rune) n` convert (see "`bool`, `rune`, and
+            \\Conditions").
+    );
+    code_block(
+        102,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\
+            \\main :: () {
+            \\    r : rune = #char "a";
+            \\    next := cast(rune) (cast(u32) r + 1);
+            \\    print("{c} {}\n", next, next > r);
+            \\}
+    );
+    code_block(
+        103,
+        "text",
+        #string
+            \\b true
+    );
+    code_block(
+        104,
+        "glosso",
+        #string
+            \\// rune_math.glo
+            \\// Does not compile
+            \\main :: () {
+            \\    r : rune = #char "a";
+            \\    twice := r + r;
+            \\}
+    );
+    code_block(
+        105,
+        "text",
+        #string
+            \\error: no operator '+' for rune, rune
+            \\  --> rune_math.glo:5:16
+            \\  |
+            \\5 |     twice := r + r;
+            \\  |                ^
+    );
+    paragraph(
+        106,
+        #string,oneline
+            \\Indexing a `str` reads bytes, while a `for` loop over a `str` yields runes and counts
+            \\them in `it_index`. A `#char` compared with a byte or a rune takes that type. `{}`
+            \\prints a byte or a rune as a number, and `{c}` prints it as a character (see "Format
+            \\Strings").
+    );
+    code_block(
+        107,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\
+            \\main :: () {
+            \\    text := "Grüße";
+            \\    for r: text {
+            \\        if r == #char "ü" print("ü is rune {} of {} bytes\n", it_index, text.count);
+            \\    }
+            \\    print("{} {}\n", text[0] == #char "G", text[0]);
+            \\    r : rune = #char "λ";
+            \\    print("{} {c} {x}\n", r, r, cast(u32) r);
+            \\}
+    );
+    code_block(
+        108,
+        "text",
+        #string
+            \\ü is rune 2 of 7 bytes
+            \\true 71
+            \\955 λ 3bb
+    );
+    paragraph(
+        109,
+        #string,oneline
+            \\A character outside ASCII is never a byte, so a non-ASCII `#char` cannot be compared
+            \\with one:
+    );
+    code_block(
+        110,
+        "glosso",
+        #string
+            \\// byte_rune.glo
+            \\// Does not compile
+            \\main :: () {
+            \\    text := "café";
+            \\    last := text[3] == #char "é";
+            \\}
+    );
+    code_block(
+        111,
+        "text",
+        #string
+            \\error: no operator '==' for u8, rune
+            \\  --> byte_rune.glo:5:21
+            \\  |
+            \\5 |     last := text[3] == #char "é";
+            \\  |                     ^^
+    );
+}

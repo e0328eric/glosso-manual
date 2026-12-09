@@ -1,0 +1,3644 @@
+#import "Format";
+#import "String_Builder";
+#import "Math/Core";
+#import "clay_ui.glo";
+
+#enable(public);
+
+// Chapters 95-98: Part XII, Concurrency.
+
+render_section_95 :: () {
+    paragraph(
+        0,
+        #string,oneline
+            \\This chapter covers the ways a program starts threads and what each thread has
+            \\of its own. `spawn_owned` hands a value to a new thread and returns a task
+            \\whose `join` gives the result back; `thread_scope` runs a batch of tasks that
+            \\share one context and returns when all of them have finished; a `Thread_Pool`
+            \\keeps worker threads for many batches; `Thread.spawn` starts a raw thread with
+            \\a C-convention procedure and an unchecked pointer. The chapter also covers
+            \\`Thread_Error`, `yield_now` and `sleep_ms`, thread-local globals, the targets
+            \\that have no threads, and threads in code that runs at compile time. The types
+            \\through which threads share changing state (`Mutex`, `Atomic`, `Channel` and
+            \\the others) are the subject of "Synchronization", and the checks that make the
+            \\typed ways safe are explained in "`Send` and `Sync`". The chapter assumes
+            \\"`?T` and `E!T`", "Ownership and Release" and "Function Types, `#fn_ptr`, and
+            \\Lambdas".
+    );
+    subheading(1, "The thread modules");
+    paragraph(
+        2,
+        #string,oneline
+            \\The procedures and types of this chapter live in standard modules. `Send` and
+            \\`Sync` are part of the Prelude and need no import.
+    );
+    table_header(3, "Module   —   What it declares");
+    table_row(
+        4,
+        #string,oneline
+            \\`Thread`   |   `Thread`, `Thread_Proc`, `Thread_Error`, `Thread_Pool`,
+            \\`thread_scope`, `yield_now`, `sleep_ms`; the synchronized types `Mutex`,
+            \\`Guard`, `Condvar` and `Channel`; and, re-exported, `Atomic` and `Once`
+    );
+    table_row(5, "`Thread/Task`   |   `spawn_owned` and `Task`");
+    table_row(6, "`Thread/Shared`   |   `Shared` and `Shared_Guard`");
+    table_row(7, "`Thread/Atomic`, `Thread/Once`   |   `Atomic` and `Once` alone");
+    subheading(8, "`Thread_Error`");
+    paragraph(
+        9,
+        #string,oneline
+            \\Every operation of the thread modules that can fail returns a `Thread_Error!T`
+            \\(see "`?T` and `E!T`"). `Thread_Error` is an enum; its method `reason()`
+            \\returns a short description in lower case.
+    );
+    table_header(10, "Value   —   Reported when   —   `reason()`");
+    table_row(
+        11,
+        #string,oneline
+            \\`.Unsupported`   |   the target cannot perform the operation; on a target
+            \\without threads, a wait that only another thread could end   |   `thread
+            \\operation is unsupported`
+    );
+    table_row(
+        12,
+        #string,oneline
+            \\`.Invalid_Argument`   |   a handle names no thread, a thread count is
+            \\negative, or a pool has no task queue   |   `invalid thread argument`
+    );
+    table_row(
+        13,
+        #string,oneline
+            \\`.Spawn_Failed`   |   the operating system did not start a thread; every spawn
+            \\on a target without threads   |   `failed to spawn thread`
+    );
+    table_row(
+        14,
+        #string,oneline
+            \\`.Join_Failed`   |   never: a native join that fails stops the program
+            \\instead   |   `failed to join thread`
+    );
+    table_row(
+        15,
+        #string,oneline
+            \\`.Synchronization_Failed`   |   the shared state of a channel, pool or shared
+            \\cell could not be allocated, or the platform cannot detach a
+            \\thread   |   `thread synchronization failed`
+    );
+    table_row(16, "`.Closed`   |   a value was sent to a closed channel   |   `channel is closed`");
+    paragraph(
+        17,
+        #string,oneline
+            \\`main` can return `Thread_Error!void` and pass errors on with `?`. An error
+            \\that reaches the end of `main` is written to standard error as `thread error:`
+            \\followed by its reason, and the program exits with status 1 (see "What a
+            \\Program Is"). A zero `Task` names no thread, so joining one fails:
+    );
+    code_block(
+        18,
+        "glosso",
+        #string
+            \\// Exit: 1
+            \\#import "Io";
+            \\#import "Thread";
+            \\#import "Thread/Task";
+            \\
+            \\main :: () -> Thread_Error!void {
+            \\    print("joining a task that names no thread\n");
+            \\    zero: Task(s64);
+            \\    _ := zero.join()?;
+            \\    print("not reached\n");
+            \\    return .Ok;
+            \\}
+    );
+    code_block(
+        19,
+        "text",
+        #string
+            \\joining a task that names no thread
+    );
+    paragraph(
+        20,
+        #string,oneline
+            \\Standard error receives the line `thread error: invalid thread argument`.
+    );
+    subheading(21, "Typed tasks: `spawn_owned`");
+    paragraph(
+        22,
+        #string,oneline
+            \\`spawn_owned(value, entry)` starts a thread that runs `entry(value)` and
+            \\returns a `Task(R)`, where `R` is the result type of `entry`. `join` waits
+            \\until that thread has finished and returns `Thread_Error!R`: the value `entry`
+            \\returned.
+    );
+    code_block(
+        23,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\#import "Thread";
+            \\#import "Thread/Task";
+            \\
+            \\square :: (n: s64) -> s64 {
+            \\    return n * n;
+            \\}
+            \\
+            \\main :: () -> Thread_Error!void {
+            \\    first := spawn_owned(3, square)?;
+            \\    second := spawn_owned(4, square)?;
+            \\    a := first.join()?;
+            \\    b := second.join()?;
+            \\    print("{} + {} = {}\n", a, b, a + b);
+            \\    return .Ok;
+            \\}
+    );
+    code_block(
+        24,
+        "text",
+        #string
+            \\9 + 16 = 25
+    );
+    paragraph(
+        25,
+        #string,oneline
+            \\The declaration is `spawn_owned :: (value: $T, entry: (T) -> $R) ->
+            \\Thread_Error!Task(R) where Send(T) && Send(R)`. The entry is an ordinary
+            \\procedure, or a lambda without a capture list. The `where` clause has the
+            \\compiler check that both the value and the result may move to another thread
+            \\(see "`Send` and `Sync`"). The task's own state is allocated with the heap
+            \\allocator, whatever the caller's `context.allocator` is.
+    );
+    paragraph(
+        26,
+        #string,oneline
+            \\The task takes over the value. From the call on it belongs to the entry, which
+            \\releases it if it is an owner; if the thread cannot be started, `spawn_owned`
+            \\releases it before it returns `.Spawn_Failed`. An owned result belongs to the
+            \\thread that joins the task (see "Ownership and Release"):
+    );
+    code_block(
+        27,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\#import "Thread";
+            \\#import "Thread/Task";
+            \\
+            \\// The entry owns its input, so it releases it.
+            \\sum :: (values: [..]s64) -> s64 {
+            \\    defer values.free();
+            \\    total: s64 = 0;
+            \\    for v: values total += v;
+            \\    return total;
+            \\}
+            \\
+            \\// An owned result goes to the thread that joins.
+            \\countdown :: (from: s64) -> [..]s64 {
+            \\    out: [..]s64;
+            \\    for i: 0..from out.push(from - i);
+            \\    return out;
+            \\}
+            \\
+            \\main :: () -> Thread_Error!void {
+            \\    values: [..]s64;
+            \\    values.push(1, 2, 3, 4);
+            \\    adding := spawn_owned(values, sum)?;     // `values` now belongs to the task
+            \\    listing := spawn_owned(3, countdown)?;
+            \\    print("sum {}\n", adding.join()?);
+            \\    list := listing.join()?;
+            \\    defer list.free();
+            \\    print("countdown {}\n", list);
+            \\    return .Ok;
+            \\}
+    );
+    code_block(
+        28,
+        "text",
+        #string
+            \\sum 10
+            \\countdown [3, 2, 1]
+    );
+    paragraph(
+        29,
+        #string,oneline
+            \\An entry that returns nothing gives a `Task(void)`, whose `join` returns
+            \\`Thread_Error!void`. A `Task(R)` does not record the type of its input, so
+            \\tasks with different inputs and the same result type fit in one array:
+    );
+    code_block(
+        30,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\#import "Thread";
+            \\#import "Thread/Task";
+            \\
+            \\shout :: (word: str) {
+            \\    print("{}!\n", word);
+            \\}
+            \\
+            \\length :: (word: str) -> s64 {
+            \\    return word.count;
+            \\}
+            \\
+            \\double :: (n: s64) -> s64 {
+            \\    return n * 2;
+            \\}
+            \\
+            \\main :: () -> Thread_Error!void {
+            \\    t := spawn_owned("hello", shout)?;
+            \\    t.join()?;
+            \\
+            \\    tasks: [2]Task(s64);
+            \\    tasks[0] = spawn_owned("four", length)?;
+            \\    tasks[1] = spawn_owned(21, double)?;
+            \\    for i: 0..2 print("task {}: {}\n", i, tasks[i].join()?);
+            \\    return .Ok;
+            \\}
+    );
+    code_block(
+        31,
+        "text",
+        #string
+            \\hello!
+            \\task 0: 4
+            \\task 1: 42
+    );
+    paragraph(
+        32,
+        #string,oneline
+            \\Every task is completed exactly once, with `join` or with `free(&task)`:
+    );
+    bullet(
+        33,
+        #string,oneline
+            \\`free(&task)` waits for the thread like `join` and then releases a result that
+            \\nobody took.
+    );
+    bullet(
+        34,
+        #string,oneline
+            \\Completing a task empties the variable it was called on. A second `join`
+            \\reports `.Invalid_Argument`, and a later `free` does nothing, so `defer
+            \\free(&task)` stays correct after an explicit `join`.
+    );
+    bullet(
+        35,
+        #string,oneline
+            \\A zero `Task(R)`, a variable declared without a value, names no thread: `join`
+            \\reports `.Invalid_Argument`.
+    );
+    bullet(
+        36,
+        #string,oneline
+            \\Assignment copies a task, and the copy names the same thread. Complete only
+            \\one of the copies: completing the other as well would use the state that the
+            \\first completion released, and nothing detects that mistake.
+    );
+    code_block(
+        37,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\#import "Thread";
+            \\#import "Thread/Task";
+            \\
+            \\make :: (n: s64) -> [..]s64 {
+            \\    out: [..]s64;
+            \\    for i: 0..n out.push(i);
+            \\    print("made {}\n", out.count);
+            \\    return out;
+            \\}
+            \\
+            \\main :: () -> Thread_Error!void {
+            \\    unused := spawn_owned(5, make)?;
+            \\    free(&unused);                  // joins, then releases the result
+            \\    print("released\n");
+            \\
+            \\    task := spawn_owned(2, make)?;
+            \\    defer free(&task);              // does nothing after the join below
+            \\    list := task.join()?;
+            \\    defer list.free();
+            \\    print("{}\n", list);
+            \\    if task.join() == {
+            \\    case .Ok; print("joined twice?\n");
+            \\    case .Err(e); print("second join: {}\n", e);
+            \\    }
+            \\    return .Ok;
+            \\}
+    );
+    code_block(
+        38,
+        "text",
+        #string
+            \\made 5
+            \\released
+            \\made 2
+            \\[0, 1]
+            \\second join: Invalid_Argument
+    );
+    subheading(39, "Scoped tasks: `thread_scope`");
+    paragraph(
+        40,
+        #string,oneline
+            \\`thread_scope(&ctx, tasks)` runs a batch of tasks that share one context
+            \\value. It starts one thread per task, calls every task with a `*const C`
+            \\pointing at the context, and returns once all of them have returned, so the
+            \\context, a local of the caller, outlives every task. The declaration is
+            \\`thread_scope :: (ctx: *$C, tasks: []((*const C) -> void)) ->
+            \\Thread_Error!void where Sync(C)`.
+    );
+    paragraph(
+        41,
+        #string,oneline
+            \\The tasks see the context only through a const pointer. What they change
+            \\therefore lives in synchronized types inside it, such as an `Atomic` or a
+            \\`Mutex` (see "Synchronization"), and the compiler checks `Sync(C)`. The
+            \\calling thread waits inside `thread_scope` and does not touch the context
+            \\until the batch is over.
+    );
+    code_block(
+        42,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\#import "Thread";
+            \\
+            \\Tally :: struct {
+            \\    calls: Atomic(s64);
+            \\    total: Mutex(s64);
+            \\}
+            \\
+            \\add_ten :: (t: *const Tally) {
+            \\    _ := t.calls.fetch_add(1);
+            \\    #pattern .Ok(g) := t.total.lock() else { return; };
+            \\    defer g.unlock();
+            \\    g.data().* += 10;
+            \\}
+            \\
+            \\main :: () -> Thread_Error!void {
+            \\    tally: Tally;
+            \\    tasks: [3]((*const Tally) -> void) = .[add_ten, add_ten, add_ten];
+            \\    thread_scope(&tally, tasks[..])?;
+            \\    print("calls {} total {}\n", tally.calls.load(), tally.total.into_inner());
+            \\    return .Ok;
+            \\}
+    );
+    code_block(
+        43,
+        "text",
+        #string
+            \\calls 3 total 30
+    );
+    paragraph(
+        44,
+        #string,oneline
+            \\A task can be a lambda without a capture list; data reaches the tasks through
+            \\the context. An empty batch starts no thread and returns `.Ok`.
+    );
+    code_block(
+        45,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\#import "Thread";
+            \\
+            \\Tally :: struct {
+            \\    calls: Atomic(s64);
+            \\}
+            \\
+            \\main :: () -> Thread_Error!void {
+            \\    tally: Tally;
+            \\    tasks: [2]((*const Tally) -> void) = .[
+            \\        |t| { _ := t.calls.fetch_add(1); },
+            \\        |t| { _ := t.calls.fetch_add(100); },
+            \\    ];
+            \\    thread_scope(&tally, tasks[..])?;
+            \\    print("calls {}\n", tally.calls.load());
+            \\    none: [0]((*const Tally) -> void);
+            \\    thread_scope(&tally, none[..])?;
+            \\    print("an empty batch is fine\n");
+            \\    return .Ok;
+            \\}
+    );
+    code_block(
+        46,
+        "text",
+        #string
+            \\calls 101
+            \\an empty batch is fine
+    );
+    paragraph(
+        47,
+        #string,oneline
+            \\When a thread cannot be started, `thread_scope` joins the threads it had
+            \\already started and returns `.Spawn_Failed`; no task has run then. A task
+            \\takes `*const C`, not `*C`:
+    );
+    code_block(
+        48,
+        "glosso",
+        #string
+            \\// scope_mut.glo
+            \\// Does not compile
+            \\#import "Thread";
+            \\
+            \\Tally :: struct {
+            \\    calls: Atomic(s64);
+            \\}
+            \\
+            \\bump :: (t: *Tally) {
+            \\    _ := t.calls.fetch_add(1);
+            \\}
+            \\
+            \\main :: () {
+            \\    tally: Tally;
+            \\    tasks: [2]((*Tally) -> void) = .[bump, bump];
+            \\    _ := thread_scope(&tally, tasks[..]);
+            \\}
+    );
+    code_block(
+        49,
+        "text",
+        #string
+            \\error: generic arg mismatch: [](*Tally) -> void vs [](*const Tally) -> void
+            \\   --> scope_mut.glo:16:31
+            \\   |
+            \\16 |     _ := thread_scope(&tally, tasks[..]);
+            \\   |                               ^^^^^
+    );
+    paragraph(
+        50,
+        #string,oneline
+            \\A lambda with a capture list is a closure, not a procedure pointer, so it
+            \\cannot be a task:
+    );
+    code_block(
+        51,
+        "glosso",
+        #string
+            \\// scope_capture.glo
+            \\// Does not compile
+            \\#import "Thread";
+            \\
+            \\Tally :: struct {
+            \\    calls: Atomic(s64);
+            \\}
+            \\
+            \\main :: () {
+            \\    tally: Tally;
+            \\    step: s64 = 5;
+            \\    tasks: [1]((*const Tally) -> void) = .[
+            \\        |t| #capture(step) { _ := t.calls.fetch_add(step); },
+            \\    ];
+            \\    _ := thread_scope(&tally, tasks[..]);
+            \\}
+    );
+    code_block(
+        52,
+        "text",
+        #string
+            \\error: a lambda with a capture list cannot become the function pointer type (*const Tally) -> void
+            \\   --> scope_capture.glo:13:9
+            \\   |
+            \\13 |         |t| #capture(step) { _ := t.calls.fetch_add(step); },
+            \\   |         ^
+            \\note: a function pointer is code only; the captured values need a place to live
+    );
+    paragraph(
+        53,
+        #string,oneline
+            \\Put such a value in the context instead: a field `step: s64` of `Tally` is
+            \\read by every task through the const pointer.
+    );
+    subheading(54, "Thread pools: `Thread_Pool`");
+    paragraph(
+        55,
+        #string,oneline
+            \\A `Thread_Pool` keeps worker threads alive between batches.
+            \\`Thread_Pool.new(count)` starts `count` workers that wait for work.
+            \\`pool.run(&ctx, tasks)` takes the same kind of batch as `thread_scope`, with
+            \\the same `Sync(C)` check, hands its tasks to the workers and returns when
+            \\every task has returned. `pool.join()` stops the workers, joins them and
+            \\leaves the pool empty; `free(&pool)` does the same, so `defer free(&pool)`
+            \\follows a successful `new`.
+    );
+    code_block(
+        56,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\#import "Thread";
+            \\
+            \\Work :: struct {
+            \\    done: Atomic(s64);
+            \\}
+            \\
+            \\step :: (w: *const Work) {
+            \\    _ := w.done.fetch_add(1);
+            \\}
+            \\
+            \\main :: () -> Thread_Error!void {
+            \\    pool := Thread_Pool.new(2)?;
+            \\    defer free(&pool);              // joins the workers if still running
+            \\    work: Work;
+            \\    tasks: [5]((*const Work) -> void) = .[step, step, step, step, step];
+            \\    pool.run(&work, tasks[..])?;
+            \\    pool.run(&work, tasks[..])?;
+            \\    print("workers {} tasks done {}\n", pool.worker_count(), work.done.load());
+            \\    pool.join()?;
+            \\    print("after join: workers {}\n", pool.worker_count());
+            \\    if pool.run(&work, tasks[..]) == {
+            \\    case .Ok; print("ran?\n");
+            \\    case .Err(e); print("run after join: {}\n", e);
+            \\    }
+            \\    return .Ok;
+            \\}
+    );
+    code_block(
+        57,
+        "text",
+        #string
+            \\workers 2 tasks done 10
+            \\after join: workers 0
+            \\run after join: Invalid_Argument
+    );
+    paragraph(
+        58,
+        #string,oneline
+            \\A pool of zero workers runs every task of a batch on the calling thread, one
+            \\after another; it works on every target. A negative count is
+            \\`.Invalid_Argument`. When the operating system refuses a worker, `new` joins
+            \\the workers it had started and returns `.Spawn_Failed`.
+    );
+    code_block(
+        59,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\#import "Thread";
+            \\
+            \\Work :: struct {
+            \\    done: Atomic(s64);
+            \\}
+            \\
+            \\step :: (w: *const Work) {
+            \\    _ := w.done.fetch_add(1);
+            \\}
+            \\
+            \\main :: () -> Thread_Error!void {
+            \\    here := Thread_Pool.new(0)?;
+            \\    defer free(&here);
+            \\    work: Work;
+            \\    tasks: [3]((*const Work) -> void) = .[step, step, step];
+            \\    here.run(&work, tasks[..])?;
+            \\    print("no workers: {} tasks done\n", work.done.load());
+            \\    if Thread_Pool.new(-1) == {
+            \\    case .Ok; print("?\n");
+            \\    case .Err(e); print("negative count: {}\n", e);
+            \\    }
+            \\    return .Ok;
+            \\}
+    );
+    code_block(
+        60,
+        "text",
+        #string
+            \\no workers: 3 tasks done
+            \\negative count: Invalid_Argument
+    );
+    note(
+        61,
+        #string,oneline
+            \\A pool runs at most `worker_count()` tasks at the same time. A batch whose
+            \\tasks wait for another task of the same batch (for a flag it sets, say) never
+            \\finishes when the waiting tasks occupy every worker and the task they wait for
+            \\cannot start. `thread_scope` starts a thread for every task and has no such
+            \\limit.
+    );
+    paragraph(
+        62,
+        #string,oneline
+            \\Give a pool one batch at a time: `run` is not meant to be called for the same
+            \\pool from two threads at once.
+    );
+    paragraph(
+        63,
+        #string,oneline
+            \\`Thread_Pool.thread_pool(count, proc, data)` makes a raw pool instead: it
+            \\starts `count` raw threads that all run `proc(data)`, with a `Thread_Proc` and
+            \\a pointer as for `Thread.spawn` (next section). A raw pool has no task queue,
+            \\so `run` with a nonempty batch reports `.Invalid_Argument`; the only thing
+            \\left to do with it is `join` or `free`, and joining twice does no harm.
+    );
+    code_block(
+        64,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\#import "Thread";
+            \\
+            \\Hits :: struct {
+            \\    n: Atomic(s64);
+            \\}
+            \\
+            \\bump :: (data: *void) -> ?*void #c_call {
+            \\    hits := cast(*Hits) data;
+            \\    _ := hits.n.fetch_add(1);
+            \\    return null;
+            \\}
+            \\
+            \\main :: () -> Thread_Error!void {
+            \\    hits: Hits;
+            \\    pool := Thread_Pool.thread_pool(3, bump, cast(*void) &hits)?;
+            \\    defer free(&pool);
+            \\    pool.join()?;
+            \\    pool.join()?;
+            \\    print("hits {} workers {}\n", hits.n.load(), pool.worker_count());
+            \\    return .Ok;
+            \\}
+    );
+    code_block(
+        65,
+        "text",
+        #string
+            \\hits 3 workers 0
+    );
+    subheading(66, "Raw threads: `Thread.spawn`");
+    paragraph(
+        67,
+        #string,oneline
+            \\`Thread.spawn(proc, data)` starts a thread that calls `proc(data)` and returns
+            \\a `Thread` handle. The procedure has the type `Thread_Proc :: #fn_ptr(data:
+            \\*void) -> ?*void #c_call`. `join` waits for the thread and returns
+            \\`Thread_Error!?*void`, the pointer `proc` returned; `detach` lets the thread
+            \\run on unobserved.
+    );
+    code_block(
+        68,
+        "glosso",
+        #string
+            \\// Output: Linux
+            \\#import "Io";
+            \\#import "Thread";
+            \\
+            \\Job :: struct {
+            \\    input: s64;
+            \\    output: s64;
+            \\}
+            \\
+            \\work :: (data: *void) -> ?*void #c_call {
+            \\    job := cast(*Job) data;
+            \\    job.output = job.input * 3;
+            \\    return data;
+            \\}
+            \\
+            \\main :: () -> Thread_Error!void {
+            \\    job: Job = .{ .input = 14 };
+            \\    t := Thread.spawn(work, cast(*void) &job)?;
+            \\    back := t.join()?;
+            \\    print("output {} same pointer {}\n", job.output, back == cast(?*void) &job);
+            \\    return .Ok;
+            \\}
+    );
+    code_block(
+        69,
+        "text",
+        #string
+            \\output 42 same pointer true
+    );
+    paragraph(
+        70,
+        #string,oneline
+            \\Nothing is checked here: the compiler sees only a `*void`. The caller keeps
+            \\the data valid until the thread has finished with it, and makes every access
+            \\that other threads share go through synchronized types. On Windows a thread
+            \\hands back only an exit code, so `join` returns `null` there and the program
+            \\above prints `same pointer false`.
+    );
+    paragraph(
+        71,
+        #string,oneline
+            \\The procedure must have the C calling convention (`#c_call`, see "Calling
+            \\Conventions"), because the operating system calls it:
+    );
+    code_block(
+        72,
+        "glosso",
+        #string
+            \\// not_c_call.glo
+            \\// Does not compile
+            \\#import "Thread";
+            \\
+            \\work :: (data: *void) -> ?*void {
+            \\    return null;
+            \\}
+            \\
+            \\main :: () {
+            \\    x: s64 = 0;
+            \\    _ := Thread.spawn(work, cast(*void) &x);
+            \\}
+    );
+    code_block(
+        73,
+        "text",
+        #string
+            \\error: arg type #fn_ptr(*void) -> ?*void != #fn_ptr(*void) -> ?*void #c_call: the calling conventions differ (#c_call) in call spawn
+            \\   --> not_c_call.glo:11:23
+            \\   |
+            \\11 |     _ := Thread.spawn(work, cast(*void) &x);
+            \\   |                       ^^^^
+    );
+    paragraph(
+        74,
+        #string,oneline
+            \\A lambda written where a `Thread_Proc` is expected is compiled with the C
+            \\convention. A `#c_call` procedure cannot use `context` itself; the procedures
+            \\it calls, `print` among them, run with the default context (see "Exporting to
+            \\C: `#c_call`, Callbacks, and the Context").
+    );
+    code_block(
+        75,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\#import "Thread";
+            \\
+            \\Box :: struct {
+            \\    value: s64;
+            \\}
+            \\
+            \\main :: () -> Thread_Error!void {
+            \\    box: Box = .{ .value = 20 };
+            \\    proc: Thread_Proc = |data| -> ?*void {
+            \\        b := cast(*Box) data;
+            \\        b.value += 1;
+            \\        return null;
+            \\    };
+            \\    t := Thread.spawn(proc, cast(*void) &box)?;
+            \\    _ := t.join()?;
+            \\    print("{}\n", box.value);
+            \\    if t.join() == {
+            \\    case .Ok; print("joined twice?\n");
+            \\    case .Err(e); print("second join: {}\n", e);
+            \\    }
+            \\    none: Thread;
+            \\    if none.detach() == {
+            \\    case .Ok; print("detached?\n");
+            \\    case .Err(e); print("detach a zero Thread: {}\n", e);
+            \\    }
+            \\    return .Ok;
+            \\}
+    );
+    code_block(
+        76,
+        "text",
+        #string
+            \\21
+            \\second join: Invalid_Argument
+            \\detach a zero Thread: Invalid_Argument
+    );
+    bullet(
+        77,
+        #string,oneline
+            \\Complete every thread exactly once, with `join` or `detach`. Completing clears
+            \\the handle, so a second `join` or `detach` of the same variable reports
+            \\`.Invalid_Argument`; so does a zero `Thread`, which names no thread. A copy of
+            \\a handle names the same thread and must not be completed as well.
+    );
+    bullet(
+        78,
+        #string,oneline
+            \\A detached thread keeps running and keeps using its data: detaching does not
+            \\make the data safe to release. `detach` reports `.Synchronization_Failed`
+            \\where the platform cannot detach a thread.
+    );
+    bullet(
+        79,
+        #string,oneline
+            \\When `main` returns, the program ends, and threads that are still running end
+            \\with it.
+    );
+    code_block(
+        80,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\#import "Thread";
+            \\
+            \\done: Atomic(bool);
+            \\
+            \\note_done :: (data: *void) -> ?*void #c_call {
+            \\    flag := cast(*Atomic(bool)) data;
+            \\    flag.store(true);
+            \\    return null;
+            \\}
+            \\
+            \\main :: () -> Thread_Error!void {
+            \\    t := Thread.spawn(note_done, cast(*void) &done)?;
+            \\    t.detach()?;
+            \\    while !done.load() yield_now();
+            \\    print("the detached thread ran\n");
+            \\    return .Ok;
+            \\}
+    );
+    code_block(
+        81,
+        "text",
+        #string
+            \\the detached thread ran
+    );
+    subheading(82, "Yielding and sleeping");
+    paragraph(
+        83,
+        #string,oneline
+            \\`yield_now()` offers the rest of the calling thread's time slice to another
+            \\thread that is ready to run. `sleep_ms(ms)` suspends the calling thread for at
+            \\least `ms` milliseconds; the time is a floor, and the thread may sleep longer.
+            \\A count of zero or less returns at once. Neither is a way to wait for another
+            \\thread: for that, use `join` or the types of "Synchronization". On wasm
+            \\`yield_now` does nothing.
+    );
+    code_block(
+        84,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\#import "Thread";
+            \\#import "Thread/Task";
+            \\
+            \\ready: Atomic(bool);
+            \\
+            \\slow_start :: (ms: s64) -> s64 {
+            \\    sleep_ms(ms);
+            \\    ready.store(true);
+            \\    return ms;
+            \\}
+            \\
+            \\main :: () -> Thread_Error!void {
+            \\    task := spawn_owned(20, slow_start)?;
+            \\    while !ready.load() sleep_ms(1);
+            \\    print("ready after at least {} ms\n", task.join()?);
+            \\    return .Ok;
+            \\}
+    );
+    code_block(
+        85,
+        "text",
+        #string
+            \\ready after at least 20 ms
+    );
+    subheading(86, "What a new thread starts with");
+    paragraph(
+        87,
+        #string,oneline
+            \\A thread started in any of the ways above has these of its own:
+    );
+    bullet(
+        88,
+        #string,oneline
+            \\The default context, not a copy of the context of the thread that started it
+            \\(see "The Implicit Context"). An assignment to `context` or a `#push_context`
+            \\in one thread never reaches another. `set_default_context` changes what
+            \\threads started afterwards begin with.
+    );
+    bullet(
+        89,
+        #string,oneline
+            \\Its own temporary storage (`context.temp_allocator`, see "Temporary Storage"),
+            \\released when the thread ends.
+    );
+    bullet(
+        90,
+        #string,oneline
+            \\Its own copy of every thread-local global (next section).
+    );
+    code_block(
+        91,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\#import "Thread";
+            \\#import "Thread/Task";
+            \\#import "Context";
+            \\
+            \\seen_index :: (unused: s64) -> ssize {
+            \\    return context.user_index;
+            \\}
+            \\
+            \\main :: () -> Thread_Error!void {
+            \\    context.user_index = 9;              // this thread's context only
+            \\    first := spawn_owned(0, seen_index)?;
+            \\    print("worker sees {}\n", first.join()?);
+            \\
+            \\    defaults := default_context();
+            \\    defaults.user_index = 7;
+            \\    set_default_context(defaults);       // what new threads start from
+            \\    second := spawn_owned(0, seen_index)?;
+            \\    print("worker sees {}\n", second.join()?);
+            \\    print("main sees {}\n", context.user_index);
+            \\    return .Ok;
+            \\}
+    );
+    code_block(
+        92,
+        "text",
+        #string
+            \\worker sees 0
+            \\worker sees 7
+            \\main sees 9
+    );
+    paragraph(
+        93,
+        #string,oneline
+            \\Text that a worker makes with `tprint` lives in the worker's temporary
+            \\storage, which goes away with the thread. A worker that hands text to another
+            \\thread copies it into owned memory first, with `clone` or `format`. The
+            \\worker's `tprint` leaves the temporary storage of the main thread untouched:
+    );
+    code_block(
+        94,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\#import "Format";
+            \\#import "Context";
+            \\#import "Thread";
+            \\#import "Thread/Task";
+            \\
+            \\label :: (n: s64) -> str {
+            \\    temporary := tprint("item {}", n);   // in this thread's temporary storage
+            \\    return temporary.clone();            // an owned copy outlives the thread
+            \\}
+            \\
+            \\main :: () -> Thread_Error!void {
+            \\    mark := temp_mark();
+            \\    task := spawn_owned(4, label)?;
+            \\    text := task.join()?;
+            \\    defer text.free();
+            \\    print("{}, main's temporary storage unchanged: {}\n", text, temp_mark() == mark);
+            \\    return .Ok;
+            \\}
+    );
+    code_block(
+        95,
+        "text",
+        #string
+            \\item 4, main's temporary storage unchanged: true
+    );
+    paragraph(
+        96,
+        #string,oneline
+            \\Coroutines differ: a coroutine starts with a copy of its creator's context
+            \\(see "Coroutines").
+    );
+    subheading(97, "Thread-local globals");
+    paragraph(
+        98,
+        #string,oneline
+            \\`#thread_local` before a global variable declaration gives every thread its
+            \\own variable of that name. The initial value is computed at compile time, as
+            \\for every global (see "Constants, Variables, and Globals"), and each thread's
+            \\copy starts from it, whatever other threads have stored in theirs.
+    );
+    code_block(
+        99,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\#import "Thread";
+            \\#import "Thread/Task";
+            \\
+            \\#thread_local calls: s64 = 100;
+            \\
+            \\count_calls :: (n: s64) -> s64 {
+            \\    for i: 0..n calls += 1;
+            \\    return calls;
+            \\}
+            \\
+            \\main :: () -> Thread_Error!void {
+            \\    calls = 5;
+            \\    a := spawn_owned(3, count_calls)?;
+            \\    b := spawn_owned(10, count_calls)?;
+            \\    print("worker a {} worker b {} main {}\n", a.join()?, b.join()?, calls);
+            \\    return .Ok;
+            \\}
+    );
+    code_block(
+        100,
+        "text",
+        #string
+            \\worker a 103 worker b 110 main 5
+    );
+    paragraph(
+        101,
+        #string,oneline
+            \\`#thread_local` prefixes a global variable declaration and nothing else, once:
+    );
+    code_block(
+        102,
+        "glosso",
+        #string
+            \\// tls_place.glo
+            \\// Does not compile
+            \\#thread_local #thread_local hits: s64;
+            \\
+            \\main :: () {
+            \\    #thread_local calls: s64;
+            \\}
+    );
+    code_block(
+        103,
+        "text",
+        #string
+            \\error: duplicate #thread_local on a declaration
+            \\  --> tls_place.glo:3:15
+            \\  |
+            \\3 | #thread_local #thread_local hits: s64;
+            \\  |               ^^^^^^^^^^^^^
+            \\
+            \\error: unexpected directive 'thread_local'
+            \\  --> tls_place.glo:6:5
+            \\  |
+            \\6 |     #thread_local calls: s64;
+            \\  |     ^^^^^^^^^^^^^
+            \\
+            \\error: aborting due to 2 previous errors
+    );
+    code_block(
+        104,
+        "glosso",
+        #string
+            \\// tls_const.glo
+            \\// Does not compile
+            \\#thread_local LIMIT :: 10;
+            \\
+            \\main :: () {}
+    );
+    code_block(
+        105,
+        "text",
+        #string
+            \\error: #thread_local can only prefix a global variable declaration
+            \\  --> tls_const.glo:3:1
+            \\  |
+            \\3 | #thread_local LIMIT :: 10;
+            \\  | ^^^^^^^^^^^^^
+    );
+    subheading(106, "Targets without threads");
+    paragraph(
+        107,
+        #string,oneline
+            \\WebAssembly programs (`wasm32-wasi`, `wasm32-freestanding`) and
+            \\`x86_64-freestanding` programs run one thread. The thread modules compile for
+            \\these targets, but no thread can be started: `spawn_owned`, `thread_scope`,
+            \\`Thread.spawn`, and `Thread_Pool.new` and `Thread_Pool.thread_pool` with a
+            \\positive count report `.Spawn_Failed`. A wait that only another thread could
+            \\end reports `.Unsupported` instead of blocking forever (see
+            \\"Synchronization").
+    );
+    paragraph(
+        108,
+        #string,oneline
+            \\A pool of zero workers works everywhere, so a program can fall back to it when
+            \\no thread can be started:
+    );
+    code_block(
+        109,
+        "glosso",
+        #string
+            \\// batch.glo
+            \\#import "Io";
+            \\#import "Thread";
+            \\
+            \\Work :: struct {
+            \\    done: Atomic(s64);
+            \\}
+            \\
+            \\step :: (w: *const Work) {
+            \\    _ := w.done.fetch_add(1);
+            \\}
+            \\
+            \\// Runs the batch on threads where the target has them, else on this thread.
+            \\run_batch :: (w: *Work, tasks: []((*const Work) -> void)) -> Thread_Error!void {
+            \\    if thread_scope(w, tasks) == {
+            \\    case .Ok;
+            \\        return .Ok;
+            \\    case .Err(e);
+            \\        if e != .Spawn_Failed return .Err(e);
+            \\    }
+            \\    print("no threads: running the batch on this thread\n");
+            \\    here := Thread_Pool.new(0)?;
+            \\    defer free(&here);
+            \\    return here.run(w, tasks);
+            \\}
+            \\
+            \\main :: () -> Thread_Error!void {
+            \\    work: Work;
+            \\    tasks: [3]((*const Work) -> void) = .[step, step, step];
+            \\    run_batch(&work, tasks[..])?;
+            \\    print("{} steps done\n", work.done.load());
+            \\    return .Ok;
+            \\}
+    );
+    code_block(
+        110,
+        "text",
+        #string
+            \\3 steps done
+    );
+    paragraph(
+        111,
+        #string,oneline
+            \\Built for WASI and run with Node (`run_wasi.mjs` is the runner of
+            \\"Freestanding, Bare-Metal, and WebAssembly Programs"), the same program takes
+            \\the fallback:
+    );
+    code_block(
+        112,
+        "text",
+        #string
+            \\$ glosso compile --target wasm32-wasi batch.glo -o batch.wasm
+            \\glosso: compile batch.glo (target=wasm32-unknown-wasi)
+            \\glosso: link batch.wasm (target=wasm32-unknown-wasi, -O1)
+            \\glosso: done batch.wasm  (backend=exe, target=wasm32-unknown-wasi, -O1)
+            \\$ node --no-warnings run_wasi.mjs batch.wasm
+            \\no threads: running the batch on this thread
+            \\3 steps done
+    );
+    paragraph(
+        113,
+        #string,oneline
+            \\On the hosted targets (Linux on x86-64, AArch64 and RISC-V 64, Android,
+            \\Windows and FreeBSD) every thread is an operating-system thread. The compiler
+            \\has no atomic operations for the 32-bit x86 target (`x86-freestanding`), so
+            \\the thread modules cannot be used there. A `--no-std` build has no thread
+            \\modules at all; `Send` and `Sync`, from the Prelude, remain:
+    );
+    code_block(
+        114,
+        "glosso",
+        #string
+            \\// nostd.glo
+            \\#import "Thread";
+            \\
+            \\main :: () {}
+    );
+    code_block(
+        115,
+        "text",
+        #string
+            \\$ glosso compile --no-std nostd.glo
+            \\glosso: compile nostd.glo (target=x86_64-pc-linux-gnu)
+            \\error: module "Thread" is part of the standard library, and a --no-std build has only its Prelude
+            \\  --> nostd.glo:2:1
+            \\  |
+            \\2 | #import "Thread";
+            \\  | ^^^^^^^
+            \\note: a --no-std build loads the Prelude (the operators, `?T`, `E!T`, `for` and the language's other typeclasses), and `#import "Context";` names the context's types; no other standard module is available
+            \\help: build without --no-std to use the whole standard library
+    );
+    subheading(116, "Threads at compile time");
+    paragraph(
+        117,
+        #string,oneline
+            \\Code that runs at compile time (see "Compile-Time Evaluation") can start
+            \\threads too. The compile-time interpreter runs every thread it starts as a
+            \\green thread, with its own thread-local globals, so one procedure serves both:
+    );
+    code_block(
+        118,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\#import "Thread";
+            \\#import "Thread/Task";
+            \\
+            \\square :: (n: s64) -> s64 {
+            \\    return n * n;
+            \\}
+            \\
+            \\sum_of_squares :: (first: s64) -> s64 {
+            \\    tasks: [4]Task(s64);
+            \\    for i: 0..4 {
+            \\        #pattern .Ok(t) := spawn_owned(first + i, square) else { return -1; };
+            \\        tasks[i] = t;
+            \\    }
+            \\    total: s64 = 0;
+            \\    for i: 0..4 {
+            \\        #pattern .Ok(v) := tasks[i].join() else { return -2; };
+            \\        total += v;
+            \\    }
+            \\    return total;
+            \\}
+            \\
+            \\AT_COMPILE_TIME :: #comptime sum_of_squares(1);
+            \\
+            \\main :: () {
+            \\    print("{} {}\n", AT_COMPILE_TIME, sum_of_squares(1));
+            \\}
+    );
+    code_block(
+        119,
+        "text",
+        #string
+            \\30 30
+    );
+    subheading(120, "Summary of the declarations");
+    table_header(121, "Declaration   —   Type   —   Module");
+    table_row(
+        122,
+        #string,oneline
+            \\`spawn_owned`   |   `(value: $T, entry: (T) -> $R) -> Thread_Error!Task(R)
+            \\where Send(T) && Send(R)`   |   `Thread/Task`
+    );
+    table_row(123, "`Task(R).join`   |   `(*#self) -> Thread_Error!R`   |   `Thread/Task`");
+    table_row(
+        124,
+        #string,oneline
+            \\`thread_scope`   |   `(ctx: *$C, tasks: []((*const C) -> void)) ->
+            \\Thread_Error!void where Sync(C)`   |   `Thread`
+    );
+    table_row(
+        125,
+        #string,oneline
+            \\`Thread_Pool.new`   |   `(count: ssize) ->
+            \\Thread_Error!Thread_Pool`   |   `Thread`
+    );
+    table_row(
+        126,
+        #string,oneline
+            \\`Thread_Pool.thread_pool`   |   `(count: ssize, proc: Thread_Proc, data:
+            \\*void) -> Thread_Error!Thread_Pool`   |   `Thread`
+    );
+    table_row(
+        127,
+        #string,oneline
+            \\`Thread_Pool.run`   |   `(*#self, ctx: *$C, tasks: []((*const C) -> void)) ->
+            \\Thread_Error!void where Sync(C)`   |   `Thread`
+    );
+    table_row(128, "`Thread_Pool.worker_count`   |   `(*const #self) -> ssize`   |   `Thread`");
+    table_row(129, "`Thread_Pool.join`   |   `(*#self) -> Thread_Error!void`   |   `Thread`");
+    table_row(
+        130,
+        #string,oneline
+            \\`Thread.spawn`   |   `(proc: Thread_Proc, data: *void) ->
+            \\Thread_Error!Thread`   |   `Thread`
+    );
+    table_row(131, "`Thread.join`   |   `(*#self) -> Thread_Error!?*void`   |   `Thread`");
+    table_row(132, "`Thread.detach`   |   `(*#self) -> Thread_Error!void`   |   `Thread`");
+    table_row(133, "`Thread_Proc`   |   `#fn_ptr(data: *void) -> ?*void #c_call`   |   `Thread`");
+    table_row(134, "`yield_now`   |   `()`   |   `Thread`");
+    table_row(135, "`sleep_ms`   |   `(ms: s64)`   |   `Thread`");
+    table_row(136, "`Thread_Error.reason`   |   `(#self) -> str`   |   `Thread`");
+    paragraph(
+        137,
+        #string,oneline
+            \\`Task(R)` and `Thread_Pool` are owners: `free` completes them as described
+            \\above. A `Thread` is not an owner; `join` or `detach` completes it.
+    );
+}
+
+render_section_96 :: () {
+    paragraph(
+        0,
+        #string,oneline
+            \\Threads that change the same data at the same time need synchronization. This
+            \\chapter covers the standard types that provide it: `Mutex(T)` with its
+            \\`Guard(T)`, `Condvar`, the one-slot `Channel(T)`, the reference-counted
+            \\`Shared(T)` with its `Shared_Guard(T)`, `Once` and `Atomic(T)`. It also says
+            \\what their waits do on targets that run only one thread, and ends with the
+            \\operating-system layer they are built on. It assumes "Threads and Tasks";
+            \\which types may cross threads at all is the subject of "`Send` and `Sync`".
+    );
+    subheading(1, "The synchronized types");
+    table_header(2, "Type   —   Module   —   Zero value   —   Owner");
+    table_row(
+        3,
+        #string,oneline
+            \\`Mutex(T)`   |   `Thread`   |   an unlocked mutex holding a zero
+            \\`T`   |   when `T` is
+    );
+    table_row(4, "`Guard(T)`   |   `Thread`   |   (made by `lock`)   |   no");
+    table_row(5, "`Condvar`   |   `Thread`   |   a condition variable with no waiters   |   no");
+    table_row(6, "`Channel(T)`   |   `Thread`   |   no channel; make one with `new`   |   yes");
+    table_row(7, "`Shared(T)`   |   `Thread/Shared`   |   no cell; make one with `new`   |   yes");
+    table_row(8, "`Shared_Guard(T)`   |   `Thread/Shared`   |   (made by `lock`)   |   no");
+    table_row(9, "`Once`   |   `Thread` or `Thread/Once`   |   not yet run   |   no");
+    table_row(
+        10,
+        #string,oneline
+            \\`Atomic(T)`   |   `Thread` or `Thread/Atomic`   |   holding a zero
+            \\`T`   |   no
+    );
+    paragraph(
+        11,
+        #string,oneline
+            \\`Mutex`, `Condvar`, `Once` and `Atomic` keep their synchronization state
+            \\inside the value, in a word that threads update atomically, and use no object
+            \\of the operating system. They need no initialization and no destroy, so a
+            \\global or a struct field of one of these types is ready to use. Their locking
+            \\and updating operations take `*const #self`, and threads share one value
+            \\through a pointer: the context of `thread_scope`, a global, or the data of a
+            \\raw thread. Assigning one copies its state into a separate object, which no
+            \\other thread knows about.
+    );
+    paragraph(
+        12,
+        #string,oneline
+            \\`Channel(T)` and `Shared(T)` are handles to shared state on the heap
+            \\(allocated with the heap allocator, whatever `context.allocator` is). They
+            \\count their handles: `clone` makes another handle and `free` gives one up, and
+            \\the last `free` releases the state.
+    );
+    subheading(13, "`Mutex(T)` and `Guard(T)`");
+    paragraph(
+        14,
+        #string,oneline
+            \\A `Mutex(T)` holds a value of type `T` and lets one thread at a time reach it.
+            \\`m.lock()` waits until the calling thread holds the lock and returns a
+            \\`Guard(T)`. `g.data()` is a `*T` to the protected value, valid until
+            \\`g.unlock()` releases the lock.
+    );
+    code_block(
+        15,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\#import "Thread";
+            \\
+            \\add :: (value: *s64, extra: *s64) {
+            \\    value.* += extra.*;
+            \\}
+            \\
+            \\main :: () -> Thread_Error!void {
+            \\    m := Mutex(s64).new(1);
+            \\    {
+            \\        g := m.lock()?;
+            \\        defer g.unlock();
+            \\        g.data().* += 10;
+            \\    }
+            \\    five: s64 = 5;
+            \\    m.with(&five, add)?;                 // lock, call, unlock
+            \\    #pattern .Ok(maybe) := m.try_lock() else { return .Ok; };
+            \\    #pattern ?g := maybe else { return .Ok; };
+            \\    again := m.try_lock()?;
+            \\    print("value {}, second try_lock gives null: {}\n", g.data().*, again == null);
+            \\    g.unlock();
+            \\    print("into_inner {}\n", m.into_inner());
+            \\    return .Ok;
+            \\}
+    );
+    code_block(
+        16,
+        "text",
+        #string
+            \\value 16, second try_lock gives null: true
+            \\into_inner 16
+    );
+    table_header(17, "Operation   —   Type   —   Meaning");
+    table_row(
+        18,
+        #string,oneline
+            \\`Mutex(T).new`   |   `(value: T) -> Mutex(T)`   |   an unlocked mutex holding
+            \\`value`
+    );
+    table_row(
+        19,
+        #string,oneline
+            \\`lock`   |   `(*const #self) -> Thread_Error!Guard(T)`   |   waits until this
+            \\thread holds the lock
+    );
+    table_row(
+        20,
+        #string,oneline
+            \\`try_lock`   |   `(*const #self) -> Thread_Error!?Guard(T)`   |   takes the
+            \\lock if it is free; `.Ok(null)` when a thread, this one included, holds it
+    );
+    table_row(
+        21,
+        #string,oneline
+            \\`with`   |   `(*const #self, ctx: *$C, f: (*T, *C) -> void) ->
+            \\Thread_Error!void`   |   locks, calls `f(data, ctx)`, unlocks
+    );
+    table_row(
+        22,
+        #string,oneline
+            \\`into_inner`   |   `(#self) -> T`   |   the value, once no thread uses the
+            \\mutex
+    );
+    table_row(
+        23,
+        #string,oneline
+            \\`Guard(T).data`   |   `(*#self) -> *T`   |   the protected value, until
+            \\`unlock`
+    );
+    table_row(24, "`Guard(T).unlock`   |   `(#self)`   |   releases the lock and ends the guard");
+    bullet(
+        25,
+        #string,oneline
+            \\Unlock on every path: write `defer g.unlock();` right after a successful
+            \\`lock`, and do not keep the pointer from `data` after the unlock. `with` takes
+            \\care of both for one call; `f` must not keep the pointer either.
+    );
+    bullet(
+        26,
+        #string,oneline
+            \\A mutex is not reentrant. A thread that locks a mutex it already holds waits
+            \\forever on a target with threads; `try_lock` gives `.Ok(null)` instead. On a
+            \\target without threads `lock` reports `.Unsupported`.
+    );
+    bullet(
+        27,
+        #string,oneline
+            \\A guard belongs to the thread that locked: `Guard(T)` is not `Send`, so it
+            \\cannot be handed to another thread (see "`Send` and `Sync`").
+    );
+    bullet(
+        28,
+        #string,oneline
+            \\`Mutex(T)` is an owner exactly when `T` is: `free(&m)` releases the value.
+            \\`into_inner` returns the value itself, so release either the result or the
+            \\mutex, not both.
+    );
+    paragraph(
+        29,
+        #string,oneline
+            \\The zero value of a mutex is an unlocked mutex holding a zero `T`, so a global
+            \\mutex needs no initializer. Here three tasks append to a global log:
+    );
+    code_block(
+        30,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\#import "Thread";
+            \\#import "Thread/Task";
+            \\
+            \\LOG: Mutex([..]s64);                     // unlocked, holding an empty array
+            \\
+            \\record :: (n: s64) -> s64 {
+            \\    #pattern .Ok(g) := LOG.lock() else { return 0; };
+            \\    defer g.unlock();
+            \\    g.data().push(n * n);
+            \\    return g.data().count;
+            \\}
+            \\
+            \\main :: () -> Thread_Error!void {
+            \\    defer free(&LOG);                    // releases the array
+            \\    a := spawn_owned(1, record)?;
+            \\    b := spawn_owned(2, record)?;
+            \\    c := spawn_owned(3, record)?;
+            \\    _ := a.join()?;
+            \\    _ := b.join()?;
+            \\    _ := c.join()?;
+            \\    g := LOG.lock()?;
+            \\    defer g.unlock();
+            \\    total: s64 = 0;
+            \\    for v: g.data().* total += v;
+            \\    print("{} entries, total {}\n", g.data().count, total);
+            \\    return .Ok;
+            \\}
+    );
+    code_block(
+        31,
+        "text",
+        #string
+            \\3 entries, total 14
+    );
+    subheading(32, "`Condvar`");
+    paragraph(
+        33,
+        #string,oneline
+            \\A `Condvar` lets threads sleep until another thread announces a change. A
+            \\thread holding a `Guard` calls `cv.wait(&g)`: that releases the guard's mutex,
+            \\sleeps until the condition variable is signalled, and takes the mutex again
+            \\before it returns. `cv.signal()` wakes at most one waiter and `cv.broadcast()`
+            \\wakes all of them; the thread that signals need not hold the mutex. A wakeup
+            \\does not prove that the awaited condition holds (a waiter may also wake
+            \\without a signal), so a waiter tests its condition in a loop:
+    );
+    code_block(
+        34,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\#import "Thread";
+            \\
+            \\Gate :: struct {
+            \\    open: Mutex(bool);
+            \\    opened: Condvar;
+            \\    passed: Atomic(s64);
+            \\}
+            \\
+            \\wait_at_gate :: (gate: *const Gate) {
+            \\    #pattern .Ok(g) := gate.open.lock() else { return; };
+            \\    while !g.data().* {
+            \\        _ := gate.opened.wait(&g);       // unlocks, sleeps, locks again
+            \\    }
+            \\    g.unlock();
+            \\    _ := gate.passed.fetch_add(1);
+            \\}
+            \\
+            \\open_gate :: (gate: *const Gate) {
+            \\    sleep_ms(10);
+            \\    #pattern .Ok(g) := gate.open.lock() else { return; };
+            \\    g.data().* = true;
+            \\    g.unlock();
+            \\    gate.opened.broadcast();
+            \\}
+            \\
+            \\main :: () -> Thread_Error!void {
+            \\    gate: Gate;
+            \\    tasks: [3]((*const Gate) -> void) = .[wait_at_gate, wait_at_gate, open_gate];
+            \\    thread_scope(&gate, tasks[..])?;
+            \\    print("{} threads passed the gate\n", gate.passed.load());
+            \\    return .Ok;
+            \\}
+    );
+    code_block(
+        35,
+        "text",
+        #string
+            \\2 threads passed the gate
+    );
+    table_header(36, "Operation   —   Type   —   Meaning");
+    table_row(37, "`Condvar.new`   |   `() -> Condvar`   |   the same as a zero `Condvar`");
+    table_row(
+        38,
+        #string,oneline
+            \\`wait`   |   `(*const #self, g: *Guard($T)) ->
+            \\Thread_Error!void`   |   releases `g`'s mutex, sleeps, takes the mutex again
+    );
+    table_row(39, "`signal`   |   `(*const #self)`   |   wakes at most one waiter");
+    table_row(40, "`broadcast`   |   `(*const #self)`   |   wakes every waiter");
+    paragraph(
+        41,
+        #string,oneline
+            \\On a target without threads, nothing could signal, so `wait` reports
+            \\`.Unsupported` at once, and the guard still holds its mutex.
+    );
+    subheading(42, "`Channel(T)`");
+    paragraph(
+        43,
+        #string,oneline
+            \\A `Channel(T)` carries values of type `T` from one thread to another through a
+            \\slot that holds one value. `send` waits while the slot is full and `recv`
+            \\waits while it is empty. `close` marks the channel closed: a value already in
+            \\the slot is still delivered, after which `recv` returns `null`, and a later
+            \\`send` fails with `.Closed`.
+    );
+    paragraph(
+        44,
+        #string,oneline
+            \\Each thread uses its own endpoint. `Channel(T).new()` makes the first one;
+            \\`clone` makes another, which can be handed to a task; `free` gives an endpoint
+            \\up. The last endpoint released also releases a value left in the slot.
+            \\Assignment copies an endpoint without counting it, so release each endpoint
+            \\from `new` or `clone` exactly once.
+    );
+    code_block(
+        45,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\#import "Thread";
+            \\#import "Thread/Task";
+            \\
+            \\produce :: (out: Channel(s64)) -> s64 {
+            \\    defer free(&out);                    // this endpoint belongs to the task
+            \\    sent: s64 = 0;
+            \\    for i: 1..4 {
+            \\        #pattern .Ok := out.send(i * 10) else { break; };
+            \\        sent += 1;
+            \\    }
+            \\    out.close();
+            \\    return sent;
+            \\}
+            \\
+            \\main :: () -> Thread_Error!void {
+            \\    ch := Channel(s64).new()?;
+            \\    defer free(&ch);
+            \\    producer := spawn_owned(ch.clone(), produce)?;
+            \\    while true {
+            \\        got := ch.recv()?;
+            \\        #pattern ?value := got else { break; };   // null: closed and empty
+            \\        print("received {}\n", value);
+            \\    }
+            \\    print("producer sent {}\n", producer.join()?);
+            \\    if ch.send(99) == {
+            \\    case .Ok; print("sent?\n");
+            \\    case .Err(e); print("send after close: {}\n", e);
+            \\    }
+            \\    return .Ok;
+            \\}
+    );
+    code_block(
+        46,
+        "text",
+        #string
+            \\received 10
+            \\received 20
+            \\received 30
+            \\producer sent 3
+            \\send after close: Closed
+    );
+    table_header(47, "Operation   —   Type   —   Meaning");
+    table_row(
+        48,
+        #string,oneline
+            \\`Channel(T).new`   |   `() -> Thread_Error!Channel(T)`   |   an empty open
+            \\channel; `.Synchronization_Failed` when its state cannot be allocated
+    );
+    table_row(
+        49,
+        #string,oneline
+            \\`clone`   |   `(*const #self) -> Channel(T)`   |   another endpoint of the
+            \\same channel
+    );
+    table_row(
+        50,
+        #string,oneline
+            \\`send`   |   `(*const #self, value: T) -> Thread_Error!void where
+            \\Send(T)`   |   waits while the slot is full, then puts `value` in it
+    );
+    table_row(
+        51,
+        #string,oneline
+            \\`recv`   |   `(*const #self) -> Thread_Error!?T`   |   waits while the slot is
+            \\empty and the channel open; `null` once it is closed and empty
+    );
+    table_row(
+        52,
+        #string,oneline
+            \\`close`   |   `(*const #self)`   |   closes the channel and wakes every
+            \\waiting thread
+    );
+    table_row(53, "`free(&ch)`   |      |   gives up this endpoint");
+    paragraph(
+        54,
+        #string,oneline
+            \\`send` always takes over its value. When the value cannot be delivered (the
+            \\channel is closed, or the slot is full on a target without threads), `send`
+            \\releases it and reports the error. A value from `recv` belongs to the
+            \\receiver.
+    );
+    subheading(55, "`Shared(T)` and `Shared_Guard(T)`");
+    paragraph(
+        56,
+        #string,oneline
+            \\A `Shared(T)` is a handle to one value of type `T` on the heap, protected by a
+            \\lock. `clone` makes another handle to the same value; the last handle given up
+            \\with `free` releases it. `lock` returns a `Shared_Guard(T)`: `get` reads the
+            \\value through a `*const T`, `set` replaces it, and `unlock` ends the guard.
+            \\`swap` and `snapshot` take the lock for one operation.
+    );
+    code_block(
+        57,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\#import "Thread";
+            \\#import "Thread/Task";
+            \\#import "Thread/Shared";
+            \\
+            \\deposit :: (account: Shared(s64)) -> s64 {
+            \\    defer free(&account);                // the task's handle
+            \\    #pattern .Ok(g) := account.lock() else { return -1; };
+            \\    defer g.unlock();
+            \\    g.set(g.get().* + 25);
+            \\    return g.get().*;
+            \\}
+            \\
+            \\main :: () -> Thread_Error!void {
+            \\    account := Shared(s64).new(100)?;
+            \\    defer free(&account);
+            \\    a := spawn_owned(account.clone(), deposit)?;
+            \\    b := spawn_owned(account.clone(), deposit)?;
+            \\    _ := a.join()?;
+            \\    _ := b.join()?;
+            \\    print("balance {}\n", account.snapshot());
+            \\    old := account.swap(0);
+            \\    print("swapped out {}, now {}\n", old, account.snapshot());
+            \\    {
+            \\        g := account.lock()?;
+            \\        defer g.unlock();
+            \\        before := g.replace(7);
+            \\        print("replaced {}, now {}\n", before, g.get().*);
+            \\    }
+            \\    return .Ok;
+            \\}
+    );
+    code_block(
+        58,
+        "text",
+        #string
+            \\balance 150
+            \\swapped out 150, now 0
+            \\replaced 0, now 7
+    );
+    table_header(59, "Operation   —   Type   —   Meaning");
+    table_row(
+        60,
+        #string,oneline
+            \\`Shared(T).new`   |   `(value: T) -> Thread_Error!Shared(T)`   |   a new cell
+            \\holding `value`; `.Synchronization_Failed` (and `value` released) when the
+            \\cell cannot be allocated
+    );
+    table_row(
+        61,
+        #string,oneline
+            \\`clone`   |   `(*const #self) -> Shared(T)`   |   another handle to the same
+            \\value
+    );
+    table_row(
+        62,
+        #string,oneline
+            \\`lock`   |   `(*const #self) -> Thread_Error!Shared_Guard(T)`   |   waits
+            \\until this thread holds the lock
+    );
+    table_row(
+        63,
+        #string,oneline
+            \\`swap`   |   `(*const #self, value: T) -> T`   |   replaces the value under
+            \\the lock and returns the old one
+    );
+    table_row(
+        64,
+        #string,oneline
+            \\`snapshot`   |   `(*const #self) -> T`   |   a bitwise copy of the value,
+            \\taken under the lock
+    );
+    table_row(
+        65,
+        #string,oneline
+            \\`Shared_Guard(T).get`   |   `(*const #self) -> *const T`   |   the value,
+            \\read-only, until `unlock`
+    );
+    table_row(
+        66,
+        #string,oneline
+            \\`Shared_Guard(T).set`   |   `(*#self, value: T)`   |   replaces the value and
+            \\releases the old one
+    );
+    table_row(
+        67,
+        #string,oneline
+            \\`Shared_Guard(T).replace`   |   `(*#self, value: T) -> T`   |   replaces the
+            \\value and returns the old one
+    );
+    table_row(68, "`Shared_Guard(T).unlock`   |   `(#self)`   |   releases the lock");
+    paragraph(
+        69,
+        #string,oneline
+            \\A `snapshot` of an owner would share the owner's storage, so use it only for a
+            \\`T` that owns nothing. To change an owner in place, take it out with
+            \\`replace`, change it, and put it back with `set`:
+    );
+    code_block(
+        70,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\#import "Thread";
+            \\#import "Thread/Task";
+            \\#import "Thread/Shared";
+            \\
+            \\add_entry :: (log: Shared([..]s64), n: s64) {
+            \\    #pattern .Ok(g) := log.lock() else { return; };
+            \\    defer g.unlock();
+            \\    empty: [..]s64;
+            \\    entries := g.replace(empty);         // take the array out
+            \\    entries.push(n);
+            \\    g.set(entries);                      // put it back; releases `empty`
+            \\}
+            \\
+            \\worker :: (log: Shared([..]s64)) -> s64 {
+            \\    defer free(&log);
+            \\    add_entry(log, 1);
+            \\    add_entry(log, 2);
+            \\    return 0;
+            \\}
+            \\
+            \\main :: () -> Thread_Error!void {
+            \\    empty: [..]s64;
+            \\    log := Shared([..]s64).new(empty)?;
+            \\    defer free(&log);
+            \\    a := spawn_owned(log.clone(), worker)?;
+            \\    b := spawn_owned(log.clone(), worker)?;
+            \\    _ := a.join()?;
+            \\    _ := b.join()?;
+            \\    g := log.lock()?;
+            \\    defer g.unlock();
+            \\    print("{} entries\n", g.get().count);
+            \\    return .Ok;
+            \\}
+    );
+    code_block(
+        71,
+        "text",
+        #string
+            \\4 entries
+    );
+    paragraph(
+        72,
+        #string,oneline
+            \\Passing a handle by value, as `worker` passes `log` to `add_entry`, copies it
+            \\without counting it, like any assignment. A `Shared_Guard(T)` is not `Send`,
+            \\and locking a cell that the calling thread holds waits forever (`.Unsupported`
+            \\on a target without threads).
+    );
+    subheading(73, "`Once`");
+    paragraph(
+        74,
+        #string,oneline
+            \\A `Once` runs a procedure at most once, however many threads ask.
+            \\`call_once(f)` runs `f` if no call has run it yet; a thread that calls while
+            \\`f` runs waits until it has returned, so every return from `call_once` comes
+            \\after `f` has finished. `is_done()` tells whether it has.
+    );
+    code_block(
+        75,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\#import "Thread";
+            \\
+            \\SETUP: Once;
+            \\setup_runs: Atomic(s64);
+            \\
+            \\setup :: () {
+            \\    _ := setup_runs.fetch_add(1);
+            \\}
+            \\
+            \\Work :: struct {
+            \\    done: Atomic(s64);
+            \\}
+            \\
+            \\job :: (w: *const Work) {
+            \\    SETUP.call_once(setup);              // every task asks; one runs it
+            \\    _ := w.done.fetch_add(1);
+            \\}
+            \\
+            \\main :: () -> Thread_Error!void {
+            \\    print("before: done {}\n", SETUP.is_done());
+            \\    work: Work;
+            \\    tasks: [4]((*const Work) -> void) = .[job, job, job, job];
+            \\    thread_scope(&work, tasks[..])?;
+            \\    print("jobs {} setup ran {} time(s), done {}\n", work.done.load(), setup_runs.load(), SETUP.is_done());
+            \\    return .Ok;
+            \\}
+    );
+    code_block(
+        76,
+        "text",
+        #string
+            \\before: done false
+            \\jobs 4 setup ran 1 time(s), done true
+    );
+    paragraph(
+        77,
+        #string,oneline
+            \\`f` has the type `() -> void` and must return normally: if it leaves by a
+            \\non-local transfer (see "Labels, `goto`, and Non-Local Transfers"), the `Once`
+            \\stays in its running state and every later caller waits forever, as does a
+            \\call of `call_once` from inside `f`. `Once.new()` is the same as a zero
+            \\`Once`. Data that the procedure initializes for other threads is best kept in
+            \\a synchronized type itself, so that readers see it through the same
+            \\synchronization.
+    );
+    subheading(78, "`Atomic(T)`");
+    paragraph(
+        79,
+        #string,oneline
+            \\An `Atomic(T)` holds a value that every thread may read and update without a
+            \\lock. Each operation is atomic: no thread ever sees it half done. `T` must be
+            \\`bool`, an integer type of 8, 16, 32 or 64 bits, or a raw pointer type,
+            \\optional or not. Integer arithmetic wraps.
+    );
+    code_block(
+        80,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\#import "Thread";
+            \\
+            \\Stats :: struct {
+            \\    count: Atomic(s64);
+            \\    largest: Atomic(s64);
+            \\}
+            \\
+            \\// Raises `a` to `value` unless another thread stored a larger number.
+            \\raise_to :: (a: *const Atomic(s64), value: s64) {
+            \\    current := a.load();
+            \\    while value > current {
+            \\        seen, stored := a.compare_exchange(current, value);
+            \\        if stored return;
+            \\        current = seen;                  // another thread won; try again
+            \\    }
+            \\}
+            \\
+            \\observe :: (s: *const Stats) {
+            \\    for i: 0..1000 {
+            \\        _ := s.count.fetch_add(1);
+            \\        raise_to(&s.largest, i);
+            \\    }
+            \\}
+            \\
+            \\main :: () -> Thread_Error!void {
+            \\    stats: Stats;
+            \\    tasks: [4]((*const Stats) -> void) = .[observe, observe, observe, observe];
+            \\    thread_scope(&stats, tasks[..])?;
+            \\    print("count {} largest {}\n", stats.count.load(), stats.largest.load());
+            \\    return .Ok;
+            \\}
+    );
+    code_block(
+        81,
+        "text",
+        #string
+            \\count 4000 largest 999
+    );
+    table_header(82, "Operation   —   Type   —   Meaning");
+    table_row(
+        83,
+        #string,oneline
+            \\`Atomic(T).new`   |   `(value: T) -> Atomic(T)`   |   an atomic holding
+            \\`value`
+    );
+    table_row(84, "`load`   |   `(*const #self) -> T`   |   the current value");
+    table_row(85, "`store`   |   `(*const #self, value: T)`   |   replaces the value");
+    table_row(
+        86,
+        #string,oneline
+            \\`swap`   |   `(*const #self, value: T) -> T`   |   replaces the value, returns
+            \\the old one
+    );
+    table_row(
+        87,
+        #string,oneline
+            \\`compare_exchange`   |   `(*const #self, expected: T, desired: T) -> (T,
+            \\bool)`   |   stores `desired` if the value equals `expected`; returns the old
+            \\value and whether it stored
+    );
+    table_row(
+        88,
+        #string,oneline
+            \\`fetch_add`, `fetch_sub`   |   `(*const #self, value: T) -> T`   |   adds or
+            \\subtracts, wrapping; returns the old value; for an integer `T` only
+    );
+    table_row(
+        89,
+        #string,oneline
+            \\`fetch_and`, `fetch_or`, `fetch_xor`   |   `(*const #self, value: T) ->
+            \\T`   |   bitwise (for `bool` logical) and, or, exclusive or; returns the old
+            \\value
+    );
+    code_block(
+        90,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\#import "Meta";
+            \\#import "Thread";
+            \\
+            \\main :: () {
+            \\    a := Atomic(u32).new(5);
+            \\    print("swap gave {}\n", a.swap(9));
+            \\    print("fetch_or gave {}, now {}\n", a.fetch_or(16#100), a.load());
+            \\    b := Atomic(u8).new(250);
+            \\    _ := b.fetch_add(10);
+            \\    print("u8 wraps to {}\n", b.load());
+            \\    flag: Atomic(bool);
+            \\    flag.store(true);
+            \\    print("flag {}\n", flag.load());
+            \\    x: s64 = 3;
+            \\    y: s64 = 4;
+            \\    p := Atomic(*s64).new(&x);
+            \\    previous, stored := p.compare_exchange(&x, &y);
+            \\    print("stored {}, was {}, now {}\n", stored, previous.*, p.load().*);
+            \\    slot: Atomic(?*s64);                 // an optional pointer starts as null
+            \\    print("slot empty {}\n", slot.load() == null);
+            \\    print("Atomic(u16): size {}, alignment {}\n", size_of(Atomic(u16)), type_info(Atomic(u16)).alignment);
+            \\}
+    );
+    code_block(
+        91,
+        "text",
+        #string
+            \\swap gave 5
+            \\fetch_or gave 9, now 265
+            \\u8 wraps to 4
+            \\flag true
+            \\stored true, was 3, now 4
+            \\slot empty true
+            \\Atomic(u16): size 2, alignment 2
+    );
+    paragraph(
+        92,
+        #string,oneline
+            \\An `Atomic(T)` is aligned to its size, as the atomic instructions require, and
+            \\its zero value holds a zero `T`. Assigning one atomic to another reads the
+            \\value with a plain load, so share one atomic through a pointer rather than
+            \\copying it. Any other `T` is refused where an operation is used:
+    );
+    code_block(
+        93,
+        "glosso",
+        #string
+            \\// atomic_float.glo
+            \\// Does not compile
+            \\#import "Thread";
+            \\
+            \\main :: () {
+            \\    speed: Atomic(f64);
+            \\    speed.store(1.5);
+            \\}
+    );
+    code_block(
+        94,
+        "text",
+        #string
+            \\error: assertion failed: Atomic(T) is not supported for this T: T must be bool, an integer type of 8, 16, 32 or 64 bits, or a raw pointer type, optional or not
+            \\  --> atomic_float.glo:7:5
+            \\  |
+            \\7 |     speed.store(1.5);
+            \\  |     ^^^^^
+            \\note: raised here, in standard library code, during instantiation of 'store'
+    );
+    paragraph(
+        95,
+        #string,oneline
+            \\Pointer atomics load, store, swap and compare, but do no arithmetic:
+    );
+    code_block(
+        96,
+        "glosso",
+        #string
+            \\// atomic_pointer.glo
+            \\// Does not compile
+            \\#import "Thread";
+            \\
+            \\main :: () {
+            \\    x: s64 = 1;
+            \\    cursor := Atomic(*s64).new(&x);
+            \\    _ := cursor.fetch_add(&x);
+            \\}
+    );
+    code_block(
+        97,
+        "text",
+        #string
+            \\error: Atomic(*s64) does not support 'add': the read-modify-write arithmetic needs an integer type
+            \\  --> atomic_pointer.glo:8:10
+            \\  |
+            \\8 |     _ := cursor.fetch_add(&x);
+            \\  |          ^^^^^^
+            \\note: raised here, in standard library code, during instantiation of 'fetch_add'
+    );
+    subheading(98, "Ordering and visibility");
+    paragraph(
+        99,
+        #string,oneline
+            \\Every operation of `Atomic(T)` is sequentially consistent: all threads observe
+            \\all atomic operations in one total order, consistent with the order of each
+            \\thread's own program. There is no weaker ordering to ask for. The locks of
+            \\this chapter publish what a thread wrote while it held them: whatever a thread
+            \\wrote before `unlock` is visible to the next thread that takes the same lock,
+            \\and the same holds from `send` to the `recv` that takes the value. Starting a
+            \\thread publishes what the starting thread wrote before it, and `join`
+            \\publishes everything the joined thread wrote.
+    );
+    subheading(100, "Targets without threads");
+    paragraph(
+        101,
+        #string,oneline
+            \\On a target that runs one thread (WebAssembly, `x86_64-freestanding`), a wait
+            \\that only another thread could end would never end. The waits below report
+            \\`.Unsupported` there instead, and the waits that have no error result stop the
+            \\program:
+    );
+    table_header(102, "Operation   —   On a target without threads");
+    table_row(103, "`Mutex.lock`, `Shared.lock` of a held lock   |   `.Unsupported`");
+    table_row(104, "`Condvar.wait`   |   `.Unsupported`; the guard still holds the mutex");
+    table_row(105, "`Channel.send` into a full slot   |   `.Unsupported`; the value is released");
+    table_row(106, "`Channel.recv` from an empty open channel   |   `.Unsupported`");
+    table_row(
+        107,
+        #string,oneline
+            \\`Once.call_once` called again from its own procedure; `Shared.swap` or
+            \\`snapshot` while this thread holds the lock   |   the program stops (on WASI
+            \\after writing `thread error: waiting for another thread, but this program runs
+            \\only one`)
+    );
+    paragraph(
+        108,
+        #string,oneline
+            \\A program that is written for both kinds of target checks the result. Here the
+            \\producer thread fills the channel where threads exist:
+    );
+    code_block(
+        109,
+        "glosso",
+        #string
+            \\// alone.glo
+            \\#import "Io";
+            \\#import "Thread";
+            \\#import "Thread/Task";
+            \\
+            \\produce :: (out: Channel(s64)) {
+            \\    defer free(&out);
+            \\    _ := out.send(42);
+            \\}
+            \\
+            \\main :: () -> Thread_Error!void {
+            \\    ch := Channel(s64).new()?;
+            \\    defer free(&ch);
+            \\    if spawn_owned(ch.clone(), produce) == {
+            \\    case .Ok(task); task.join()?;        // the slot was empty: the send did not wait
+            \\    case .Err(e); print("no producer: {}\n", e);
+            \\    }
+            \\    if ch.recv() == {
+            \\    case .Ok(?value); print("received {}\n", value);
+            \\    case .Ok(null); print("closed\n");
+            \\    case .Err(e); print("recv: {}\n", e);
+            \\    }
+            \\    return .Ok;
+            \\}
+    );
+    code_block(
+        110,
+        "text",
+        #string
+            \\received 42
+    );
+    code_block(
+        111,
+        "text",
+        #string
+            \\$ glosso compile --target wasm32-wasi alone.glo -o alone.wasm
+            \\glosso: compile alone.glo (target=wasm32-unknown-wasi)
+            \\glosso: link alone.wasm (target=wasm32-unknown-wasi, -O1)
+            \\glosso: done alone.wasm  (backend=exe, target=wasm32-unknown-wasi, -O1)
+            \\$ node --no-warnings run_wasi.mjs alone.wasm
+            \\no producer: Spawn_Failed
+            \\recv: Unsupported
+    );
+    subheading(112, "The operating-system layer");
+    paragraph(
+        113,
+        #string,oneline
+            \\The `Os` module has the native primitives under `Thread`. They are rarely
+            \\needed directly: they take raw pointers, report failure as `bool`, and two of
+            \\them own objects of the operating system.
+    );
+    table_header(114, "Declaration   —   Meaning");
+    table_row(
+        115,
+        #string,oneline
+            \\`Os_Thread.os_thread_spawn(proc, data) -> Os_Thread`   |   starts a thread
+            \\running `proc(data)` (an `Os_Thread_Proc`, the same type as `Thread_Proc`);
+            \\the handle's `ok` is false when no thread was started, as on every call on a
+            \\target without threads
+    );
+    table_row(
+        116,
+        #string,oneline
+            \\`t.join() -> ?*void`, `t.detach() -> bool`   |   complete the thread, exactly
+            \\once per thread
+    );
+    table_row(
+        117,
+        #string,oneline
+            \\`os_thread_current() -> Os_Thread`   |   a handle naming the calling thread,
+            \\for comparison only: never join or detach it
+    );
+    table_row(
+        118,
+        #string,oneline
+            \\`os_mutex_create() -> Os_Mutex`   |   a native mutex (`pthread_mutex_t` on
+            \\POSIX, a `CRITICAL_SECTION` on Windows); `ok` false when creation failed
+    );
+    table_row(
+        119,
+        #string,oneline
+            \\`m.lock()`, `m.try_lock()`, `m.unlock()`   |   each returns `bool`; relocking
+            \\from the owning thread behaves differently on POSIX and Windows
+    );
+    table_row(120, "`os_condvar_create() -> Os_Condvar`   |   a native condition variable");
+    table_row(
+        121,
+        #string,oneline
+            \\`c.wait(m) -> bool`, `c.signal() -> bool`, `c.broadcast() -> bool`   |   as
+            \\for `Condvar`, with an `Os_Mutex` the caller holds
+    );
+    table_row(
+        122,
+        #string,oneline
+            \\`m.destroy()`, `c.destroy()`   |   release the native object of one copy,
+            \\exactly once
+    );
+    table_row(
+        123,
+        #string,oneline
+            \\`os_thread_yield_now()`, `os_thread_sleep_ms(ms)`   |   what `yield_now` and
+            \\`sleep_ms` call
+    );
+    table_row(
+        124,
+        #string,oneline
+            \\`os_wait_on_address(word, expected)`, `os_wake_by_address(word,
+            \\all)`   |   sleep while an `Atomic(u32)` holds `expected`, and wake such
+            \\sleepers (a futex on Linux, `WaitOnAddress` on Windows); the lock words of
+            \\this chapter are built on them
+    );
+    code_block(
+        125,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\#import "Os";
+            \\
+            \\Counter :: struct {
+            \\    lock: Os_Mutex;
+            \\    value: s64;
+            \\}
+            \\
+            \\add_hundred :: (data: *void) -> ?*void #c_call {
+            \\    counter := cast(*Counter) data;
+            \\    for i: 0..100 {
+            \\        _ := counter.lock.lock();
+            \\        counter.value += 1;
+            \\        _ := counter.lock.unlock();
+            \\    }
+            \\    return null;
+            \\}
+            \\
+            \\main :: () {
+            \\    counter := Counter.{ .lock = os_mutex_create() };
+            \\    if !counter.lock.ok return;
+            \\    defer counter.lock.destroy();        // an Os_Mutex owns a native object
+            \\    a := Os_Thread.os_thread_spawn(add_hundred, cast(*void) &counter);
+            \\    b := Os_Thread.os_thread_spawn(add_hundred, cast(*void) &counter);
+            \\    if !a.ok || !b.ok return;
+            \\    _ := a.join();
+            \\    _ := b.join();
+            \\    print("value {}\n", counter.value);
+            \\}
+    );
+    code_block(
+        126,
+        "text",
+        #string
+            \\value 200
+    );
+}
+
+render_section_97 :: () {
+    paragraph(
+        0,
+        #string,oneline
+            \\`Send` and `Sync` are the two typeclasses through which the compiler decides
+            \\which values may cross threads. This chapter says what they mean, how the
+            \\compiler decides them from a type's structure, which standard types declare
+            \\their own answer, how to declare instances for your own types, and what
+            \\generic code has to promise. It assumes "Threads and Tasks", "Typeclass
+            \\Declarations", "Instances" and "`where` Clauses".
+    );
+    subheading(1, "What the two classes mean");
+    paragraph(
+        2,
+        #string,oneline
+            \\`Send(T)` holds when a value of type `T` may move to another thread: the
+            \\thread that receives it may use it as its own. `Sync(T)` holds when a value of
+            \\type `T` may be read by several threads at once through a `*const T`. Both are
+            \\typeclasses of one type parameter, declared in the Prelude, so they need no
+            \\import and are present in a `--no-std` build too. They have no methods: the
+            \\compiler decides them itself. The standard library requires them where values
+            \\cross threads:
+    );
+    table_header(3, "Where   —   Requirement");
+    table_row(
+        4,
+        #string,oneline
+            \\`spawn_owned(value, entry)`   |   `Send(T) && Send(R)`: the value moves to the
+            \\new thread, and the result back
+    );
+    table_row(
+        5,
+        #string,oneline
+            \\`thread_scope(&ctx, tasks)`, `Thread_Pool.run(&ctx, tasks)`   |   `Sync(C)`:
+            \\every task reads the context through a `*const C`
+    );
+    table_row(
+        6,
+        #string,oneline
+            \\`Channel(T).send(value)`   |   `Send(T)`: the value moves to the receiving
+            \\thread
+    );
+    paragraph(
+        7,
+        #string,oneline
+            \\`Thread.spawn` checks nothing: it takes a `*void` (see "Threads and Tasks").
+            \\Applied to a type, `Send(T)` and `Sync(T)` are compile-time `bool` values,
+            \\which a program can test or print.
+    );
+    subheading(8, "The structural rule");
+    paragraph(
+        9,
+        #string,oneline
+            \\Unless an instance decides otherwise (next sections), the compiler decides
+            \\both classes from the type's structure:
+    );
+    bullet(
+        10,
+        #string,oneline
+            \\A raw pointer (`*T`, `*const T`, `[*]T`, `*void`, and the optional `?*T`), a
+            \\slice `[]T` and an `any` are neither `Send` nor `Sync`. Each refers to memory
+            \\the value does not own, which another thread may be using or may release.
+    );
+    bullet(
+        11,
+        #string,oneline
+            \\Every other type is `Send` when all its parts are `Send`, and `Sync` when all
+            \\its parts are `Sync`. Numbers, `bool`, `rune`, enums and procedure types are
+            \\both. `str` and `cstr` count as owned text and are both. Arrays, dynamic
+            \\arrays, tuples, structs, unions, `distinct` types, `?T` and `E!T` follow their
+            \\parts.
+    );
+    code_block(
+        12,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\#import "Meta";
+            \\
+            \\Point :: struct { x: f64; y: f64; }
+            \\Named :: struct { name: str; tags: [..]str; }
+            \\Shape :: union { Circle: f64; Square: s64; }
+            \\Cursor :: struct { at: *s64; }
+            \\Window :: struct { values: []s64; }
+            \\Boxed :: struct { value: any; }
+            \\
+            \\main :: () {
+            \\    pair: (s64, str);
+            \\    step: (s64) -> s64 = |x| x + 1;
+            \\    print("s64 {} str {} Point {} Named {} Shape {}\n", Send(s64), Send(str), Send(Point), Send(Named), Send(Shape));
+            \\    print("[4]s64 {} ?s64 {} tuple {} procedure {}\n", Send([4]s64), Send(?s64), Send(type_of(pair)), Send(type_of(step)));
+            \\    print("*s64 {} ?*s64 {} []s64 {} any {}\n", Send(*s64), Send(?*s64), Send([]s64), Send(any));
+            \\    print("Cursor {} Window {} Boxed {} [..]*s64 {}\n", Send(Cursor), Send(Window), Send(Boxed), Send([..]*s64));
+            \\    print("Sync: Point {} Named {} Cursor {}\n", Sync(Point), Sync(Named), Sync(Cursor));
+            \\}
+    );
+    code_block(
+        13,
+        "text",
+        #string
+            \\s64 true str true Point true Named true Shape true
+            \\[4]s64 true ?s64 true tuple true procedure true
+            \\*s64 false ?*s64 false []s64 false any false
+            \\Cursor false Window false Boxed false [..]*s64 false
+            \\Sync: Point true Named true Cursor false
+    );
+    subheading(14, "The standard thread types");
+    paragraph(
+        15,
+        #string,oneline
+            \\The synchronized types of "Synchronization" and the handles of "Threads and
+            \\Tasks" declare instances that replace the structural answer where it would be
+            \\wrong:
+    );
+    table_header(16, "Type   —   `Send`   —   `Sync`");
+    table_row(
+        17,
+        #string,oneline
+            \\`Mutex(T)`   |   when `T` is `Send`   |   when `T` is `Send` (the lock makes a
+            \\`Send` value safe to share)
+    );
+    table_row(
+        18,
+        #string,oneline
+            \\`Guard(T)`, `Shared_Guard(T)`   |   no: a guard stays on the thread that
+            \\locked   |   no
+    );
+    table_row(19, "`Condvar`, `Once`   |   yes   |   yes");
+    table_row(20, "`Atomic(T)`   |   yes, a pointer `T` included   |   yes");
+    table_row(21, "`Channel(T)`, `Shared(T)`   |   when `T` is `Send`   |   when `T` is `Send`");
+    table_row(22, "`Task(R)`   |   when `R` is `Send`   |   yes");
+    table_row(23, "`Thread`, `Thread_Pool`   |   yes   |   yes");
+    code_block(
+        24,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\#import "Thread";
+            \\#import "Thread/Task";
+            \\#import "Thread/Shared";
+            \\
+            \\both :: (T: type) -> str {
+            \\    if Send(T) && Sync(T) return "Send, Sync";
+            \\    if Send(T) return "Send only";
+            \\    if Sync(T) return "Sync only";
+            \\    return "neither";
+            \\}
+            \\
+            \\main :: () {
+            \\    print("Mutex(s64): {}; Mutex(*s64): {}\n", both(Mutex(s64)), both(Mutex(*s64)));
+            \\    print("Guard(s64): {}; Shared_Guard(s64): {}\n", both(Guard(s64)), both(Shared_Guard(s64)));
+            \\    print("Condvar: {}; Once: {}; Atomic(*s64): {}\n", both(Condvar), both(Once), both(Atomic(*s64)));
+            \\    print("Channel(s64): {}; Channel(*s64): {}\n", both(Channel(s64)), both(Channel(*s64)));
+            \\    print("Shared(s64): {}; Shared(*s64): {}\n", both(Shared(s64)), both(Shared(*s64)));
+            \\    print("Task(s64): {}; Task(*s64): {}\n", both(Task(s64)), both(Task(*s64)));
+            \\    print("Thread: {}; Thread_Pool: {}\n", both(Thread), both(Thread_Pool));
+            \\}
+    );
+    code_block(
+        25,
+        "text",
+        #string
+            \\Mutex(s64): Send, Sync; Mutex(*s64): neither
+            \\Guard(s64): neither; Shared_Guard(s64): neither
+            \\Condvar: Send, Sync; Once: Send, Sync; Atomic(*s64): Send, Sync
+            \\Channel(s64): Send, Sync; Channel(*s64): neither
+            \\Shared(s64): Send, Sync; Shared(*s64): neither
+            \\Task(s64): Send, Sync; Task(*s64): Sync only
+            \\Thread: Send, Sync; Thread_Pool: Send, Sync
+    );
+    subheading(26, "Instances for your own types");
+    paragraph(
+        27,
+        #string,oneline
+            \\A nominal type, such as a struct, union, enum or `distinct` type, can state
+            \\its own answer with an instance. `T ::: instance Send {}` and `T ::: instance
+            \\Sync {}` claim the property; `T ::: instance !Send {}` and `T ::: instance
+            \\!Sync {}` deny it (the space after `instance` may be left out:
+            \\`instance!Send`). An instance decides before the structure does. Like every
+            \\instance, it follows the orphan rule (see the section "Where an instance may
+            \\be declared: the orphan rule" of "Instances"): it belongs to the ownership
+            \\unit that declares the type, and any module of that unit may hold it.
+    );
+    paragraph(
+        28,
+        #string,oneline
+            \\A positive instance is a promise the compiler cannot check. Write one only
+            \\when the type itself makes sharing safe: it synchronizes access, or it refers
+            \\only to memory that nobody changes, or it is the only way to reach what it
+            \\points at. Here a table refers to a global that no code writes:
+    );
+    code_block(
+        29,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\#import "Thread";
+            \\#import "Thread/Task";
+            \\
+            \\PRIMES: [5]s64 = .[2, 3, 5, 7, 11];      // never written
+            \\
+            \\// Refers to data that never changes, so any thread may use it.
+            \\Table :: struct {
+            \\    entries: *const [5]s64;
+            \\}
+            \\Table ::: instance Send {}
+            \\Table ::: instance Sync {}
+            \\
+            \\sum :: (t: Table) -> s64 {
+            \\    total: s64 = 0;
+            \\    for v: t.entries.* total += v;
+            \\    return total;
+            \\}
+            \\
+            \\main :: () -> Thread_Error!void {
+            \\    task := spawn_owned(Table.{ .entries = &PRIMES }, sum)?;
+            \\    print("sum {}\n", task.join()?);
+            \\    return .Ok;
+            \\}
+    );
+    code_block(
+        30,
+        "text",
+        #string
+            \\sum 28
+    );
+    paragraph(
+        31,
+        #string,oneline
+            \\An instance of a generic type can carry a `where` clause, as `Mutex($T) :::
+            \\instance Sync where Send(T) {}` does in the standard library. Here the only
+            \\pointer to a heap value moves with its handle, so the handle may move whenever
+            \\the value may:
+    );
+    code_block(
+        32,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\#import "Memory";
+            \\#import "Thread";
+            \\#import "Thread/Task";
+            \\
+            \\// The only pointer to a value on the heap: moving the handle moves the value.
+            \\Unique :: struct {
+            \\    pointer: *$T;
+            \\}
+            \\Unique($T) ::: instance Send where Send(T) {}
+            \\
+            \\increment :: (box: Unique(s64)) -> s64 {
+            \\    defer delete(box.pointer);
+            \\    box.pointer.* += 1;
+            \\    return box.pointer.*;
+            \\}
+            \\
+            \\main :: () -> Thread_Error!void {
+            \\    #pattern ?p := new(s64) else { return .Ok; };
+            \\    p.* = 41;
+            \\    task := spawn_owned(Unique(s64).{ .pointer = p }, increment)?;
+            \\    print("{}\n", task.join()?);
+            \\    print("Unique(s64) {} Unique(*s64) {}\n", Send(Unique(s64)), Send(Unique(*s64)));
+            \\    return .Ok;
+            \\}
+    );
+    code_block(
+        33,
+        "text",
+        #string
+            \\42
+            \\Unique(s64) true Unique(*s64) false
+    );
+    paragraph(
+        34,
+        #string,oneline
+            \\A negative instance keeps a type on its thread even when all its parts could
+            \\move, for example a value whose meaning depends on the thread that made it:
+    );
+    code_block(
+        35,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\
+            \\// Numbers handed out by one thread; another thread's numbers are unrelated.
+            \\Ticket :: struct {
+            \\    number: s64;
+            \\}
+            \\Ticket ::: instance !Send {}
+            \\
+            \\main :: () {
+            \\    print("Ticket: Send {} Sync {}\n", Send(Ticket), Sync(Ticket));
+            \\}
+    );
+    code_block(
+        36,
+        "text",
+        #string
+            \\Ticket: Send false Sync true
+    );
+    paragraph(
+        37,
+        #string,oneline
+            \\An instance for a type of another ownership unit, such as a type of the
+            \\standard library, breaks the orphan rule:
+    );
+    code_block(
+        38,
+        "glosso",
+        #string
+            \\// guard_send.glo
+            \\// Does not compile
+            \\#import "Thread";
+            \\
+            \\Guard($T) ::: instance Send {}
+            \\
+            \\main :: () {}
+    );
+    code_block(
+        39,
+        "text",
+        #string
+            \\error: orphan instance 'Guard($T) ::: instance Send': neither 'Send' nor a type of its head is declared in this ownership unit; declare the instance beside the class or the type, or wrap the type in a struct of this unit, as Rust's orphan rule asks
+            \\  --> guard_send.glo:5:1
+            \\  |
+            \\5 | Guard($T) ::: instance Send {}
+            \\  | ^^^^^
+    );
+    subheading(40, "When a check fails");
+    paragraph(
+        41,
+        #string,oneline
+            \\A call whose type does not have the class is rejected at compile time. A value
+            \\that holds a pointer to a local cannot move to another thread, since the local
+            \\may be gone before the thread uses it:
+    );
+    code_block(
+        42,
+        "glosso",
+        #string
+            \\// borrowed.glo
+            \\// Does not compile
+            \\#import "Thread";
+            \\#import "Thread/Task";
+            \\
+            \\Borrowed :: struct {
+            \\    counter: *s64;
+            \\}
+            \\
+            \\bump :: (b: Borrowed) -> s64 {
+            \\    b.counter.* += 1;
+            \\    return b.counter.*;
+            \\}
+            \\
+            \\main :: () {
+            \\    x: s64 = 0;
+            \\    _ := spawn_owned(Borrowed.{ .counter = &x }, bump);
+            \\}
+    );
+    code_block(
+        43,
+        "text",
+        #string
+            \\error: constraint failed for spawn_owned
+            \\   --> borrowed.glo:17:10
+            \\   |
+            \\17 |     _ := spawn_owned(Borrowed.{ .counter = &x }, bump);
+            \\   |          ^^^^^^^^^^^
+            \\note: 'Send(Borrowed)' does not hold
+    );
+    paragraph(
+        44,
+        #string,oneline
+            \\Tasks that write through a pointer in their shared context would race with
+            \\each other, so a context holding one is not `Sync`:
+    );
+    code_block(
+        45,
+        "glosso",
+        #string
+            \\// tally.glo
+            \\// Does not compile
+            \\#import "Thread";
+            \\
+            \\Tally :: struct {
+            \\    total: *s64;
+            \\}
+            \\
+            \\add :: (t: *const Tally) {
+            \\    t.total.* += 1;
+            \\}
+            \\
+            \\main :: () {
+            \\    total: s64 = 0;
+            \\    tally: Tally = .{ .total = &total };
+            \\    tasks: [2]((*const Tally) -> void) = .[add, add];
+            \\    _ := thread_scope(&tally, tasks[..]);
+            \\}
+    );
+    code_block(
+        46,
+        "text",
+        #string
+            \\error: constraint failed for thread_scope
+            \\   --> tally.glo:17:10
+            \\   |
+            \\17 |     _ := thread_scope(&tally, tasks[..]);
+            \\   |          ^^^^^^^^^^^^
+            \\note: 'Sync(Tally)' does not hold
+    );
+    paragraph(
+        47,
+        #string,oneline
+            \\The usual repair is a synchronized type in place of the pointer: with `total:
+            \\Atomic(s64)` and `_ := t.total.fetch_add(1);` the context is `Sync`, and the
+            \\program compiles. A value that has to move is made to own its data, or is
+            \\shared through a `Shared(T)`.
+    );
+    subheading(48, "Generic code");
+    paragraph(
+        49,
+        #string,oneline
+            \\The body of a generic procedure is checked once, against what its `where`
+            \\clause promises (see "Checking Generic Bodies"). A generic procedure that
+            \\hands a `T` to another thread therefore states `where Send(T)` itself; without
+            \\it the body is rejected, whatever the callers pass:
+    );
+    code_block(
+        50,
+        "glosso",
+        #string
+            \\// run_later.glo
+            \\// Does not compile
+            \\#import "Thread";
+            \\#import "Thread/Task";
+            \\
+            \\run_later :: (value: $T, entry: (T) -> s64) -> Thread_Error!s64 {
+            \\    task := spawn_owned(value, entry)?;
+            \\    return task.join();
+            \\}
+            \\
+            \\main :: () {}
+    );
+    code_block(
+        51,
+        "text",
+        #string
+            \\error: constraint failed for spawn_owned
+            \\  --> run_later.glo:7:13
+            \\  |
+            \\7 |     task := spawn_owned(value, entry)?;
+            \\  |             ^^^^^^^^^^^
+            \\note: this generic body is checked once, at its definition, against what its 'where' clause promises
+            \\  --> run_later.glo:6:1
+            \\  |
+            \\6 | run_later :: (value: $T, entry: (T) -> s64) -> Thread_Error!s64 {
+            \\  | ^^^^^^^^^
+            \\note: 'Send(T)' does not hold
+    );
+    paragraph(
+        52,
+        #string,oneline
+            \\With the clause, the body compiles, and the check moves to each call:
+    );
+    code_block(
+        53,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\#import "Thread";
+            \\#import "Thread/Task";
+            \\
+            \\run_later :: (value: $T, entry: (T) -> s64) -> Thread_Error!s64 where Send(T) {
+            \\    task := spawn_owned(value, entry)?;
+            \\    return task.join();
+            \\}
+            \\
+            \\text_length :: (text: str) -> s64 {
+            \\    return text.count;
+            \\}
+            \\
+            \\triple :: (n: s64) -> s64 {
+            \\    return n * 3;
+            \\}
+            \\
+            \\main :: () -> Thread_Error!void {
+            \\    print("{} {}\n", run_later("seven", text_length)?, run_later(14, triple)?);
+            \\    return .Ok;
+            \\}
+    );
+    code_block(
+        54,
+        "text",
+        #string
+            \\5 42
+    );
+    paragraph(
+        55,
+        #string,oneline
+            \\A call with a `T` that is not `Send` (`run_later(&x, peek)` with `peek :: (p:
+            \\*s64) -> s64`) then fails at the call, with `constraint failed for run_later`
+            \\and the note `'Send(*s64)' does not hold`.
+    );
+}
+
+render_section_98 :: () {
+    paragraph(
+        0,
+        #string,oneline
+            \\A coroutine is a procedure that can stop in the middle, hand a value to the
+            \\code that runs it, and later continue where it stopped, with its local
+            \\variables intact. Glosso's coroutines are stackful: each one runs on a stack
+            \\of its own, so it can suspend from any depth of nested calls. They come from
+            \\the standard module `Jump`. This chapter covers creating, resuming and
+            \\destroying coroutines, the values passed in both directions, the three ways a
+            \\coroutine ends, the context inside one, awaitables with the ready-queue
+            \\scheduler, ownership, the runtime checks, and the targets. It assumes
+            \\"Built-in Types" for `any` and "Labels, `goto`, and Non-Local Transfers" for
+            \\`throw_current`. A coroutine runs on the thread that resumes it: coroutines
+            \\take turns, they do not run in parallel (for that, see "Threads and Tasks").
+    );
+    subheading(1, "A first coroutine");
+    code_block(
+        2,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\#import "Jump";
+            \\
+            \\count_up :: (data: ?*void) -> any {
+            \\    #pattern ?raw := data else { return "no limit"; };
+            \\    limit := cast(*s64) raw;
+            \\    for i: 0..limit.* _ := co_yield(i);
+            \\    return "done";
+            \\}
+            \\
+            \\main :: () {
+            \\    limit: s64 = 3;
+            \\    #pattern ?co := Coroutine.coroutine_create(count_up, &limit) else { return; };
+            \\    defer co.destroy();
+            \\    while co.status != .Done {
+            \\        if co.resume() == {
+            \\        case .Yielded(v); print("yielded {}\n", v);
+            \\        case .Returned(v); print("returned {}\n", v);
+            \\        case .Awaiting; print("awaiting\n");
+            \\        case .Failed(e); print("failed: {}\n", e);
+            \\        }
+            \\    }
+            \\}
+    );
+    code_block(
+        3,
+        "text",
+        #string
+            \\yielded 0
+            \\yielded 1
+            \\yielded 2
+            \\returned done
+    );
+    paragraph(
+        4,
+        #string,oneline
+            \\`Coroutine.coroutine_create(body, data)` makes a coroutine and returns a
+            \\`?*Coroutine`; the body has not started yet. Each `co.resume()` runs the body
+            \\until it calls `co_yield` or returns, and reports what happened as a
+            \\`Coroutine_Event`. `co_yield(value)` suspends the coroutine, and the `resume`
+            \\that ran it returns `.Yielded(value)`; the next `resume` continues after the
+            \\`co_yield`. When the body returns, `resume` returns `.Returned(result)` and
+            \\the status becomes `.Done`. `co.destroy()` releases the coroutine.
+    );
+    subheading(5, "Creating a coroutine");
+    paragraph(
+        6,
+        #string,oneline
+            \\The body is a `Coroutine_Body :: #fn_ptr(data: ?*void) -> any`.
+            \\`coroutine_create` takes these parameters:
+    );
+    table_header(7, "Parameter   —   Default   —   Meaning");
+    table_row(8, "`body: Coroutine_Body`   |      |   the procedure the coroutine runs");
+    table_row(
+        9,
+        #string,oneline
+            \\`data: ?*void`   |   `null`   |   handed to `body`; borrowed for the
+            \\coroutine's lifetime
+    );
+    table_row(
+        10,
+        #string,oneline
+            \\`stack_size: ssize`   |   64 KiB   |   the size of the coroutine's stack; a
+            \\positive size below 32 KiB is raised to 32 KiB, and a size of zero or less
+            \\makes `coroutine_create` return `null`
+    );
+    table_row(
+        11,
+        #string,oneline
+            \\`scheduler: ?*Scheduler`   |   `null`   |   the ready queue a `co_await`
+            \\returns the coroutine to (see below)
+    );
+    paragraph(
+        12,
+        #string,oneline
+            \\The result is `null` also when the coroutine cannot be allocated. A new
+            \\coroutine has the status `.Fresh`: the body starts at the first `resume`.
+    );
+    code_block(
+        13,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\#import "Jump";
+            \\
+            \\body :: (data: ?*void) -> any {
+            \\    return 0;
+            \\}
+            \\
+            \\main :: () {
+            \\    if Coroutine.coroutine_create(body, null, 0) == null print("stack size 0: null\n");
+            \\    #pattern ?small := Coroutine.coroutine_create(body, null, 1000) else { return; };
+            \\    defer small.destroy();
+            \\    #pattern ?big := Coroutine.coroutine_create(body, .stack_size = 256 * 1024) else { return; };
+            \\    defer big.destroy();
+            \\    #pattern ?usual := Coroutine.coroutine_create(body) else { return; };
+            \\    defer usual.destroy();
+            \\    print("stacks {} {} {}, status {}\n", small.stack.count, big.stack.count, usual.stack.count, usual.status);
+            \\}
+    );
+    code_block(
+        14,
+        "text",
+        #string
+            \\stack size 0: null
+            \\stacks 32768 262144 65536, status Fresh
+    );
+    paragraph(
+        15,
+        #string,oneline
+            \\Nothing guards the far end of a coroutine's stack, so the body and everything
+            \\it calls must fit in it; the default leaves room for ordinary code, and a body
+            \\with large local arrays asks for a larger stack. The record and the stack come
+            \\from the context's allocators at the call (see "The Implicit Context");
+            \\destroy the coroutine under the same context. A `Coroutine` is always used
+            \\through its pointer: it must not be copied or moved.
+    );
+    subheading(16, "Statuses and events");
+    table_header(17, "`Coroutine_Status`   —   Meaning");
+    table_row(18, "`.Fresh`   |   created; the body has not started");
+    table_row(19, "`.Running`   |   running now, inside a `resume`");
+    table_row(20, "`.Suspended`   |   stopped in `co_yield`; can be resumed");
+    table_row(21, "`.Waiting`   |   stopped in `co_await`, waiting for an `Awaitable`");
+    table_row(22, "`.Done`   |   the body returned (or called `co_return`)");
+    table_row(23, "`.Failed`   |   an exception left the body");
+    table_header(24, "`Coroutine_Event`   —   Status after it   —   Payload");
+    table_row(25, "`.Yielded`   |   `.Suspended`   |   `any`: the value given to `co_yield`");
+    table_row(26, "`.Awaiting`   |   `.Waiting`   |   `*Awaitable`: what the coroutine waits for");
+    table_row(27, "`.Returned`   |   `.Done`   |   `any`: the body's result");
+    table_row(28, "`.Failed`   |   `.Failed`   |   `any`: the value thrown out of the body");
+    paragraph(
+        29,
+        #string,oneline
+            \\`resume` accepts a coroutine whose status is `.Fresh`, `.Suspended` or
+            \\`.Waiting`; any other status fails a runtime check (see the end of the
+            \\chapter).
+    );
+    subheading(30, "Values in both directions");
+    paragraph(
+        31,
+        #string,oneline
+            \\`co.resume(input)` hands `input` to the coroutine: the `co_yield` at which it
+            \\was suspended returns it. The `resume` that starts a fresh coroutine has
+            \\nobody to receive its input (the body starts with `data` instead), so the
+            \\first value arrives with the second `resume`. Both values are `any`. A
+            \\`co_yield()` without an argument yields `false`, and a `resume()` without one
+            \\passes `false`.
+    );
+    paragraph(
+        32,
+        #string,oneline
+            \\An `any` carries a value together with its type (see "Built-in Types"). The
+            \\receiving side knows the type it expects and reads it through the `value`
+            \\pointer. Box the exact type you will read: an integer literal or a range index
+            \\in an `any` is an `ssize`, not an `s64`.
+    );
+    code_block(
+        33,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\#import "Jump";
+            \\
+            \\as_s64 :: (value: any) -> s64 {
+            \\    return (cast(*const s64) value.value).*;
+            \\}
+            \\
+            \\// Adds what it is sent; a negative number ends it.
+            \\running_total :: (data: ?*void) -> any {
+            \\    total: s64 = 0;
+            \\    while true {
+            \\        input := co_yield(total);
+            \\        n := as_s64(input);
+            \\        if n < 0 break;
+            \\        total += n;
+            \\    }
+            \\    return total;
+            \\}
+            \\
+            \\main :: () {
+            \\    #pattern ?co := Coroutine.coroutine_create(running_total) else { return; };
+            \\    defer co.destroy();
+            \\    _ := co.resume();                    // runs to the first co_yield
+            \\    inputs: [3]s64 = .[5, 10, 20];
+            \\    for n: inputs {
+            \\        #pattern .Yielded(total) := co.resume(n) else { return; };
+            \\        print("sent {}, total {}\n", n, as_s64(total));
+            \\    }
+            \\    stop: s64 = -1;
+            \\    #pattern .Returned(result) := co.resume(stop) else { return; };
+            \\    print("returned {}, status {}\n", as_s64(result), co.status);
+            \\}
+    );
+    code_block(
+        34,
+        "text",
+        #string
+            \\sent 5, total 5
+            \\sent 10, total 15
+            \\sent 20, total 35
+            \\returned 35, status Done
+    );
+    paragraph(
+        35,
+        #string,oneline
+            \\Yielding a local of the coroutine, as `running_total` yields `total`, is fine:
+            \\the coroutine's stack stays in place while it is suspended.
+    );
+    subheading(36, "How a coroutine ends");
+    paragraph(
+        37,
+        #string,oneline
+            \\A coroutine ends in one of three ways:
+    );
+    bullet(
+        38,
+        #string,oneline
+            \\The body returns. Its deferred statements run, `resume` returns
+            \\`.Returned(result)`, and the status becomes `.Done`.
+    );
+    bullet(
+        39,
+        #string,oneline
+            \\The body, or any procedure it calls, calls `co_return(value)`. The coroutine
+            \\ends at once with `.Returned(value)` and the status `.Done`. `co_return` never
+            \\returns, and no pending deferred statement runs, neither the body's nor those
+            \\of the procedures between the body and the call.
+    );
+    bullet(
+        40,
+        #string,oneline
+            \\An exception thrown with `throw_current` reaches the end of the body without a
+            \\`try` in the coroutine to catch it. `resume` returns `.Failed(payload)` and
+            \\the status becomes `.Failed`. A labeled `throw` matches only a `try` inside
+            \\the coroutine, never one in the code that resumed it (see "Labels, `goto`, and
+            \\Non-Local Transfers").
+    );
+    code_block(
+        41,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\#import "Jump";
+            \\
+            \\finish_early :: (data: ?*void) -> any {
+            \\    defer print("deferred in finish_early\n");
+            \\    _ := co_yield(1);
+            \\    co_return(7);
+            \\}
+            \\
+            \\finish_normally :: (data: ?*void) -> any {
+            \\    defer print("deferred in finish_normally\n");
+            \\    return 8;
+            \\}
+            \\
+            \\show :: (event: Coroutine_Event) {
+            \\    if event == {
+            \\    case .Yielded(v); print("yielded {}\n", v);
+            \\    case .Returned(v); print("returned {}\n", v);
+            \\    case .Awaiting; print("awaiting\n");
+            \\    case .Failed(e); print("failed: {}\n", e);
+            \\    }
+            \\}
+            \\
+            \\main :: () {
+            \\    #pattern ?a := Coroutine.coroutine_create(finish_early) else { return; };
+            \\    defer a.destroy();
+            \\    show(a.resume());
+            \\    show(a.resume());
+            \\    #pattern ?b := Coroutine.coroutine_create(finish_normally) else { return; };
+            \\    defer b.destroy();
+            \\    show(b.resume());
+            \\}
+    );
+    code_block(
+        42,
+        "text",
+        #string
+            \\yielded 1
+            \\returned 7
+            \\deferred in finish_normally
+            \\returned 8
+    );
+    code_block(
+        43,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\#import "Jump";
+            \\
+            \\// Reads decimal digits, yielding the number so far.
+            \\parse_digits :: (data: ?*void) -> any {
+            \\    #pattern ?raw := data else { return 0; };
+            \\    text := (cast(*str) raw).*;
+            \\    value: s64 = 0;
+            \\    for c: text {
+            \\        if c < #char "0" || c > #char "9" throw_current("not a digit");
+            \\        value = value * 10 + (cast(s64) c - cast(s64) #char "0");
+            \\        _ := co_yield(value);
+            \\    }
+            \\    return value;
+            \\}
+            \\
+            \\main :: () {
+            \\    input := "12x";
+            \\    #pattern ?co := Coroutine.coroutine_create(parse_digits, &input) else { return; };
+            \\    defer co.destroy();
+            \\    while co.status != .Done && co.status != .Failed {
+            \\        if co.resume() == {
+            \\        case .Yielded(v); print("so far {}\n", v);
+            \\        case .Returned(v); print("value {}\n", v);
+            \\        case .Awaiting;
+            \\        case .Failed(e); print("failed: {}\n", e);
+            \\        }
+            \\    }
+            \\    print("status {}\n", co.status);
+            \\}
+    );
+    code_block(
+        44,
+        "text",
+        #string
+            \\so far 1
+            \\so far 12
+            \\failed: not a digit
+            \\status Failed
+    );
+    subheading(45, "The context inside a coroutine");
+    paragraph(
+        46,
+        #string,oneline
+            \\A coroutine starts with a copy of the implicit context of the code that
+            \\created it, as it was at `coroutine_create` (see "The Implicit Context").
+            \\Changes the body makes to `context` stay with the coroutine across
+            \\suspensions, and changes the resumer makes stay with the resumer:
+    );
+    code_block(
+        47,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\#import "Jump";
+            \\
+            \\body :: (data: ?*void) -> any {
+            \\    print("body starts with {}\n", context.user_index);
+            \\    context.user_index = 50;
+            \\    _ := co_yield();
+            \\    print("body resumes with {}\n", context.user_index);
+            \\    return 0;
+            \\}
+            \\
+            \\main :: () {
+            \\    context.user_index = 1;
+            \\    #pattern ?co := Coroutine.coroutine_create(body) else { return; };
+            \\    defer co.destroy();
+            \\    context.user_index = 2;
+            \\    _ := co.resume();
+            \\    print("main sees {}\n", context.user_index);
+            \\    context.user_index = 3;
+            \\    _ := co.resume();
+            \\    print("main sees {}\n", context.user_index);
+            \\}
+    );
+    code_block(
+        48,
+        "text",
+        #string
+            \\body starts with 1
+            \\main sees 2
+            \\body resumes with 50
+            \\main sees 3
+    );
+    subheading(49, "Awaitables and the scheduler");
+    paragraph(
+        50,
+        #string,oneline
+            \\An `Awaitable` is a value that becomes available once. `a.init()` prepares one
+            \\before its first use. Inside a coroutine, `a.co_await()` returns the value:
+            \\when it is not available yet, the coroutine suspends with the event
+            \\`.Awaiting` and the status `.Waiting` until some code calls
+            \\`a.complete(result)`. `co_await` on a completed awaitable returns at once,
+            \\also outside a coroutine.
+    );
+    paragraph(
+        51,
+        #string,oneline
+            \\A `Scheduler` is a ready queue of coroutines; its zero value is empty.
+            \\`complete` does not run the waiting coroutines: it puts each one back on the
+            \\scheduler given to its `coroutine_create`. `run()` resumes the queued
+            \\coroutines in order until the queue is empty: a coroutine that yields goes to
+            \\the back of the queue, and one that awaits, returns or fails leaves it.
+            \\`scheduler_enqueue` is a method of `?*Scheduler`, so it is called on the
+            \\scheduler's address.
+    );
+    code_block(
+        52,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\#import "Jump";
+            \\
+            \\data_ready: Awaitable;
+            \\
+            \\consumer :: (data: ?*void) -> any {
+            \\    print("consumer: waiting\n");
+            \\    value := data_ready.co_await();
+            \\    print("consumer: got {}\n", value);
+            \\    return 0;
+            \\}
+            \\
+            \\ticker :: (data: ?*void) -> any {
+            \\    for i: 0..3 {
+            \\        print("ticker {}\n", i);
+            \\        _ := co_yield();
+            \\    }
+            \\    return 0;
+            \\}
+            \\
+            \\main :: () {
+            \\    data_ready.init();
+            \\    sched: Scheduler;
+            \\    #pattern ?a := Coroutine.coroutine_create(consumer, .scheduler = &sched) else { return; };
+            \\    defer a.destroy();
+            \\    #pattern ?b := Coroutine.coroutine_create(ticker, .scheduler = &sched) else { return; };
+            \\    defer b.destroy();
+            \\    (&sched).scheduler_enqueue(a);
+            \\    (&sched).scheduler_enqueue(b);
+            \\    sched.run();                         // returns when nothing is ready
+            \\    print("main: consumer {}, ticker {}\n", a.status, b.status);
+            \\    answer: s64 = 42;
+            \\    data_ready.complete(answer);         // puts the consumer back on its queue
+            \\    sched.run();
+            \\    print("main: consumer {}, ticker {}\n", a.status, b.status);
+            \\}
+    );
+    code_block(
+        53,
+        "text",
+        #string
+            \\consumer: waiting
+            \\ticker 0
+            \\ticker 1
+            \\ticker 2
+            \\main: consumer Waiting, ticker Done
+            \\consumer: got 42
+            \\main: consumer Done, ticker Done
+    );
+    code_block(
+        54,
+        "glosso",
+        #string
+            \\// enqueue.glo
+            \\// Does not compile
+            \\#import "Jump";
+            \\
+            \\body :: (data: ?*void) -> any {
+            \\    return 0;
+            \\}
+            \\
+            \\main :: () {
+            \\    sched: Scheduler;
+            \\    #pattern ?co := Coroutine.coroutine_create(body, .scheduler = &sched) else { return; };
+            \\    sched.scheduler_enqueue(co);
+            \\}
+    );
+    code_block(
+        55,
+        "text",
+        #string
+            \\error: no field 'scheduler_enqueue' in 'Scheduler'
+            \\   --> enqueue.glo:12:11
+            \\   |
+            \\12 |     sched.scheduler_enqueue(co);
+            \\   |           ^^^^^^^^^^^^^^^^^
+    );
+    table_header(56, "Declaration   —   Type   —   Meaning");
+    table_row(
+        57,
+        #string,oneline
+            \\`Awaitable.init`   |   `(*#self)`   |   makes the awaitable incomplete, with
+            \\no waiters
+    );
+    table_row(
+        58,
+        #string,oneline
+            \\`Awaitable.co_await`   |   `(*#self) -> any`   |   the value; waits for it
+            \\inside a coroutine
+    );
+    table_row(
+        59,
+        #string,oneline
+            \\`Awaitable.complete`   |   `(*#self, result: any)`   |   publishes `result`
+            \\and requeues every waiter
+    );
+    table_row(
+        60,
+        #string,oneline
+            \\`?*Scheduler.scheduler_enqueue`   |   `(#self, co: *Coroutine)`   |   appends
+            \\`co`; a coroutine already queued, `.Done` or `.Failed` is ignored
+    );
+    table_row(
+        61,
+        #string,oneline
+            \\`Scheduler.dequeue`   |   `(*#self) -> ?*Coroutine`   |   removes and returns
+            \\the first queued coroutine
+    );
+    table_row(
+        62,
+        #string,oneline
+            \\`Scheduler.run`   |   `(*#self)`   |   resumes queued coroutines until the
+            \\queue is empty
+    );
+    paragraph(
+        63,
+        #string,oneline
+            \\`run` is not an event loop: when every coroutine waits, it returns, and
+            \\progress continues after a `complete` and another `run`. An awaitable is
+            \\completed once, and the `result` it publishes is read by the waiters later, so
+            \\it must stay alive until they have read it.
+    );
+    paragraph(
+        64,
+        #string,oneline
+            \\A program can also take coroutines off the queue itself with `dequeue`. A
+            \\coroutine is on a queue at most once:
+    );
+    code_block(
+        65,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\#import "Jump";
+            \\
+            \\body :: (data: ?*void) -> any {
+            \\    _ := co_yield();
+            \\    return 0;
+            \\}
+            \\
+            \\main :: () {
+            \\    sched: Scheduler;
+            \\    #pattern ?a := Coroutine.coroutine_create(body, .scheduler = &sched) else { return; };
+            \\    defer a.destroy();
+            \\    #pattern ?b := Coroutine.coroutine_create(body, .scheduler = &sched) else { return; };
+            \\    defer b.destroy();
+            \\    (&sched).scheduler_enqueue(a);
+            \\    (&sched).scheduler_enqueue(b);
+            \\    (&sched).scheduler_enqueue(a);       // already queued: ignored
+            \\    count := 0;
+            \\    while true {
+            \\        #pattern ?co := sched.dequeue() else { break; };
+            \\        _ := co.resume();
+            \\        count += 1;
+            \\    }
+            \\    print("dequeued {} coroutines; a is {}\n", count, a.status);
+            \\}
+    );
+    code_block(
+        66,
+        "text",
+        #string
+            \\dequeued 2 coroutines; a is Suspended
+    );
+    subheading(67, "Ownership and lifetime");
+    bullet(
+        68,
+        #string,oneline
+            \\A coroutine owns its record, its stack and the values boxed into its events;
+            \\`destroy` releases them. `data` and the scheduler are borrowed: they outlive
+            \\the coroutine.
+    );
+    bullet(
+        69,
+        #string,oneline
+            \\A `.Done` or `.Failed` coroutine is always safe to destroy. Destroying a
+            \\`.Suspended` or `.Waiting` coroutine abandons the rest of its body: its
+            \\deferred statements never run, and what its locals own is not released. Before
+            \\destroying a waiting coroutine, also take it off its scheduler's queue and see
+            \\that no awaitable still lists it.
+    );
+    bullet(
+        70,
+        #string,oneline
+            \\An owner that the body returns passes to the code that resumed it, which
+            \\releases it with its type.
+    );
+    code_block(
+        71,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\#import "Jump";
+            \\
+            \\build :: (data: ?*void) -> any {
+            \\    items: [..]s64;
+            \\    items.push(1, 2, 3);
+            \\    return items;                        // the resumer now owns the array
+            \\}
+            \\
+            \\main :: () {
+            \\    #pattern ?co := Coroutine.coroutine_create(build) else { return; };
+            \\    defer co.destroy();
+            \\    #pattern .Returned(result) := co.resume() else { return; };
+            \\    items := (cast(*[..]s64) result.value).*;
+            \\    defer items.free();
+            \\    print("{}\n", items);
+            \\}
+    );
+    code_block(
+        72,
+        "text",
+        #string
+            \\[1, 2, 3]
+    );
+    paragraph(
+        73,
+        #string,oneline
+            \\Built with the debug allocator (see "Finding Memory Errors"), a program that
+            \\destroys a suspended coroutine reports what the abandoned locals still held:
+    );
+    code_block(
+        74,
+        "glosso",
+        #string
+            \\// abandon.glo
+            \\#import "Io";
+            \\#import "Jump";
+            \\
+            \\collect :: (data: ?*void) -> any {
+            \\    items: [..]s64;
+            \\    defer items.free();
+            \\    for i: 0..3 {
+            \\        items.push(cast(s64) i);
+            \\        _ := co_yield(items.count);
+            \\    }
+            \\    return items.count;
+            \\}
+            \\
+            \\main :: () {
+            \\    #pattern ?co := Coroutine.coroutine_create(collect) else { return; };
+            \\    _ := co.resume();
+            \\    _ := co.resume();
+            \\    print("destroying a {} coroutine\n", co.status);
+            \\    co.destroy();
+            \\}
+    );
+    code_block(
+        75,
+        "text",
+        #string
+            \\$ GLOSSO_DEBUG_ALLOCATOR=1 glosso compile abandon.glo
+            \\glosso: compile abandon.glo (target=x86_64-pc-linux-gnu)
+            \\glosso: link abandon (target=x86_64-pc-linux-gnu, -O1)
+            \\glosso: done abandon  (backend=exe, target=x86_64-pc-linux-gnu, -O1)
+            \\$ ./abandon
+            \\destroying a Suspended coroutine
+            \\glosso debug allocator: leaked 1 allocation(s), 64 byte(s)
+            \\  leak: 64 byte(s)
+            \\    allocated at:
+            \\      project/abandon.glo:9:9
+            \\      std/Jump.glo:947:23
+            \\      std/Jump.glo:657:13
+            \\      std/Jump.glo:995:9
+    );
+    paragraph(
+        76,
+        #string,oneline
+            \\`main` destroyed the coroutine while it was suspended in its second
+            \\`co_yield`, so the deferred `free` of `items` never ran.
+    );
+    subheading(77, "Runtime checks");
+    paragraph(
+        78,
+        #string,oneline
+            \\Misusing a coroutine is not recoverable. Each mistake below is a runtime check
+            \\that stays in every build: it writes `runtime check failed:` and the name of
+            \\the check to standard error and stops the program with status 134. In a build
+            \\with checks (`-O0`, `-O1`) the line starts with the position of the call in
+            \\the program.
+    );
+    table_header(79, "Check   —   Mistake");
+    table_row(
+        80,
+        #string,oneline
+            \\`jump.resume_running`   |   `resume` of a running coroutine, for example from
+            \\inside itself
+    );
+    table_row(81, "`jump.resume_finished`   |   `resume` of a `.Done` coroutine");
+    table_row(82, "`jump.resume_failed`   |   `resume` of a `.Failed` coroutine");
+    table_row(83, "`jump.yield_outside_coroutine`   |   `co_yield` outside a coroutine");
+    table_row(84, "`jump.return_outside_coroutine`   |   `co_return` outside a coroutine");
+    table_row(
+        85,
+        #string,oneline
+            \\`jump.await_outside_coroutine`   |   `co_await` of an incomplete awaitable
+            \\outside a coroutine
+    );
+    table_row(
+        86,
+        #string,oneline
+            \\`jump.await_without_scheduler`   |   `co_await` of an incomplete awaitable in
+            \\a coroutine created without a scheduler
+    );
+    table_row(
+        87,
+        #string,oneline
+            \\`jump.complete_twice`   |   `complete` of an awaitable that is already
+            \\complete
+    );
+    table_row(
+        88,
+        #string,oneline
+            \\`jump.coroutine_without_body`   |   `resume` entering a coroutine whose `body`
+            \\field was cleared
+    );
+    code_block(
+        89,
+        "glosso",
+        #string
+            \\// Exit: 134
+            \\#import "Io";
+            \\#import "Jump";
+            \\
+            \\once :: (data: ?*void) -> any {
+            \\    return 1;
+            \\}
+            \\
+            \\main :: () {
+            \\    #pattern ?co := Coroutine.coroutine_create(once) else { return; };
+            \\    _ := co.resume();
+            \\    print("status {}\n", co.status);
+            \\    _ := co.resume();
+            \\    print("not reached\n");
+            \\}
+    );
+    code_block(
+        90,
+        "text",
+        #string
+            \\status Done
+    );
+    paragraph(
+        91,
+        #string,oneline
+            \\Standard error receives `runtime check failed: jump.resume_finished`, after
+            \\the position of the second `resume`. A loop that drives a coroutine tests its
+            \\status before each `resume`, as the examples above do.
+    );
+    subheading(92, "Coroutines at compile time");
+    paragraph(
+        93,
+        #string,oneline
+            \\Code that runs at compile time (see "Compile-Time Evaluation") can create and
+            \\resume coroutines too, whatever the target: the compile-time interpreter runs
+            \\them. Here a top-level `#comptime` block uses the same procedure as `main`:
+    );
+    code_block(
+        94,
+        "glosso",
+        #string
+            \\// sums.glo
+            \\#import "Io";
+            \\#import "Jump";
+            \\
+            \\as_s64 :: (value: any) -> s64 {
+            \\    return (cast(*const s64) value.value).*;
+            \\}
+            \\
+            \\squares :: (data: ?*void) -> any {
+            \\    for i: 1..4 {
+            \\        n := cast(s64) i;
+            \\        _ := co_yield(n * n);
+            \\    }
+            \\    return 0;
+            \\}
+            \\
+            \\sum_of_squares :: () -> s64 {
+            \\    total: s64 = 0;
+            \\    #pattern ?co := Coroutine.coroutine_create(squares) else { return -1; };
+            \\    defer co.destroy();
+            \\    while true {
+            \\        #pattern .Yielded(v) := co.resume() else { break; };
+            \\        total += as_s64(v);
+            \\    }
+            \\    return total;
+            \\}
+            \\
+            \\#comptime {
+            \\    print("at compile time: {}\n", sum_of_squares());
+            \\}
+            \\
+            \\main :: () {
+            \\    print("at run time: {}\n", sum_of_squares());
+            \\}
+    );
+    code_block(
+        95,
+        "text",
+        #string
+            \\$ glosso compile sums.glo
+            \\glosso: compile sums.glo (target=x86_64-pc-linux-gnu)
+            \\at compile time: 14
+            \\glosso: link sums (target=x86_64-pc-linux-gnu, -O1)
+            \\glosso: done sums  (backend=exe, target=x86_64-pc-linux-gnu, -O1)
+            \\$ ./sums
+            \\at run time: 14
+    );
+    subheading(96, "Targets");
+    paragraph(
+        97,
+        #string,oneline
+            \\A coroutine needs code that saves and restores the machine state, which exists
+            \\for x86-64 on every operating system (Linux, Windows, FreeBSD, freestanding)
+            \\and for AArch64 and RISC-V 64 on Linux, Android included. Coroutines are not
+            \\available on wasm32 (`wasm32-wasi`, `wasm32-freestanding`) or on 32-bit x86: a
+            \\program that creates one does not build for those targets.
+    );
+    paragraph(
+        98,
+        #string,oneline
+            \\Code meant for every target keeps its coroutines under `#if` on the target
+            \\(see "Conditional Compilation: `#if`, `#assert`, and `#compile_error`").
+            \\`Jump` is a standard module, so a `--no-std` build has no coroutines.
+    );
+}

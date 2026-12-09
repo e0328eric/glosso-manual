@@ -13,6 +13,12 @@
 // deliberately incomplete; they are saved but not compiled.
 // `// Platform: Linux` restricts an example to that host; `// Output: Linux`
 // restricts its sample-output comparison. Windows and macOS are also supported.
+// A block with a line `// Does not compile` must fail to compile, and every
+// line starting with `error` or `warning` in the "text" block that follows it
+// must appear in the compiler's diagnostics, and so must each location line
+// `--> name.glo:LINE:COLUMN` (name it with a first line `// name.glo`).
+// MANUAL_EXAMPLE_DIR=dir keeps the outputs and the cache in dir instead of
+// build/example-tests (for runs in parallel).
 import assert from "node:assert/strict";
 import { mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { availableParallelism } from "node:os";
@@ -33,7 +39,7 @@ function examplePlatform(text, kind) {
   assert(platform, `Unknown example platform: ${marker[1]}`);
   return platform;
 }
-const outputDirectory = join(root, "build", "example-tests");
+const outputDirectory = process.env.MANUAL_EXAMPLE_DIR ? resolve(process.env.MANUAL_EXAMPLE_DIR) : join(root, "build", "example-tests");
 const cacheDirectory = join(outputDirectory, "cache");
 mkdirSync(cacheDirectory, { recursive: true });
 
@@ -104,6 +110,23 @@ async function checkChapter(chapter) {
     const args = ["compile", "--color", "never", "--cache-dir", cacheDirectory];
     if (!hasMain) args.push("--no-main", "--backend", "object");
     const compiled = await run(compiler, [...args, path, "-o", output], directory);
+    if (/^\/\/ Does not compile\s*$/m.test(block.text)) {
+      const next = chapter.blocks[position + 1];
+      const diagnostic = next && next.language === "text" && next.index === block.index + 1 ? next.text : "";
+      if (compiled.status === -1) failures.push(`${key}: the compiler did not run: ${compiled.stderr}`);
+      else if (compiled.status === 0) failures.push(`${key} compiles, but it is marked "Does not compile"`);
+      // A location line `--> name.glo:3:14` names the saved file: the
+      // compiler prints its whole path, which ends the same way.
+      for (const match of diagnostic.matchAll(/^\s*--> (\S+:\d+:\d+)\s*$/gm)) {
+        if (!compiled.stderr.includes(`/${match[1]}`))
+          failures.push(`${key}: the compiler reports no error at ${match[1]}\n  it reports\n    ${compiled.stderr.trim().split("\n").join("\n    ")}`);
+      }
+      for (const line of diagnostic.split("\n").filter(line => /^(error|warning)/.test(line.trim()))) {
+        if (!compiled.stderr.includes(line.trim()))
+          failures.push(`${key}: the compiler does not report\n    ${line.trim()}\n  it reports\n    ${compiled.stderr.trim().split("\n").join("\n    ")}`);
+      }
+      continue;
+    }
     if (compiled.status !== 0) {
       const errors = compiled.stderr.split("\n").filter(line => /^(error|note|help)/.test(line)).join("\n    ");
       failures.push(`${key} does not compile\n    ${errors || compiled.stderr.trim()}`);

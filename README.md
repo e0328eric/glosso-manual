@@ -42,19 +42,24 @@ GitHub Pages deploys the committed `dist/` directory. Rebuilding the local site 
 
 | Chapter | What you can do with it |
 | --- | --- |
-| Using a C Library | Build a native C archive from a Glosso program and call its functions. |
-| Compiler Options and Output Kinds | Select an executable, object, archive, shared library or textual IL dump. |
-| Inside a Build: Stages and Caches | Follow code through gloqbe, the assembler and the target linker, and inspect intermediate output. |
-| C Types, Callbacks, and Bindgen | Map headers to declarations and pass a Glosso callback through the C ABI. |
-| Inline Assembly, Object Files, and Intrinsics | Bind Glosso values in `#asm`, assemble a standalone source file and link it to C. |
-| Target Triples and Cross Builds | Choose an ABI and inspect a COFF, ELF or Wasm object. |
-| Freestanding and WebAssembly Programs | Run a WASI command or instantiate a freestanding module in JavaScript. |
+| Calling C, and Being Called from C | Call a C library, build a small C archive with the program, and export procedures to C (tutorial). |
+| Building for Other Machines | Build for musl, Windows, WASI and Android from one host (tutorial). |
+| The `glosso` Command | Select an executable, object, archive, shared library or textual IL dump, and the optimization level. |
+| Inside a Build: Stages, Caches, and Inspection | Follow code through gloqbe, the assembler and the target linker, and inspect intermediate output. |
+| Build Scripts and the `Compiler` Module | Drive compilations, C archives and app packaging from a Glosso program. |
+| Foreign Procedures and Libraries | Declare C procedures and the libraries that define them. |
+| Generating Bindings with Bindgen | Turn C headers into Glosso declarations at compile time. |
+| Inline Assembly | Bind Glosso values in `#asm` (Intel syntax, `.att_syntax` stretches), naked procedures and raw bytes. |
+| Building Native Code: `glosso cc`, `ar`, `rc`, and `link` | Compile and link C, assemble standalone sources, make archives and Windows resources. |
+| Targets and Cross Builds | Choose a target and an ABI and inspect a COFF, ELF or Wasm object. |
+| Freestanding, Bare-Metal, and WebAssembly Programs | Run a WASI command, instantiate a freestanding module in JavaScript, boot a 32-bit x86 kernel. |
 | Android Apps | Build and sign an APK without the Android SDK, install it with `adb`, and handle the app's window and input events. |
-| Compiling C and Building Archives | Preprocess, compile and link C with `glosso cc`, inspect an archive and compile Windows resources. |
 
 ## Edit the manual
 
-The 99 chapter titles and their stable route indexes live in `src/section_catalog.glo`. The corresponding `render_section_N` procedures are grouped in `src/sections_*.glo`. Keep those names and the numbers used in `app.js` in sync when adding or moving chapters. A new chapter takes the next free index, so existing routes keep working; `section_at` and `section_position` in the same file place it in the reading order that the index page and the previous/next buttons follow, and `manualSidebarGroups` in `app.js` places it in the sidebar. Primitive-type links use the titles in `reference-links.js`.
+The 127 chapter titles live in `src/section_catalog.glo`. A chapter's index is its route (`#/manual/N`) and its place in the reading order. The corresponding `render_section_N` procedures are grouped by part in `src/sections_*.glo`, which `main.glo` and `src/manual_ui.glo` import. Keep the catalog, those files and `manualSidebarGroups` in `app.js` (one group per part) in sync when adding or moving chapters; `section_at` and `section_position` in the catalog can place a chapter added later out of index order. Primitive-type links use the titles in `reference-links.js`.
+
+Every example is a test: `scripts/test-examples.mjs` builds each `glosso` block, runs it and compares its output with the `text` block after it. A block marked `// Does not compile` must fail, and the `error` and `-->` lines of the diagnostic after it must match the compiler's. Blocks that cannot be built alone are listed, with the reason, in `scripts/tests/manual-fragments.txt`.
 
 Use the existing Clay primitives for paragraphs, subheadings, notes, tables and code blocks. Backticks mark inline code. Chapter code is written as a Glosso multiline string. Give a multi-file example a first-line filename such as `// geometry.glo` or `// sample.h`. Put expected stdout in the following `text` block. Mark an intentional nonzero exit with a line such as `// Exit: 2` in the example. A transcript starting with `$ ` can show shell commands and output together.
 

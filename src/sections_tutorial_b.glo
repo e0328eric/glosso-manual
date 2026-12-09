@@ -1,0 +1,3509 @@
+#import "Format";
+#import "String_Builder";
+#import "Math/Core";
+#import "clay_ui.glo";
+
+#enable(public);
+
+// Chapters 6-11: Part I, Tutorial.
+
+render_section_6 :: () {
+    paragraph(
+        0,
+        #string,oneline
+            \\This chapter shows how Glosso holds text and how you work with it: reading the bytes and
+            \\the characters of a string, comparing strings, searching and splitting them, building
+            \\new text, and handing text to C. It assumes the earlier chapters of this tutorial:
+            \\variables, loops, procedures, structs, and dynamic arrays with `push` and `free`.
+    );
+    subheading(1, "A string is a view of bytes");
+    paragraph(
+        2,
+        #string,oneline
+            \\A string literal such as `"café"` has the type `str`. A `str` holds two things: the
+            \\address of the first byte and the number of bytes, `count`. The bytes are UTF-8, so a
+            \\character outside ASCII takes more than one byte: `"café"` has four characters and five
+            \\bytes. Indexing a string reads one byte, a `u8`. Slicing it with `a..b` gives another
+            \\`str` that views bytes `a` up to, but not including, `b`.
+    );
+    code_block(
+        3,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\
+            \\main :: () {
+            \\    word := "café";
+            \\    print("{} bytes\n", word.count);
+            \\    print("first byte: {} ({c})\n", word[0], word[0]);
+            \\    print("bytes 1 to 3: {}\n", word[1..3]);
+            \\    print("from byte 3: {}\n", word[3..]);
+            \\}
+    );
+    code_block(
+        4,
+        "text",
+        #string
+            \\5 bytes
+            \\first byte: 99 (c)
+            \\bytes 1 to 3: af
+            \\from byte 3: é
+    );
+    paragraph(
+        5,
+        #string,oneline
+            \\The placeholder `{}` prints a byte as a number; `{c}` prints it as a character. The
+            \\slice `word[3..]` holds the two bytes of `é`, so it prints as one character. Slice
+            \\positions count bytes, not characters.
+    );
+    paragraph(
+        6,
+        #string,oneline
+            \\A `str` never owns its bytes: copying a string copies the address and the count, and
+            \\both copies view the same bytes. The bytes of a literal live as long as the program
+            \\runs. Through a `str` the bytes are read-only, so this program does not compile:
+    );
+    code_block(
+        7,
+        "glosso",
+        #string
+            \\// shout.glo
+            \\// Does not compile
+            \\#import "Io";
+            \\
+            \\main :: () {
+            \\    word := "quiet";
+            \\    word[0] = #char "Q";
+            \\    print("{}\n", word);
+            \\}
+    );
+    code_block(
+        8,
+        "text",
+        #string
+            \\error: left side of assignment is not assignable
+            \\  --> shout.glo:7:5
+            \\  |
+            \\7 |     word[0] = #char "Q";
+            \\  |     ^^^^
+    );
+    paragraph(
+        9,
+        #string,oneline
+            \\To change text, you build a new string; the section on building new text, later in this
+            \\chapter, shows how.
+    );
+    subheading(10, "Characters: `#char` and `rune`");
+    paragraph(
+        11,
+        #string,oneline
+            \\`#char "x"` is a character literal. An ASCII character becomes a `u8` unless the context
+            \\asks for another type; any other character becomes a `rune`. A `rune` holds one Unicode
+            \\code point. It is not an integer: it has comparisons but no arithmetic, and `cast(u32)
+            \\r` and `cast(rune) n` convert between the two. `{}` prints a rune as its code point
+            \\number and `{c}` as the character.
+    );
+    paragraph(
+        12,
+        #string,oneline
+            \\A `for` loop over a string decodes the UTF-8 and gives you one `rune` per character;
+            \\`it_index` counts characters. To loop over the bytes instead, write `text.bytes()`.
+    );
+    code_block(
+        13,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\#import "Meta";
+            \\
+            \\main :: () {
+            \\    a := #char "a";
+            \\    e := #char "é";
+            \\    print("{} {}\n", type_name(type_of(a)), type_name(type_of(e)));
+            \\    print("{} {c}\n", e, e);
+            \\    next := cast(rune) (cast(u32) e + 1);
+            \\    print("after {c} comes {c}\n", e, next);
+            \\
+            \\    word := "naïve";
+            \\    letters := 0;
+            \\    for r: word {
+            \\        if r == #char "ï" print("ï is character {}\n", it_index);
+            \\        letters += 1;
+            \\    }
+            \\    print("{} characters, {} bytes\n", letters, word.count);
+            \\    high := 0;
+            \\    for b: word.bytes() if b >= 128 high += 1;
+            \\    print("{} bytes above 127\n", high);
+            \\}
+    );
+    code_block(
+        14,
+        "text",
+        #string
+            \\u8 rune
+            \\233 é
+            \\after é comes ê
+            \\ï is character 2
+            \\5 characters, 6 bytes
+            \\2 bytes above 127
+    );
+    paragraph(
+        15,
+        #string,oneline
+            \\In `r == #char "ï"` the literal takes the type of `r`, a `rune`. Character literals also
+            \\work as `case` labels, alone, in lists, and in ranges. This procedure counts vowels,
+            \\including the accented ones between `à` and `ü`:
+    );
+    code_block(
+        16,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\
+            \\is_vowel :: (r: rune) -> bool {
+            \\    if r == {
+            \\        case #char "a", #char "e", #char "i", #char "o", #char "u";
+            \\            return true;
+            \\        case #char "à" ..= #char "ü";
+            \\            return true;
+            \\        else;
+            \\            return false;
+            \\    }
+            \\}
+            \\
+            \\main :: () {
+            \\    count := 0;
+            \\    for r: "crème brûlée" if is_vowel(r) count += 1;
+            \\    print("{} vowels\n", count);
+            \\}
+    );
+    code_block(
+        17,
+        "text",
+        #string
+            \\5 vowels
+    );
+    subheading(18, "Comparing strings");
+    paragraph(
+        19,
+        #string,oneline
+            \\`==` and `!=` compare the contents of two strings. `<`, `<=`, `>` and `>=` order them
+            \\byte by byte, which is alphabetical order for lowercase ASCII words; every uppercase
+            \\ASCII letter comes before every lowercase one. `a <=> b` returns an `Ordering`: `Less`,
+            \\`Equal` or `Greater`.
+    );
+    code_block(
+        20,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\
+            \\main :: () {
+            \\    print("{} {}\n", "apple" == "apple", "apple" == "Apple");
+            \\    print("{} {}\n", "apple" < "banana", "Zebra" < "apple");
+            \\    print("{}\n", "pear" <=> "peach");
+            \\
+            \\    names: [4]str = .["pear", "fig", "apple", "kiwi"];
+            \\    first := names[0];
+            \\    for names if it < first first = it;
+            \\    print("first: {}\n", first);
+            \\}
+    );
+    code_block(
+        21,
+        "text",
+        #string
+            \\true false
+            \\true true
+            \\Greater
+            \\first: apple
+    );
+    subheading(22, "Searching, trimming, and splitting");
+    paragraph(
+        23,
+        #string,oneline
+            \\The standard module `Strings` adds methods to `str`. A few you will use often: `trim()`
+            \\drops white space at both ends, `starts_with`, `ends_with` and `contains` test for a
+            \\piece of text, `split(separator)` cuts a string into pieces, and `to_upper()` and
+            \\`to_lower()` change the case. This program cleans up a comma-separated list:
+    );
+    code_block(
+        24,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\#import "Strings";
+            \\
+            \\main :: () {
+            \\    line := "  apples, pears ,plums  ";
+            \\    fields := line.split(",");
+            \\    defer fields.free();
+            \\    for field: fields {
+            \\        name := field.trim();
+            \\        print("[{}] has {} letters\n", name, name.count);
+            \\    }
+            \\    print("{} {}\n", line.contains("pear"), "pears".starts_with("pe"));
+            \\    loud := "glosso".to_upper();
+            \\    defer loud.free();
+            \\    print("{}\n", loud);
+            \\}
+    );
+    code_block(
+        25,
+        "text",
+        #string
+            \\[apples] has 6 letters
+            \\[pears] has 5 letters
+            \\[plums] has 5 letters
+            \\true true
+            \\GLOSSO
+    );
+    paragraph(
+        26,
+        #string,oneline
+            \\Look at what each call gives back. `split` returns a dynamic array of `str`, and the
+            \\array is yours to free; the pieces in it are views into `line`, so you never free them.
+            \\`trim` returns a view too. `to_upper` writes new bytes, so it returns a string that owns
+            \\memory, and you free that string. A method that can allocate takes an `allocator`
+            \\parameter (here left at its default); that parameter is the sign that the result is
+            \\yours to release. "Owning and Freeing Memory" explains the rule.
+    );
+    subheading(27, "Building new text");
+    paragraph(
+        28,
+        #string,oneline
+            \\`+` joins two strings only when both are constants, and the compiler joins them while it
+            \\compiles: `GREETING :: "Hello, " + "world";` works. At run time it does not:
+    );
+    code_block(
+        29,
+        "glosso",
+        #string
+            \\// greet.glo
+            \\// Does not compile
+            \\greet :: (name: str) -> str {
+            \\    return "Hello, " + name;
+            \\}
+    );
+    code_block(
+        30,
+        "text",
+        #string
+            \\error: string concatenation with '+' requires constant strings; use String_Builder at runtime
+            \\  --> greet.glo:4:22
+            \\  |
+            \\4 |     return "Hello, " + name;
+            \\  |                      ^
+    );
+    paragraph(
+        31,
+        #string,oneline
+            \\You have three tools for making text at run time. `format` takes a format string like
+            \\`print` and returns a new `str` that owns its bytes: free it when you are done. `tprint`
+            \\does the same but puts the text in temporary storage, which you never free yourself; use
+            \\it for short-lived text. A `String_Builder` is a growing buffer that you write pieces
+            \\into, one at a time; free the builder when you are done with it. `format` and `tprint`
+            \\live in the module `Format`, the builder in `String_Builder`.
+    );
+    code_block(
+        32,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\#import "Format";
+            \\#import "String_Builder";
+            \\
+            \\greet :: (name: str) -> str {
+            \\    return format("Hello, {}!", name);
+            \\}
+            \\
+            \\main :: () {
+            \\    message := greet("Ada");
+            \\    defer message.free();
+            \\    print("{}\n", message);
+            \\
+            \\    builder := String_Builder.new();
+            \\    defer builder.free();
+            \\    for i: 1..=3 {
+            \\        if i > 1 builder.write_string(", ");
+            \\        builder.writef("#{}", i * 10);
+            \\    }
+            \\    print("{}\n", builder.to_string());
+            \\
+            \\    label := tprint("{} items", 3);
+            \\    print("{}\n", label);
+            \\}
+    );
+    code_block(
+        33,
+        "text",
+        #string
+            \\Hello, Ada!
+            \\#10, #20, #30
+            \\3 items
+    );
+    paragraph(
+        34,
+        #string,oneline
+            \\`builder.to_string()` lends you the builder's bytes as a `str`; the view is valid until
+            \\the next write to the builder or until it is freed. When you want to keep the text and
+            \\drop the builder, `builder.into_string()` hands the builder's memory over as a `str`
+            \\that you free later. And `builder.to_bytes()` gives a writable view of the bytes, which
+            \\is how you change text in place:
+    );
+    code_block(
+        35,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\#import "String_Builder";
+            \\
+            \\capitalized :: (word: str) -> str {
+            \\    builder := String_Builder.new();
+            \\    builder.write_string(word);
+            \\    bytes := builder.to_bytes();
+            \\    if bytes.count > 0 && bytes[0] >= #char "a" && bytes[0] <= #char "z" bytes[0] -= 32;
+            \\    return builder.into_string();
+            \\}
+            \\
+            \\main :: () {
+            \\    title := capitalized("glosso");
+            \\    defer title.free();
+            \\    print("{}\n", title);
+            \\}
+    );
+    code_block(
+        36,
+        "text",
+        #string
+            \\Glosso
+    );
+    subheading(37, "C strings");
+    paragraph(
+        38,
+        #string,oneline
+            \\C functions take text as a pointer to bytes that end with a zero byte. Glosso's type for
+            \\that is `cstr`: one pointer, no count. A string literal becomes a `cstr` when the
+            \\context asks for one. `cast(str) c` scans for the zero once and gives you a `str` view
+            \\of the same bytes. The other direction needs a copy, because a `str` has no zero byte at
+            \\its end: `name.c_string()` copies into temporary storage, and
+            \\`name.cstring_from_string()` returns a copy you free (both from `Strings`).
+    );
+    code_block(
+        39,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\#import "Strings";
+            \\
+            \\main :: () {
+            \\    c: cstr = "zero-terminated";
+            \\    s := cast(str) c;
+            \\    print("{} {}\n", s, s.count);
+            \\
+            \\    name := "glosso";
+            \\    short_lived := name.c_string();
+            \\    kept := name.cstring_from_string();
+            \\    defer kept.free();
+            \\    print("{} {}\n", short_lived, kept);
+            \\}
+    );
+    code_block(
+        40,
+        "text",
+        #string
+            \\zero-terminated 15
+            \\glosso glosso
+    );
+    paragraph(
+        41,
+        #string,oneline
+            \\A cast cannot add the missing zero byte, so `cast(cstr)` on a `str` is an error:
+    );
+    code_block(
+        42,
+        "glosso",
+        #string
+            \\// to_c.glo
+            \\// Does not compile
+            \\main :: () {
+            \\    name: str = "glosso";
+            \\    c := cast(cstr) name;
+            \\}
+    );
+    code_block(
+        43,
+        "text",
+        #string
+            \\error: cannot cast str to cstr
+            \\  --> to_c.glo:5:10
+            \\  |
+            \\5 |     c := cast(cstr) name;
+            \\  |          ^^^^
+    );
+    paragraph(
+        44,
+        #string,oneline
+            \\Glosso also has `string16` and `cstring16` for UTF-16 text, the encoding of the Windows
+            \\APIs; you meet them when calling those APIs.
+    );
+    subheading(45, "Where to go next");
+    bullet(
+        46,
+        #string,oneline
+            \\"Text Types: `str`, `cstr`, and UTF-16" gives every rule for the string types, including
+            \\the casts between strings and byte views.
+    );
+    bullet(
+        47,
+        #string,oneline
+            \\"Text and Character Literals" covers escapes, `c"..."` and `b"..."` literals, and
+            \\multi-line `#string` text; "`bool`, `rune`, and Conditions" covers `rune`.
+    );
+    bullet(
+        48,
+        #string,oneline
+            \\"Format Strings" and "Printing and Formatting Procedures" list every placeholder and the
+            \\procedures behind `print`, `format` and `tprint`.
+    );
+    bullet(
+        49,
+        #string,oneline
+            \\"Containers, Builders, Arenas, and Pools" documents `String_Builder`, and "Temporary
+            \\Storage" explains where `tprint` text lives and when it goes away.
+    );
+    bullet(
+        50,
+        #string,oneline
+            \\"Missing Values and Errors", the chapter after next, turns text into numbers with
+            \\`from_string`.
+    );
+}
+
+render_section_7 :: () {
+    paragraph(
+        0,
+        #string,oneline
+            \\Many values come in a few kinds: a card has one of four suits, a shape is a circle or a
+            \\rectangle, a command moves a robot or makes it speak. This chapter shows the two types
+            \\Glosso has for such values, `enum` for a choice among names and `union` for a choice
+            \\among kinds of data, and the patterns that take them apart. It assumes the switch
+            \\statement `if value == { case ...; }` from "Branching and Looping".
+    );
+    subheading(1, "Enums");
+    paragraph(
+        2,
+        #string,oneline
+            \\An `enum` declares a type whose values are the names you list. Each member ends with a
+            \\`;`. You name a member in full, `Suit.Hearts`, or as `.Hearts` wherever the enum type is
+            \\already known: in a typed declaration, an argument, a `case` label, or the other side of
+            \\a comparison. `print` writes a member's name.
+    );
+    code_block(
+        3,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\
+            \\Suit :: enum { Clubs; Diamonds; Hearts; Spades; }
+            \\
+            \\color :: (s: Suit) -> str {
+            \\    if s == {
+            \\        case .Diamonds, .Hearts; return "red";
+            \\        case .Clubs, .Spades;    return "black";
+            \\    }
+            \\}
+            \\
+            \\main :: () {
+            \\    trump := Suit.Hearts;
+            \\    lead: Suit = .Clubs;
+            \\    print("{} is {}\n", trump, color(trump));
+            \\    print("{} is {}\n", lead, color(lead));
+            \\    print("{} {}\n", trump == .Hearts, lead < trump);
+            \\    unset: Suit;
+            \\    print("{}\n", unset);
+            \\}
+    );
+    code_block(
+        4,
+        "text",
+        #string
+            \\Hearts is red
+            \\Clubs is black
+            \\true true
+            \\Clubs
+    );
+    paragraph(
+        5,
+        #string,oneline
+            \\Members compare in the order you declare them, so `Clubs < Hearts`, and a variable you
+            \\do not initialize holds the first member. A switch on an enum must handle every member;
+            \\the compiler names the ones you forgot:
+    );
+    code_block(
+        6,
+        "glosso",
+        #string
+            \\// suits.glo
+            \\// Does not compile
+            \\Suit :: enum { Clubs; Diamonds; Hearts; Spades; }
+            \\
+            \\color :: (s: Suit) -> str {
+            \\    if s == {
+            \\        case .Diamonds, .Hearts; return "red";
+            \\        case .Clubs;             return "black";
+            \\    }
+            \\}
+    );
+    code_block(
+        7,
+        "text",
+        #string
+            \\error: non-exhaustive switch
+            \\  --> suits.glo:6:5
+            \\  |
+            \\6 |     if s == {
+            \\  |     ^^
+            \\note: missing case: Suit.Spades
+            \\note: cover them, or add 'else' or '#partial'
+    );
+    paragraph(
+        8,
+        #string,oneline
+            \\An `else;` arm catches the members you do not list. Prefer listing them: when you add a
+            \\member later, every switch without `else` points you to the code that must learn about
+            \\it.
+    );
+    subheading(9, "Member values");
+    paragraph(
+        10,
+        #string,oneline
+            \\Each member is a number underneath. The first is 0 and each next one is one more, unless
+            \\you give a value with `Name :: value;`. The integer type that holds the numbers follows
+            \\the keyword `enum`; without one it is `ssize`. Comparisons such as `<` use the numbers,
+            \\and a variable you do not initialize holds 0, which is no member at all when you chose
+            \\values that leave 0 out. `cast` converts between an enum and its numbers in both
+            \\directions. An enum is not an integer: nothing converts without a `cast`, and there is
+            \\no arithmetic on members.
+    );
+    code_block(
+        11,
+        "glosso",
+        #string
+            \\// status.glo
+            \\#import "Io";
+            \\
+            \\Status :: enum u16 { Ok :: 200; Created; Not_Found :: 404; Gone :: 410; }
+            \\
+            \\main :: () {
+            \\    print("{} is {}\n", Status.Created, cast(u16) Status.Created);
+            \\    codes: [3]u16 = .[404, 200, 500];
+            \\    for codes {
+            \\        s := cast(Status) it;
+            \\        print("{} is {}\n", it, s);
+            \\    }
+            \\}
+    );
+    paragraph(
+        12,
+        #string,oneline
+            \\500 names no member. At the default optimization level the cast checks its value and
+            \\stops the program:
+    );
+    code_block(
+        13,
+        "text",
+        #string
+            \\$ glosso compile --run status.glo
+            \\glosso: compile status.glo (target=x86_64-pc-linux-gnu)
+            \\glosso: link status (target=x86_64-pc-linux-gnu, -O1)
+            \\glosso: done status  (backend=exe, target=x86_64-pc-linux-gnu, -O1)
+            \\Created is 201
+            \\404 is Not_Found
+            \\200 is Ok
+            \\project/status.glo:10:14: runtime check failed: the value is not a member of Status
+            \\glosso: program exited with status 134
+    );
+    subheading(14, "Tagged unions");
+    paragraph(
+        15,
+        #string,oneline
+            \\A `union` lists variants, and each variant may carry data of its own type, its payload.
+            \\A union value holds exactly one variant and remembers which one: the variant's tag is
+            \\stored next to the payload. A variant without a payload, such as `Point` below, is
+            \\written without a type.
+    );
+    code_block(
+        16,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\
+            \\Size :: struct { width: f64; height: f64; }
+            \\
+            \\Shape :: union {
+            \\    Circle: f64;
+            \\    Rectangle: Size;
+            \\    Point;
+            \\}
+            \\
+            \\area :: (s: Shape) -> f64 {
+            \\    if s == {
+            \\        case .Circle(r);    return 3.14 * r * r;
+            \\        case .Rectangle(z); return z.width * z.height;
+            \\        case .Point;        return 0.0;
+            \\    }
+            \\}
+            \\
+            \\main :: () {
+            \\    a := Shape.Circle(2.0);
+            \\    b: Shape = .Rectangle(.{ 3.0, 4.0 });
+            \\    c: Shape = .Point;
+            \\    print("{} {} {}\n", area(a), area(b), area(c));
+            \\    a.Rectangle = .{ 1.0, 0.5 };
+            \\    b.Point;
+            \\    print("{} {}\n", area(a), area(b));
+            \\    print("{} {}\n", b == c, a == c);
+            \\}
+    );
+    code_block(
+        17,
+        "text",
+        #string
+            \\12.56 12.0 0.0
+            \\0.5 0.0
+            \\true false
+    );
+    paragraph(
+        18,
+        #string,oneline
+            \\You make a union value by calling a variant like a procedure, `Shape.Circle(2.0)`, or
+            \\with the shorthand `.Circle(2.0)` when the type is known. A variant without a payload
+            \\needs no parentheses. Assigning to a variant, `a.Rectangle = ...`, switches the value to
+            \\that variant; the statement `b.Point;` does the same for a variant without a payload.
+            \\`==` compares two union values without any declaration: they are equal when they hold
+            \\the same variant with equal payloads.
+    );
+    paragraph(
+        19,
+        #string,oneline
+            \\In the switch, `case .Circle(r);` matches a circle and binds its payload to the new name
+            \\`r` for that arm. Such a name is a capture, and it holds a copy of the payload. You read
+            \\a payload through a pattern, which checks the tag first; reading `s.Circle` directly is
+            \\an error:
+    );
+    code_block(
+        20,
+        "glosso",
+        #string
+            \\// radius.glo
+            \\// Does not compile
+            \\Shape :: union { Circle: f64; Point; }
+            \\
+            \\radius :: (s: Shape) -> f64 {
+            \\    return s.Circle;
+            \\}
+    );
+    code_block(
+        21,
+        "text",
+        #string
+            \\error: tagged-union payload '.Circle' may only be bound by a pattern match
+            \\  --> radius.glo:6:14
+            \\  |
+            \\6 |     return s.Circle;
+            \\  |              ^^^^^^
+            \\note: match on the union and use that arm's payload capture, or enable #enable(allow_union_unwrap) for unsafe access
+    );
+    subheading(22, "A small interpreter");
+    paragraph(
+        23,
+        #string,oneline
+            \\Enums and unions work well together. Here a robot runs a list of commands. A command is
+            \\a union; the direction it faces is an enum. `#derive(Show)` on the union lets `print`
+            \\show a command, as it does for structs. A `case` can carry a guard, `if condition`, that
+            \\the captures may use: the arm runs only when the pattern matches and the guard is true;
+            \\otherwise the switch tries the next case.
+    );
+    code_block(
+        24,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\
+            \\Direction :: enum { North; East; South; West; }
+            \\
+            \\Command :: union #derive(Show) {
+            \\    Walk: s64;
+            \\    Face: Direction;
+            \\    Say: str;
+            \\    Stop;
+            \\}
+            \\
+            \\Robot :: struct { x: s64; y: s64; facing: Direction; }
+            \\
+            \\// Runs one command; returns false when the robot stops.
+            \\run :: (robot: *Robot, command: Command) -> bool {
+            \\    if command == {
+            \\        case .Walk(n) if n < 0;
+            \\            print("{} ignored: no walking backwards\n", command);
+            \\        case .Walk(n);
+            \\            if robot.facing == {
+            \\                case .North; robot.y += n;
+            \\                case .East;  robot.x += n;
+            \\                case .South; robot.y -= n;
+            \\                case .West;  robot.x -= n;
+            \\            }
+            \\        case .Face(d);
+            \\            robot.facing = d;
+            \\        case .Say(text);
+            \\            print("robot says: {}\n", text);
+            \\        case .Stop;
+            \\            return false;
+            \\    }
+            \\    return true;
+            \\}
+            \\
+            \\main :: () {
+            \\    program: [6]Command = .[
+            \\        .Walk(3), .Face(.East), .Walk(2), .Walk(-1), .Say("done"), .Stop,
+            \\    ];
+            \\    robot: Robot;
+            \\    for program {
+            \\        if !run(&robot, it) break;
+            \\    }
+            \\    print("at ({}, {}) facing {}\n", robot.x, robot.y, robot.facing);
+            \\}
+    );
+    code_block(
+        25,
+        "text",
+        #string
+            \\Walk(-1) ignored: no walking backwards
+            \\robot says: done
+            \\at (2, 3) facing East
+    );
+    paragraph(
+        26,
+        #string,oneline
+            \\The guarded arm `case .Walk(n) if n < 0;` covers nothing on its own, so the switch still
+            \\needs the plain `case .Walk(n);` after it. Patterns nest, too: `case .Face(.North);`
+            \\would match only a command that turns north.
+    );
+    subheading(27, "Testing for one variant: `#pattern`");
+    paragraph(
+        28,
+        #string,oneline
+            \\When only one variant matters, a full switch is more than you need. `#pattern P = value`
+            \\is a `bool` test: it is true when the value matches the pattern `P`, and its captures
+            \\exist where the test succeeded, such as the body of an `if` or a `while`. `#pattern P :=
+            \\value else { ... }` binds the captures for the rest of the block, and runs the `else`
+            \\block when the value does not match. That `else` block must leave the block, with
+            \\`return`, `break` or `continue`.
+    );
+    code_block(
+        29,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\
+            \\Command :: union { Walk: s64; Say: str; Stop; }
+            \\
+            \\distance :: (program: []Command) -> s64 {
+            \\    total: s64 = 0;
+            \\    for program {
+            \\        #pattern .Walk(n) := it else { continue; }
+            \\        total += n;
+            \\    }
+            \\    return total;
+            \\}
+            \\
+            \\main :: () {
+            \\    program: [4]Command = .[.Walk(3), .Say("hi"), .Walk(4), .Stop];
+            \\    print("walks {} steps\n", distance(program[..]));
+            \\    last := program[3];
+            \\    if #pattern .Say(text) = last {
+            \\        print("ends by saying {}\n", text);
+            \\    } else {
+            \\        print("does not end by talking\n");
+            \\    }
+            \\    stops := #pattern .Stop = last;
+            \\    print("stops: {}\n", stops);
+            \\}
+    );
+    code_block(
+        30,
+        "text",
+        #string
+            \\walks 7 steps
+            \\does not end by talking
+            \\stops: true
+    );
+    paragraph(
+        31,
+        #string,oneline
+            \\An `else` block that can finish normally would leave the capture without a value, so the
+            \\compiler rejects it:
+    );
+    code_block(
+        32,
+        "glosso",
+        #string
+            \\// steps.glo
+            \\// Does not compile
+            \\#import "Io";
+            \\
+            \\Command :: union { Walk: s64; Stop; }
+            \\
+            \\steps :: (c: Command) -> s64 {
+            \\    #pattern .Walk(n) := c else { print("not a walk\n"); }
+            \\    return n;
+            \\}
+    );
+    code_block(
+        33,
+        "text",
+        #string
+            \\error: the 'else' of a '#pattern ... :=' binding must not return normally
+            \\  --> steps.glo:8:5
+            \\  |
+            \\8 |     #pattern .Walk(n) := c else { print("not a walk\n"); }
+            \\  |     ^^^^^^^^
+            \\note: it has to be #Never - end it with 'return', 'break', 'continue', or a call to a #Never function
+    );
+    subheading(34, "Patterns for structs, arrays, and numbers");
+    paragraph(
+        35,
+        #string,oneline
+            \\Patterns are not only for unions. A struct pattern `.{ x, y }` takes the fields in
+            \\order; `.{ .x = 0, ... }` names a field and lets `...` stand for the others. An array
+            \\pattern `.[first, ...]` matches a view or array of at least one element. A number
+            \\pattern can be a range: `90..` means 90 and up, `80..=89` includes both ends. A name
+            \\that is not a constant, an enum member or a variant is a capture: it matches anything
+            \\and binds it. `_` matches anything without binding it.
+    );
+    code_block(
+        36,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\
+            \\Point :: struct { x: s64; y: s64; }
+            \\
+            \\where_is :: (p: Point) -> str {
+            \\    if p == {
+            \\        case .{ 0, 0 };            return "origin";
+            \\        case .{ .x = 0, ... };     return "on the y axis";
+            \\        case .{ .y = 0, ... };     return "on the x axis";
+            \\        case .{ x, y } if x == y;  return "on the diagonal";
+            \\        case _;                    return "somewhere else";
+            \\    }
+            \\}
+            \\
+            \\grade :: (score: s64) -> str {
+            \\    if score == {
+            \\        case 90..;     return "A";
+            \\        case 80..=89;  return "B";
+            \\        case 0..=79;   return "C";
+            \\        else;          return "not a score";
+            \\    }
+            \\}
+            \\
+            \\first_word :: (words: []str) -> str {
+            \\    #pattern .[first, ...] := words else { return "(none)"; }
+            \\    return first;
+            \\}
+            \\
+            \\main :: () {
+            \\    points: [4]Point = .[.{ 0, 0 }, .{ 0, 5 }, .{ 3, 3 }, .{ 1, 2 }];
+            \\    for points print("{}\n", where_is(it));
+            \\    print("{} {} {} {}\n", grade(95), grade(85), grade(12), grade(-1));
+            \\    names: [2]str = .["ada", "bob"];
+            \\    print("{} {}\n", first_word(names[..]), first_word(names[0..0]));
+            \\}
+    );
+    code_block(
+        37,
+        "text",
+        #string
+            \\origin
+            \\on the y axis
+            \\on the diagonal
+            \\somewhere else
+            \\A B C not a score
+            \\ada (none)
+    );
+    subheading(38, "A union that contains itself");
+    paragraph(
+        39,
+        #string,oneline
+            \\An arithmetic expression is a number, or an operation on two smaller expressions. A
+            \\union can describe that, but it cannot contain itself directly, because its size would
+            \\be infinite. It refers to its smaller parts through pointers instead:
+    );
+    code_block(
+        40,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\
+            \\Expr :: union {
+            \\    Number: s64;
+            \\    Add: [2]*Expr;
+            \\    Mul: [2]*Expr;
+            \\}
+            \\
+            \\eval :: (e: *Expr) -> s64 {
+            \\    if e.* == {
+            \\        case .Number(n); return n;
+            \\        case .Add(args); return eval(args[0]) + eval(args[1]);
+            \\        case .Mul(args); return eval(args[0]) * eval(args[1]);
+            \\    }
+            \\}
+            \\
+            \\main :: () {
+            \\    // (2 + 3) * 4
+            \\    two: Expr = .Number(2);
+            \\    three: Expr = .Number(3);
+            \\    four: Expr = .Number(4);
+            \\    sum: Expr = .Add(.[&two, &three]);
+            \\    product: Expr = .Mul(.[&sum, &four]);
+            \\    print("{}\n", eval(&product));
+            \\}
+    );
+    code_block(
+        41,
+        "text",
+        #string
+            \\20
+    );
+    paragraph(
+        42,
+        #string,oneline
+            \\Writing the union with a payload of its own type is an error that suggests the fix:
+    );
+    code_block(
+        43,
+        "glosso",
+        #string
+            \\// negate.glo
+            \\// Does not compile
+            \\Expr :: union {
+            \\    Number: s64;
+            \\    Negate: Expr;
+            \\}
+            \\
+            \\zero :: () -> Expr {
+            \\    return .Number(0);
+            \\}
+    );
+    code_block(
+        44,
+        "text",
+        #string
+            \\error: union 'Expr' contains itself by value (Expr.Negate -> Expr), so its size would be infinite; refer to it through a pointer, slice or dynamic array instead
+            \\  --> negate.glo:5:13
+            \\  |
+            \\5 |     Negate: Expr;
+            \\  |             ^^^^
+    );
+    subheading(45, "Where to go next");
+    bullet(
+        46,
+        #string,oneline
+            \\"`enum` and `enum_flags`" covers member values, conversions, reflection over members,
+            \\and `enum_flags` for sets of bit flags.
+    );
+    bullet(
+        47,
+        #string,oneline
+            \\"Tagged and Untagged Unions" covers declared tag types, `#from` variants, untagged C
+            \\unions with `#raw`, and layout.
+    );
+    bullet(
+        48,
+        #string,oneline
+            \\"Switches", "Pattern Matching" and "Pattern Coverage" give every pattern form, the rules
+            \\for guards, `#partial` and `#falling`, and how the compiler decides that a switch covers
+            \\every value.
+    );
+    bullet(
+        49,
+        #string,oneline
+            \\"Missing Values and Errors", the next chapter, uses the same patterns on `?T` and `E!T`,
+            \\two unions the language provides.
+    );
+}
+
+render_section_8 :: () {
+    paragraph(
+        0,
+        #string,oneline
+            \\Some operations have no answer to give: a search finds nothing, a text is not a number,
+            \\a file is missing. This chapter shows the two types Glosso uses for that, `?T` for a
+            \\value that may be absent and `E!T` for a value or an error, and the `?` operator that
+            \\passes a failure on to the caller. It also shows how `main` reports an error. It assumes
+            \\the patterns of "Enums, Unions, and Matching".
+    );
+    subheading(1, "A value that may be missing: `?T`");
+    paragraph(
+        2,
+        #string,oneline
+            \\A value of type `?T` (read "optional T") holds either a `T` or nothing. Nothing is
+            \\written `null`; a present value is written `?x`. In a procedure that returns `?T`,
+            \\`return x;` with a plain `T` returns `?x` for you. `print` shows a present value with
+            \\its `?`.
+    );
+    code_block(
+        3,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\
+            \\find :: (names: []str, wanted: str) -> ?ssize {
+            \\    for names {
+            \\        if it == wanted return it_index;
+            \\    }
+            \\    return null;
+            \\}
+            \\
+            \\main :: () {
+            \\    names: [3]str = .["ada", "bob", "cy"];
+            \\    bob := find(names[..], "bob");
+            \\    dan := find(names[..], "dan");
+            \\    print("{} {}\n", bob, dan);
+            \\
+            \\    if bob == {
+            \\        case ?i;   print("bob is at {}\n", i);
+            \\        case null; print("no bob\n");
+            \\    }
+            \\    if #pattern ?i = dan print("dan is at {}\n", i);
+            \\    print("{} {} {}\n", bob.is_some(), dan.is_none(), dan == null);
+            \\
+            \\    later: ?s64;
+            \\    later = ?42;
+            \\    print("{}\n", later);
+            \\}
+    );
+    code_block(
+        4,
+        "text",
+        #string
+            \\?1 null
+            \\bob is at 1
+            \\true true true
+            \\?42
+    );
+    paragraph(
+        5,
+        #string,oneline
+            \\`?T` is a union with two variants, so the patterns of the previous chapter take it
+            \\apart: `case ?i;` matches a present value and binds it, `case null;` matches nothing.
+            \\`is_some()`, `is_none()` and `== null` test without taking the value out, and so does
+            \\the prefix `!`: `!dan` is true when `dan` is `null`. A `?T` variable you do not
+            \\initialize is `null`.
+    );
+    paragraph(
+        6,
+        #string,oneline
+            \\A `?ssize` is not an `ssize`. The compiler does not let you forget the missing case:
+    );
+    code_block(
+        7,
+        "glosso",
+        #string
+            \\// lookup.glo
+            \\// Does not compile
+            \\#import "Io";
+            \\
+            \\find :: (names: []str, wanted: str) -> ?ssize {
+            \\    for names if it == wanted return it_index;
+            \\    return null;
+            \\}
+            \\
+            \\main :: () {
+            \\    names: [2]str = .["ada", "bob"];
+            \\    i: ssize = find(names[..], "bob");
+            \\    print("{}\n", names[i]);
+            \\}
+    );
+    code_block(
+        8,
+        "text",
+        #string
+            \\error: got ?ssize, expected ssize
+            \\   --> lookup.glo:12:16
+            \\   |
+            \\12 |     i: ssize = find(names[..], "bob");
+            \\   |                ^^^^
+    );
+    subheading(9, "Turning text into numbers");
+    paragraph(
+        10,
+        #string,oneline
+            \\`from_string(T, text)` reads a value of type `T` from text and returns a `?T`: `null`
+            \\when the text is not a `T`. It needs no import. It is strict: the whole text must be the
+            \\value, with no spaces around it, and the value must fit the type.
+    );
+    code_block(
+        11,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\
+            \\main :: () {
+            \\    inputs: [5]str = .["12", " 7", "-3", "4.5", "99999999999999999999"];
+            \\    total: s64 = 0;
+            \\    for inputs {
+            \\        n := from_string(s64, it);
+            \\        print("[{}] -> {}\n", it, n);
+            \\        if #pattern ?value = n total += value;
+            \\    }
+            \\    print("total {}\n", total);
+            \\    print("{} {}\n", from_string(f64, "4.5"), from_string(bool, "true"));
+            \\}
+    );
+    code_block(
+        12,
+        "text",
+        #string
+            \\[12] -> ?12
+            \\[ 7] -> null
+            \\[-3] -> ?-3
+            \\[4.5] -> null
+            \\[99999999999999999999] -> null
+            \\total 9
+            \\?4.5 ?true
+    );
+    subheading(13, "Helpers on `?T`");
+    paragraph(
+        14,
+        #string,oneline
+            \\A few methods cover the common cases without a pattern. `unwrap_or(fallback)` gives the
+            \\value or the fallback. `map(f)` applies `f` to a present value and keeps `null` as it
+            \\is. `and_then(f)` chains a step that may itself fail, where `f` returns a `?U`.
+            \\`ok_or(error)` turns `null` into an error, which the next sections need.
+    );
+    code_block(
+        15,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\
+            \\half :: (n: s64) -> ?s64 {
+            \\    if n % 2 != 0 return null;
+            \\    return n / 2;
+            \\}
+            \\
+            \\main :: () {
+            \\    print("{} {}\n", half(10), half(7));
+            \\    print("{} {}\n", half(10).unwrap_or(0), half(7).unwrap_or(0));
+            \\    print("{}\n", half(10).map(|h| h * 100));
+            \\    print("{} {}\n", half(12).and_then(half), half(10).and_then(half));
+            \\    print("{}\n", half(7).ok_or("odd"));
+            \\}
+    );
+    code_block(
+        16,
+        "text",
+        #string
+            \\?5 null
+            \\5 0
+            \\?500
+            \\?3 null
+            \\Err(odd)
+    );
+    subheading(17, "Pointers that may be null");
+    paragraph(
+        18,
+        #string,oneline
+            \\A plain pointer `*T` always points at a value; `null` is not one of its values. A
+            \\pointer that may be absent has the type `?*T`. It takes no more room than the pointer,
+            \\because the address 0 stands for `null`. A `*T` becomes a `?*T` by itself; to get the
+            \\`*T` back, you match it with a pattern. This program walks a linked list whose last node
+            \\has no next node:
+    );
+    code_block(
+        19,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\#import "Meta";
+            \\
+            \\Node :: struct {
+            \\    value: s64;
+            \\    next: ?*Node;
+            \\}
+            \\
+            \\main :: () {
+            \\    c := Node.{ 30, null };
+            \\    b := Node.{ 20, &c };
+            \\    a := Node.{ 10, &b };
+            \\    total: s64 = 0;
+            \\    cursor: ?*Node = &a;
+            \\    while #pattern ?node = cursor {
+            \\        total += node.value;
+            \\        cursor = node.next;
+            \\    }
+            \\    print("{}\n", total);
+            \\    print("{} {}\n", size_of(*Node), size_of(?*Node));
+            \\}
+    );
+    code_block(
+        20,
+        "text",
+        #string
+            \\60
+            \\8 8
+    );
+    paragraph(
+        21,
+        #string,oneline
+            \\The loop runs as long as `cursor` holds a pointer, and `node` is that pointer, a
+            \\`*Node`. Writing `null` where a plain pointer is expected is an error, and the notes
+            \\point to `?*T`:
+    );
+    code_block(
+        22,
+        "glosso",
+        #string
+            \\// no_null.glo
+            \\// Does not compile
+            \\main :: () {
+            \\    p: *s64 = null;
+            \\}
+    );
+    code_block(
+        23,
+        "text",
+        #string
+            \\error: 'null' is not a value of *s64
+            \\  --> no_null.glo:4:15
+            \\  |
+            \\4 |     p: *s64 = null;
+            \\  |               ^^^^
+            \\note: a plain pointer excludes zero - write ?*s64 for a pointer that may be absent
+            \\note: then 'null' is the absent ?*s64
+    );
+    subheading(24, "A value or an error: `E!T`");
+    paragraph(
+        25,
+        #string,oneline
+            \\When a caller needs to know why something failed, return an `E!T` (read "E or T"):
+            \\either `.Ok(value)` with a `T`, or `.Err(error)` with an `E`. The error type comes
+            \\first. It can be any type; an enum of the possible failures is common. In a procedure
+            \\that returns `E!T`, `return value;` with a plain `T` means `.Ok(value)`.
+    );
+    code_block(
+        26,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\
+            \\Age_Error :: enum { Empty; Not_A_Number; Too_Old; }
+            \\
+            \\read_age :: (text: str) -> Age_Error!s64 {
+            \\    if text.count == 0 return .Err(.Empty);
+            \\    #pattern ?n := from_string(s64, text) else { return .Err(.Not_A_Number); }
+            \\    if n > 150 return .Err(.Too_Old);
+            \\    return n;
+            \\}
+            \\
+            \\main :: () {
+            \\    inputs: [4]str = .["42", "", "abc", "200"];
+            \\    for inputs {
+            \\        r := read_age(it);
+            \\        if r == {
+            \\            case .Ok(age);        print("{} -> age {}\n", r, age);
+            \\            case .Err(.Too_Old);  print("{} -> nobody is that old\n", r);
+            \\            case .Err(e);         print("{} -> error {}\n", r, e);
+            \\        }
+            \\    }
+            \\}
+    );
+    code_block(
+        27,
+        "text",
+        #string
+            \\Ok(42) -> age 42
+            \\Err(Empty) -> error Empty
+            \\Err(Not_A_Number) -> error Not_A_Number
+            \\Err(Too_Old) -> nobody is that old
+    );
+    paragraph(
+        28,
+        #string,oneline
+            \\`E!T` has helpers like those of `?T`: `is_ok()`, `is_err()`, `unwrap_or(fallback)`,
+            \\`map(f)`, and `ok()` and `err()`, which keep one side as a `?T` or a `?E`.
+    );
+    subheading(29, "Passing a failure on with `?`");
+    paragraph(
+        30,
+        #string,oneline
+            \\Often a procedure cannot handle a failure itself and should hand it to its caller. The
+            \\postfix operator `?` does that. On an `E!T`, `r?` is the value when `r` is `.Ok`; when
+            \\`r` is `.Err`, the procedure returns that error at once. On a `?T` it does the same with
+            \\`null`. Deferred statements run on the way out, so the cleanup in a `defer` happens
+            \\either way.
+    );
+    code_block(
+        31,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\#import "Strings";
+            \\
+            \\Age_Error :: enum { Empty; Not_A_Number; Too_Old; }
+            \\
+            \\read_age :: (text: str) -> Age_Error!s64 {
+            \\    if text.count == 0 return .Err(.Empty);
+            \\    n := from_string(s64, text).ok_or(Age_Error.Not_A_Number)?;
+            \\    if n > 150 return .Err(.Too_Old);
+            \\    return n;
+            \\}
+            \\
+            \\// "ada:36,bob:41" -> the sum of the ages
+            \\total_age :: (records: str) -> Age_Error!s64 {
+            \\    fields := records.split(",");
+            \\    defer fields.free();
+            \\    total: s64 = 0;
+            \\    for fields {
+            \\        #pattern ?parts := it.split_once(":") else { return .Err(.Empty); }
+            \\        total += read_age(parts.after)?;
+            \\    }
+            \\    return total;
+            \\}
+            \\
+            \\main :: () {
+            \\    print("{}\n", total_age("ada:36,bob:41"));
+            \\    print("{}\n", total_age("ada:36,bob:x"));
+            \\    print("{}\n", total_age("ada:36,bob"));
+            \\}
+    );
+    code_block(
+        32,
+        "text",
+        #string
+            \\Ok(77)
+            \\Err(Not_A_Number)
+            \\Err(Empty)
+    );
+    paragraph(
+        33,
+        #string,oneline
+            \\`split_once(":")` from `Strings` returns a `?String_Split` whose `before` and `after`
+            \\are the two sides. In `read_age`, `from_string` gives a `?s64`, which carries no error
+            \\value; `ok_or` turns its `null` into `.Err(.Not_A_Number)` so that `?` can return it.
+            \\Without `ok_or` the `?` has no error to return, and the compiler says so:
+    );
+    code_block(
+        34,
+        "glosso",
+        #string
+            \\// read_age.glo
+            \\// Does not compile
+            \\Age_Error :: enum { Not_A_Number; Too_Old; }
+            \\
+            \\read_age :: (text: str) -> Age_Error!s64 {
+            \\    n := from_string(s64, text)?;
+            \\    if n > 150 return .Err(.Too_Old);
+            \\    return n;
+            \\}
+    );
+    code_block(
+        35,
+        "text",
+        #string
+            \\error: no overload '?' accepts these arguments
+            \\  --> read_age.glo:6:32
+            \\  |
+            \\6 |     n := from_string(s64, text)?;
+            \\  |                                ^
+            \\note: constraint failed for ?
+            \\  --> read_age.glo:6:32
+            \\  |
+            \\6 |     n := from_string(s64, text)?;
+            \\  |                                ^
+            \\note: neither side of `(Try(Carrier).Residual == Try(Target).Residual) || Propagate(Try(Carrier).Residual, Try(Target).Residual)` holds
+            \\note: - `Try(Carrier).Residual == Try(Target).Residual` is false, with Carrier = ?s64, Target = Age_Error!s64
+            \\note: - 'Propagate(Option_Residual, Result_Residual(Age_Error))' does not hold
+            \\note:   - no instance matches
+            \\note: possible candidates for '?':
+            \\candidate: ? :: (__empty0: Target, value: Carrier) -> Try_Branch(Try.Output(Carrier), Target)
+    );
+    paragraph(
+        36,
+        #string,oneline
+            \\`?` leaves the procedure, so the procedure's result must be able to carry the failure,
+            \\as a `?T` or an `E!T` can. In a procedure that returns nothing, such as this `main`,
+            \\there is nowhere to send it:
+    );
+    code_block(
+        37,
+        "glosso",
+        #string
+            \\// no_boundary.glo
+            \\// Does not compile
+            \\#import "Io";
+            \\
+            \\main :: () {
+            \\    n := from_string(s64, "12")?;
+            \\    print("{}\n", n);
+            \\}
+    );
+    code_block(
+        38,
+        "text",
+        #string
+            \\error: postfix '?' requires a Try-returning function or #comptime block, or an enclosing #try block
+            \\  --> no_boundary.glo:6:32
+            \\  |
+            \\6 |     n := from_string(s64, "12")?;
+            \\  |                                ^
+    );
+    paragraph(
+        39,
+        #string,oneline
+            \\The message names another place where `?` can stop: a `#try { expression }` block. A
+            \\failure inside it ends the block instead of the procedure. The block's value is an `E!T`
+            \\(or a `?T`): `.Ok` with the expression's value, or the first failure.
+    );
+    code_block(
+        40,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\
+            \\Parse_Error :: enum { Not_A_Number; }
+            \\
+            \\parse :: (text: str) -> Parse_Error!s64 {
+            \\    return from_string(s64, text).ok_or(Parse_Error.Not_A_Number);
+            \\}
+            \\
+            \\main :: () {
+            \\    sum := #try { parse("20")? + parse("22")? };
+            \\    bad := #try { parse("20")? + parse("x")? };
+            \\    print("{} {}\n", sum, bad);
+            \\    print("{}\n", bad.unwrap_or(0));
+            \\}
+    );
+    code_block(
+        41,
+        "text",
+        #string
+            \\Ok(42) Err(Not_A_Number)
+            \\0
+    );
+    subheading(42, "When `main` fails");
+    paragraph(
+        43,
+        #string,oneline
+            \\`main` may return `E!void`. Then `?` works in `main` too, and when `main` returns an
+            \\error, the program reports the error and exits with status 1. To report it, the error
+            \\type needs an instance of the class `Error` from the module `Typeclass/Error`: a short
+            \\declaration whose procedure `report_error` prints the error, usually to standard error.
+            \\The chapter "Typeclasses" explains classes and instances. The error types of the
+            \\standard library already have such an instance.
+    );
+    code_block(
+        44,
+        "glosso",
+        #string
+            \\// Exit: 1
+            \\#import "Io";
+            \\#import "Typeclass/Error";
+            \\
+            \\Parse_Error :: enum { Not_A_Number; }
+            \\
+            \\Parse_Error ::: instance Error {
+            \\    report_error :: (e: Parse_Error) {
+            \\        eprint("parse error: {}\n", e);
+            \\    }
+            \\}
+            \\
+            \\parse :: (text: str) -> Parse_Error!s64 {
+            \\    return from_string(s64, text).ok_or(Parse_Error.Not_A_Number);
+            \\}
+            \\
+            \\main :: () -> Parse_Error!void {
+            \\    print("{}\n", parse("12")?);
+            \\    print("{}\n", parse("twelve")?);
+            \\    print("not reached\n");
+            \\}
+    );
+    code_block(
+        45,
+        "text",
+        #string
+            \\12
+    );
+    paragraph(
+        46,
+        #string,oneline
+            \\The second `?` returns the error from `main`. The program then writes `parse error:
+            \\Not_A_Number` to standard error and exits with status 1. A `main` that returns `E!void`
+            \\and reaches its end returns `.Ok` without a `return` statement. Without the instance the
+            \\compiler rejects `main`:
+    );
+    code_block(
+        47,
+        "glosso",
+        #string
+            \\// main_error.glo
+            \\// Does not compile
+            \\#import "Io";
+            \\
+            \\Parse_Error :: enum { Not_A_Number; }
+            \\
+            \\main :: () -> Parse_Error!void {
+            \\    print("hi\n");
+            \\}
+    );
+    code_block(
+        48,
+        "text",
+        #string
+            \\error: main return type Parse_Error!void does not implement Termination
+            \\  --> main_error.glo:7:1
+            \\  |
+            \\7 | main :: () -> Parse_Error!void {
+            \\  | ^^^^
+    );
+    paragraph(
+        49,
+        #string,oneline
+            \\A `main` that returns a value needs an instance of the class `Termination` for the
+            \\value's type. The standard library gives one to every integer type, whose value becomes
+            \\the exit status, and to `E!void` when `E` has an `Error` instance. Your own type can
+            \\have one too, turning each value into a status:
+    );
+    code_block(
+        50,
+        "glosso",
+        #string
+            \\// Exit: 2
+            \\#import "Io";
+            \\
+            \\Outcome :: enum { Clean; Warnings; Errors; }
+            \\
+            \\Outcome ::: instance Termination {
+            \\    termination_status :: (o: Outcome) -> s32 { return cast(s32) o; }
+            \\}
+            \\
+            \\main :: () -> Outcome {
+            \\    print("checked 3 files\n");
+            \\    return .Errors;
+            \\}
+    );
+    code_block(
+        51,
+        "text",
+        #string
+            \\checked 3 files
+    );
+    subheading(52, "Several kinds of error");
+    paragraph(
+        53,
+        #string,oneline
+            \\A procedure that calls several fallible steps meets several error types. Collect them in
+            \\a union whose variants are marked `#from`. Each `#from` variant lets `?` turn an error
+            \\of its payload type into the union: a `Parse_Error` becomes `.Parse(...)`.
+            \\`#derive(Error)` on the union gives it an `Error` instance that reports through the
+            \\payload's own `report_error`.
+    );
+    code_block(
+        54,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\#import "Typeclass/Error";
+            \\
+            \\Parse_Error :: enum { Not_A_Number; }
+            \\Parse_Error ::: instance Error {
+            \\    report_error :: (e: Parse_Error) { eprint("not a number\n"); }
+            \\}
+            \\
+            \\Range_Error :: struct { value: s64; }
+            \\Range_Error ::: instance Error {
+            \\    report_error :: (e: Range_Error) { eprint("{} is out of range\n", e.value); }
+            \\}
+            \\
+            \\Month_Error :: union #derive(Error) {
+            \\    #from Parse: Parse_Error;
+            \\    #from Range: Range_Error;
+            \\}
+            \\
+            \\parse :: (text: str) -> Parse_Error!s64 {
+            \\    return from_string(s64, text).ok_or(Parse_Error.Not_A_Number);
+            \\}
+            \\
+            \\check :: (n: s64) -> Range_Error!s64 {
+            \\    if n < 1 || n > 12 return .Err(.{ n });
+            \\    return n;
+            \\}
+            \\
+            \\month :: (text: str) -> Month_Error!s64 {
+            \\    n := parse(text)?;
+            \\    return check(n)?;
+            \\}
+            \\
+            \\main :: () {
+            \\    inputs: [3]str = .["7", "13", "July"];
+            \\    for inputs {
+            \\        if month(it) == {
+            \\            case .Ok(m);           print("{}: month {}\n", it, m);
+            \\            case .Err(.Range(e));  print("{}: {} is too big or too small\n", it, e.value);
+            \\            case .Err(.Parse(_));  print("{}: not a number\n", it);
+            \\        }
+            \\    }
+            \\}
+    );
+    code_block(
+        55,
+        "text",
+        #string
+            \\7: month 7
+            \\13: 13 is too big or too small
+            \\July: not a number
+    );
+    subheading(56, "Where to go next");
+    bullet(
+        57,
+        #string,oneline
+            \\"`?T` and `E!T`" lists every helper method and the layout of both types.
+    );
+    bullet(
+        58,
+        #string,oneline
+            \\"Error Propagation: `Try`, `?`, `#try`, and `Termination`" explains the protocol behind
+            \\`?`, how errors convert from one type to another, and how to make your own types work
+            \\with `?`.
+    );
+    bullet(
+        59,
+        #string,oneline
+            \\"Tagged and Untagged Unions" covers `#from` variants; "`Show` and `FromString`" covers
+            \\`from_string` for every built-in type and for your own.
+    );
+    bullet(
+        60,
+        #string,oneline
+            \\"Deferred Statements" shows `#try defer`, which runs only when `?` leaves with a
+            \\failure; "Owning and Freeing Memory", the next chapter, puts it to work.
+    );
+    bullet(
+        61,
+        #string,oneline
+            \\"What a Program Is" gives every form of `main` and how its result becomes the exit
+            \\status.
+    );
+}
+
+render_section_9 :: () {
+    paragraph(
+        0,
+        #string,oneline
+            \\Glosso has no garbage collector and no destructors. Memory that a value owns stays
+            \\allocated until your program releases it, and nothing releases it behind your back. This
+            \\chapter shows which values own memory, how to release them with `free` and `defer`, what
+            \\copying an owner does, how to duplicate one with `clone`, how to hand one back from a
+            \\procedure, how temporary storage works, and how the debug allocator finds the mistakes.
+            \\It assumes dynamic arrays from "Arrays, Views, and Growing Lists" and the `?` operator
+            \\from "Missing Values and Errors".
+    );
+    subheading(1, "Owners");
+    paragraph(
+        2,
+        #string,oneline
+            \\A dynamic array `[..]T` is the basic owner: when it grows, it takes a buffer from the
+            \\allocator in the implicit context (`context.allocator`, the heap unless you change it).
+            \\Every struct, fixed array, union, `?T` and `E!T` that contains an owner is an owner too.
+            \\A `str`, a slice `[]T` and a pointer are views: they refer to memory, and they are never
+            \\owners, so releasing a struct never follows them. (A string can still refer to memory
+            \\that you must release yourself, such as the result of `format`; the section on strings
+            \\below gives the rule.) The compile-time question `Freeable(T)` tells you whether `T` is
+            \\an owner.
+    );
+    code_block(
+        3,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\
+            \\Playlist :: struct {
+            \\    name: str;
+            \\    songs: [..]str;
+            \\}
+            \\
+            \\main :: () {
+            \\    list := Playlist.{ .name = "road trip" };
+            \\    defer list.free();
+            \\    list.songs.push("Song A", "Song B");
+            \\    print("{}: {} songs\n", list.name, list.songs.count);
+            \\    print("{} {} {}\n", Freeable(Playlist), Freeable([..]str), Freeable([2]Playlist));
+            \\    print("{} {} {}\n", Freeable(str), Freeable([]s64), Freeable(*Playlist));
+            \\}
+    );
+    code_block(
+        4,
+        "text",
+        #string
+            \\road trip: 2 songs
+            \\true true true
+            \\false false false
+    );
+    paragraph(
+        5,
+        #string,oneline
+            \\`list.free()` (or `free(&list)`) releases everything the value owns: the fields of a
+            \\struct from the last to the first, the elements of an array and then its buffer. Here
+            \\that is the buffer of `songs`; the strings in it are literals, which nobody frees. Write
+            \\`defer x.free();` on the line after you create an owner: the release then runs whenever
+            \\the scope is left, at its closing brace or through `return`, `break`, `continue`, or a
+            \\failure passed on with `?`.
+    );
+    subheading(6, "Copies share");
+    paragraph(
+        7,
+        #string,oneline
+            \\Assigning an owner, or passing it to a procedure, copies its fields and nothing more.
+            \\For a dynamic array that is the pointer to the buffer, the count and the capacity, so
+            \\both copies use the same buffer. To get a second buffer with the same elements, call
+            \\`clone()`:
+    );
+    code_block(
+        8,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\
+            \\main :: () {
+            \\    a: [..]s64;
+            \\    defer a.free();
+            \\    a.push(1, 2, 3);
+            \\
+            \\    b := a;              // b shares a's buffer
+            \\    b[0] = 100;
+            \\    print("{} {}\n", a, b);
+            \\
+            \\    c := a.clone();      // c has a buffer of its own
+            \\    defer c.free();
+            \\    c[1] = 200;
+            \\    print("{} {}\n", a, c);
+            \\}
+    );
+    code_block(
+        9,
+        "text",
+        #string
+            \\[100, 2, 3] [100, 2, 3]
+            \\[100, 2, 3] [100, 200, 3]
+    );
+    paragraph(
+        10,
+        #string,oneline
+            \\Only `a` and `c` are freed. `b` is another name for `a`'s buffer, and freeing it as well
+            \\would free that buffer twice. Decide which copy owns the memory and release only that
+            \\one. Be careful with a copy that grows, too: `b.push(...)` updates only `b`'s count, and
+            \\if the buffer has to move, `a` is left pointing at freed memory.
+    );
+    subheading(11, "Independent copies with `clone`");
+    paragraph(
+        12,
+        #string,oneline
+            \\The built-in types know how to clone themselves. For your own struct or union, ask the
+            \\compiler to write the `clone` with `#derive(Clone)`, before the body. The clone of a
+            \\struct clones each field, so the copy owns new buffers, and you free each copy on its
+            \\own.
+    );
+    code_block(
+        13,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\
+            \\Team :: struct #derive(Clone) {
+            \\    id: s64;
+            \\    scores: [..]s64;
+            \\}
+            \\
+            \\main :: () {
+            \\    red := Team.{ .id = 1 };
+            \\    defer red.free();
+            \\    red.scores.push(10, 20);
+            \\
+            \\    blue := red.clone();
+            \\    defer blue.free();
+            \\    blue.id = 2;
+            \\    blue.scores.push(30);
+            \\    blue.scores[0] = 15;
+            \\
+            \\    print("team {}: {}\n", red.id, red.scores);
+            \\    print("team {}: {}\n", blue.id, blue.scores);
+            \\}
+    );
+    code_block(
+        14,
+        "text",
+        #string
+            \\team 1: [10, 20]
+            \\team 2: [15, 20, 30]
+    );
+    paragraph(
+        15,
+        #string,oneline
+            \\Without `#derive(Clone)` a struct has no `clone`. The error is followed by one note for
+            \\each `clone` the compiler tried:
+    );
+    code_block(
+        16,
+        "glosso",
+        #string
+            \\// no_clone.glo
+            \\// Does not compile
+            \\Team :: struct {
+            \\    id: s64;
+            \\    scores: [..]s64;
+            \\}
+            \\
+            \\copy_of :: (t: Team) -> Team {
+            \\    return t.clone();
+            \\}
+    );
+    code_block(
+        17,
+        "text",
+        #string
+            \\error: no typeclass method 'clone' accepts this receiver and these arguments
+            \\  --> no_clone.glo:9:12
+            \\  |
+            \\9 |     return t.clone();
+            \\  |            ^
+            \\note: got Team, expected *const String_Builder
+    );
+    subheading(18, "Returning an owner");
+    paragraph(
+        19,
+        #string,oneline
+            \\A procedure can build an owner and return it; the caller then owns it. Do not `defer`
+            \\the `free` of a value you return: the deferred statement runs as the procedure returns,
+            \\and the caller would get a freed buffer. If you want the `defer` anyway, so that every
+            \\early exit cleans up, return the value through `value_take(&x)` from the module
+            \\`Memory/Ownership`. It gives you the value and leaves `x` empty, so the deferred `free`
+            \\has nothing left to release.
+    );
+    code_block(
+        20,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\#import "Memory/Ownership";
+            \\
+            \\squares :: (n: s64) -> [..]s64 {
+            \\    out: [..]s64;
+            \\    defer out.free();
+            \\    for i: 1..=n out.push(i * i);
+            \\    return value_take(&out);
+            \\}
+            \\
+            \\main :: () {
+            \\    s := squares(4);
+            \\    defer s.free();
+            \\    print("{}\n", s);
+            \\}
+    );
+    code_block(
+        21,
+        "text",
+        #string
+            \\[1, 4, 9, 16]
+    );
+    paragraph(
+        22,
+        #string,oneline
+            \\When the early exits are failures that `?` passes on, `#try defer` fits better: its
+            \\statement runs only when the scope is left by `?` with a failure. On success the caller
+            \\receives the array; on failure the procedure frees it before it returns the error.
+    );
+    code_block(
+        23,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\#import "Strings";
+            \\
+            \\Parse_Error :: enum { Not_A_Number; }
+            \\
+            \\parse :: (text: str) -> Parse_Error!s64 {
+            \\    return from_string(s64, text).ok_or(Parse_Error.Not_A_Number);
+            \\}
+            \\
+            \\// "1,2,3" -> [1, 2, 3]
+            \\parse_list :: (text: str) -> Parse_Error![..]s64 {
+            \\    numbers: [..]s64;
+            \\    #try defer numbers.free();
+            \\    fields := text.split(",");
+            \\    defer fields.free();
+            \\    for fields numbers.push(parse(it)?);
+            \\    return numbers;
+            \\}
+            \\
+            \\main :: () {
+            \\    good := parse_list("1,2,3");
+            \\    defer good.free();
+            \\    bad := parse_list("1,x,3");
+            \\    print("{} {}\n", good, bad);
+            \\}
+    );
+    code_block(
+        24,
+        "text",
+        #string
+            \\Ok([1, 2, 3]) Err(Not_A_Number)
+    );
+    paragraph(
+        25,
+        #string,oneline
+            \\`good` is an `E![..]s64`, an owner because its `.Ok` payload is one: `good.free()`
+            \\releases the array when the value is `.Ok` and does nothing for an error.
+    );
+    subheading(26, "A type that releases itself");
+    paragraph(
+        27,
+        #string,oneline
+            \\Usually `free` needs no help, because it walks the fields. When a type must do more as
+            \\it is released, such as closing a handle or keeping a count, give it an instance of the
+            \\class `Freeable` with a procedure `free`. Inside it, `free_fields(x)` releases the
+            \\fields as `free` would have. Anything that contains the type then calls your `free` for
+            \\it.
+    );
+    code_block(
+        28,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\
+            \\Image :: struct {
+            \\    name: str;
+            \\    pixels: [..]u8;
+            \\}
+            \\
+            \\Image ::: instance Freeable {
+            \\    free :: (image: *Image) {
+            \\        print("releasing {} ({} pixels)\n", image.name, image.pixels.count);
+            \\        free_fields(image);
+            \\    }
+            \\}
+            \\
+            \\Album :: struct {
+            \\    title: str;
+            \\    images: [..]Image;
+            \\}
+            \\
+            \\blank :: (name: str, size: s64) -> Image {
+            \\    image := Image.{ .name = name };
+            \\    for 0..size image.pixels.push(0);
+            \\    return image;
+            \\}
+            \\
+            \\main :: () {
+            \\    album := Album.{ .title = "holiday" };
+            \\    defer album.free();
+            \\    album.images.push(blank("beach", 16));
+            \\    album.images.push(blank("hills", 9));
+            \\    print("{} has {} images\n", album.title, album.images.count);
+            \\}
+    );
+    code_block(
+        29,
+        "text",
+        #string
+            \\holiday has 2 images
+            \\releasing beach (16 pixels)
+            \\releasing hills (9 pixels)
+    );
+    subheading(30, "Temporary storage");
+    paragraph(
+        31,
+        #string,oneline
+            \\`tprint` from "Working with Text" puts its text in temporary storage: a block of memory
+            \\per thread where each allocation goes right after the previous one, and nothing is freed
+            \\one piece at a time. That makes temporary text cheap, and you never call `free` on it.
+            \\Nothing gives the space back at the end of a procedure or a loop, though: a loop that
+            \\makes temporary text on every pass keeps growing the storage until you rewind it.
+    );
+    paragraph(
+        32,
+        #string,oneline
+            \\`#temp_scope { ... }` rewinds it: when the block ends, the temporary storage goes back
+            \\to where it was when the block began. (If code in the block stores temporary text in a
+            \\variable declared outside it, or returns such text, the compiler keeps the storage
+            \\instead.) `temp_mark()` from the module `Context` gives the current position in the
+            \\temporary storage, in bytes:
+    );
+    code_block(
+        33,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\#import "Format";
+            \\#import "Context";
+            \\
+            \\label :: (i: s64) -> str {
+            \\    return tprint("item-{}", i);
+            \\}
+            \\
+            \\main :: () {
+            \\    print("start: {}\n", temp_mark());
+            \\    for i: 0..100 { _ := label(i); }
+            \\    print("after 100 labels: {}\n", temp_mark());
+            \\    #temp_scope {
+            \\        for i: 0..100 { _ := label(i); }
+            \\        print("inside the scope: {}\n", temp_mark());
+            \\    }
+            \\    print("after the scope: {}\n", temp_mark());
+            \\}
+    );
+    code_block(
+        34,
+        "text",
+        #string
+            \\start: 0
+            \\after 100 labels: 1592
+            \\inside the scope: 3192
+            \\after the scope: 1592
+    );
+    paragraph(
+        35,
+        #string,oneline
+            \\Text from temporary storage is valid only until the storage is rewound, so do not keep
+            \\it in a value that outlives the scope; make an owned copy with `clone()` or `format`
+            \\instead.
+    );
+    subheading(36, "Which strings to free");
+    paragraph(
+        37,
+        #string,oneline
+            \\A `str` never remembers where its bytes came from, so the procedure that returns it
+            \\tells you. In the standard library, a procedure with an `allocator` parameter returns a
+            \\string you free, and one without such a parameter returns a view, a literal or temporary
+            \\text, which you never free. `clone` always returns a copy you free. The same rule covers
+            \\the C strings from "Working with Text": `c_string()` has no allocator parameter,
+            \\`cstring_from_string()` has one.
+    );
+    code_block(
+        38,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\#import "Format";
+            \\#import "Strings";
+            \\
+            \\main :: () {
+            \\    owned := format("n={}", 5);          // has an allocator parameter: free it
+            \\    defer owned.free();
+            \\    temporary := tprint("t={}", 6);      // temporary storage: never free it
+            \\    copy := "literal".clone();           // a clone: free it
+            \\    defer copy.free();
+            \\    loud := owned.to_upper();            // has an allocator parameter: free it
+            \\    defer loud.free();
+            \\    trimmed := "  pad  ".trim();         // a view of the literal: never free it
+            \\    print("{} {} {} {} [{}]\n", owned, temporary, copy, loud, trimmed);
+            \\}
+    );
+    code_block(
+        39,
+        "text",
+        #string
+            \\n=5 t=6 literal N=5 [pad]
+    );
+    subheading(40, "Finding mistakes with the debug allocator");
+    paragraph(
+        41,
+        #string,oneline
+            \\The compiler does not track which copy owns what, so three mistakes are possible: a leak
+            \\(an owner never freed), a use after free, and a double free. To find them, set the
+            \\environment variable `GLOSSO_DEBUG_ALLOCATOR=1` when you compile. The program then
+            \\checks every allocation and reports each mistake on standard error, with the source
+            \\positions involved. This program forgets its `defer`:
+    );
+    code_block(
+        42,
+        "glosso",
+        #string
+            \\// leak.glo
+            \\#import "Io";
+            \\
+            \\main :: () {
+            \\    numbers: [..]s64;
+            \\    numbers.push(1, 2, 3);
+            \\    print("{} numbers\n", numbers.count);
+            \\}
+    );
+    code_block(
+        43,
+        "text",
+        #string
+            \\$ GLOSSO_DEBUG_ALLOCATOR=1 glosso compile --run leak.glo
+            \\glosso: compile leak.glo (target=x86_64-pc-linux-gnu)
+            \\glosso: link leak (target=x86_64-pc-linux-gnu, -O1)
+            \\glosso: done leak  (backend=exe, target=x86_64-pc-linux-gnu, -O1)
+            \\3 numbers
+            \\glosso debug allocator: leaked 1 allocation(s), 64 byte(s)
+            \\  leak: 64 byte(s)
+            \\    allocated at:
+            \\      project/leak.glo:6:5
+    );
+    paragraph(
+        44,
+        #string,oneline
+            \\The report names the line that allocated the memory: the `push` on line 6. The next
+            \\program keeps a view of an array and reads through it after the array is freed:
+    );
+    code_block(
+        45,
+        "glosso",
+        #string
+            \\// stale.glo
+            \\#import "Io";
+            \\
+            \\main :: () {
+            \\    numbers: [..]s64;
+            \\    numbers.push(1, 2, 3);
+            \\    first_two := numbers[0..2];
+            \\    numbers.free();
+            \\    print("{}\n", first_two[0]);
+            \\}
+    );
+    code_block(
+        46,
+        "text",
+        #string
+            \\$ GLOSSO_DEBUG_ALLOCATOR=1 glosso compile --run stale.glo
+            \\glosso: compile stale.glo (target=x86_64-pc-linux-gnu)
+            \\glosso: link stale (target=x86_64-pc-linux-gnu, -O1)
+            \\glosso: done stale  (backend=exe, target=x86_64-pc-linux-gnu, -O1)
+            \\glosso debug allocator: use after free
+            \\    allocated at:
+            \\      project/stale.glo:6:5
+            \\    freed at:
+            \\      project/stale.glo:8:5
+            \\    used at:
+            \\      project/stale.glo:9:19
+            \\1
+            \\glosso debug allocator: 1 allocator error(s)
+    );
+    paragraph(
+        47,
+        #string,oneline
+            \\The read still happens, and the program prints `1`, but the report says where the memory
+            \\was allocated, freed, and then used. The last program frees both copies of an array:
+    );
+    code_block(
+        48,
+        "glosso",
+        #string
+            \\// twice.glo
+            \\#import "Io";
+            \\
+            \\main :: () {
+            \\    a: [..]s64;
+            \\    a.push(1, 2, 3);
+            \\    b := a;
+            \\    print("{} {}\n", a, b);
+            \\    a.free();
+            \\    b.free();
+            \\}
+    );
+    code_block(
+        49,
+        "text",
+        #string
+            \\$ GLOSSO_DEBUG_ALLOCATOR=1 glosso compile --run twice.glo
+            \\glosso: compile twice.glo (target=x86_64-pc-linux-gnu)
+            \\glosso: link twice (target=x86_64-pc-linux-gnu, -O1)
+            \\glosso: done twice  (backend=exe, target=x86_64-pc-linux-gnu, -O1)
+            \\[1, 2, 3] [1, 2, 3]
+            \\glosso debug allocator: double free
+            \\    allocated at:
+            \\      project/twice.glo:6:5
+            \\    first free at:
+            \\      project/twice.glo:9:5
+            \\    second free at:
+            \\      project/twice.glo:10:5
+            \\glosso debug allocator: 1 allocator error(s)
+    );
+    paragraph(
+        50,
+        #string,oneline
+            \\Without the variable the program uses the ordinary allocator, which checks little. On
+            \\Linux this program then stops with the C library's message `free(): double free detected
+            \\in tcache 2`, which names no line of yours, and a use after free reads whatever the
+            \\freed memory holds by then, without any message. The variable works for cross builds as
+            \\well: a Windows or WASI program built with it reports the same way.
+    );
+    subheading(51, "Rules of thumb");
+    bullet(
+        52,
+        #string,oneline
+            \\Write `defer x.free();` right after you create an owner, unless you hand the owner on.
+    );
+    bullet(
+        53,
+        #string,oneline
+            \\Free each owner exactly once. When you copy one, decide which copy owns the memory.
+    );
+    bullet(
+        54,
+        #string,oneline
+            \\Free a string only when the procedure that returned it allocated it for you; never free
+            \\a literal, temporary text, or a view of other memory. Stop using a view once the memory
+            \\it refers to is freed.
+    );
+    bullet(
+        55,
+        #string,oneline
+            \\Use `clone` when you need two independent owners, and free both.
+    );
+    bullet(
+        56,
+        #string,oneline
+            \\Use `tprint` for text you need only briefly, and rewind the temporary storage with
+            \\`#temp_scope` in long loops.
+    );
+    bullet(
+        57,
+        #string,oneline
+            \\Run your tests with `GLOSSO_DEBUG_ALLOCATOR=1`.
+    );
+    subheading(58, "Where to go next");
+    bullet(
+        59,
+        #string,oneline
+            \\"Ownership and Release" gives the exact release order, the rules for `Freeable`
+            \\instances, and the other transfer operations of `Memory/Ownership`.
+    );
+    bullet(
+        60,
+        #string,oneline
+            \\"The Implicit Context" and "Allocators and Raw Allocation" explain `context.allocator`
+            \\and how to use another allocator; "Temporary Storage" covers `#temp_scope`, `temp_mark`
+            \\and `temp_rewind`.
+    );
+    bullet(
+        61,
+        #string,oneline
+            \\"Containers, Builders, Arenas, and Pools" covers the owners of the standard library, and
+            \\"Files, Handles, and Other Resources" covers owners that are not memory.
+    );
+    bullet(
+        62,
+        #string,oneline
+            \\"Finding Memory Errors" lists every report of the debug allocator; "Equality, Ordering,
+            \\Hashing, and Cloning" covers `Clone`.
+    );
+}
+
+render_section_10 :: () {
+    paragraph(
+        0,
+        #string,oneline
+            \\A procedure that finds the largest element works the same for integers, floats and
+            \\strings. This chapter shows how to write it once: type parameters with `$T`, the `where`
+            \\clause that says what a type must be able to do, parameters for array lengths, and
+            \\structs that take types as parameters. It assumes procedures, structs with methods, and
+            \\arrays from the earlier chapters.
+    );
+    subheading(1, "One procedure for many types");
+    paragraph(
+        2,
+        #string,oneline
+            \\Write `$T` in the type of a parameter, and `T` becomes a type parameter: every call
+            \\decides what `T` is from its arguments. The `$` marks the place that decides `T`;
+            \\everywhere else, in the other parameters, the result and the body, you write plain `T`.
+            \\The compiler makes a copy of the procedure for each type it is used with.
+    );
+    code_block(
+        3,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\#import "Meta";
+            \\
+            \\first :: (values: []$T) -> T {
+            \\    return values[0];
+            \\}
+            \\
+            \\repeat :: (value: $T, n: s64) -> [..]T {
+            \\    out: [..]T;
+            \\    for 0..n out.push(value);
+            \\    return out;
+            \\}
+            \\
+            \\main :: () {
+            \\    numbers: [3]s64 = .[4, 5, 6];
+            \\    words: [2]str = .["hi", "there"];
+            \\    print("{} {}\n", first(numbers[..]), first(words[..]));
+            \\    stars := repeat("*", 3);
+            \\    defer stars.free();
+            \\    print("{} {}\n", stars, type_name(type_of(stars)));
+            \\}
+    );
+    code_block(
+        4,
+        "text",
+        #string
+            \\4 hi
+            \\[*, *, *] [..]str
+    );
+    paragraph(
+        5,
+        #string,oneline
+            \\Each type parameter gets exactly one `$`. Writing it twice is an error that tells you
+            \\the fix:
+    );
+    code_block(
+        6,
+        "glosso",
+        #string
+            \\// same.glo
+            \\// Does not compile
+            \\same :: (a: $T, b: $T) -> bool {
+            \\    return true;
+            \\}
+    );
+    code_block(
+        7,
+        "text",
+        #string
+            \\error: polymorph $T is already bound; use plain T after the first $T
+            \\  --> same.glo:3:21
+            \\  |
+            \\3 | same :: (a: $T, b: $T) -> bool {
+            \\  |                     ^
+    );
+    subheading(8, "How a call decides `T`");
+    paragraph(
+        9,
+        #string,oneline
+            \\An argument with a type of its own decides `T`, and number literals in the other
+            \\positions take that type. When every argument is a literal, the literals' default types
+            \\decide: `ssize` for integers, and `f64` when an integer literal meets a float literal.
+    );
+    code_block(
+        10,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\#import "Meta";
+            \\
+            \\pick :: (first: bool, a: $T, b: T) -> T {
+            \\    if first return a;
+            \\    return b;
+            \\}
+            \\
+            \\main :: () {
+            \\    small: s32 = 4;
+            \\    x := pick(true, small, 2);
+            \\    y := pick(false, 2, 2.5);
+            \\    z := pick(true, 7, 8);
+            \\    print("{} {} {}\n", x, y, z);
+            \\    print("{} ", type_name(type_of(x)));
+            \\    print("{} ", type_name(type_of(y)));
+            \\    print("{}\n", type_name(type_of(z)));
+            \\}
+    );
+    code_block(
+        11,
+        "text",
+        #string
+            \\4 2.5 7
+            \\s32 f64 ssize
+    );
+    paragraph(
+        12,
+        #string,oneline
+            \\When the arguments disagree, the call is an error:
+    );
+    code_block(
+        13,
+        "glosso",
+        #string
+            \\// pick.glo
+            \\// Does not compile
+            \\pick :: (first: bool, a: $T, b: T) -> T {
+            \\    if first return a;
+            \\    return b;
+            \\}
+            \\
+            \\main :: () {
+            \\    w := pick(true, 1, "two");
+            \\}
+    );
+    code_block(
+        14,
+        "text",
+        #string
+            \\error: arg type ssize != str in call pick
+            \\  --> pick.glo:9:21
+            \\  |
+            \\9 |     w := pick(true, 1, "two");
+            \\  |                     ^
+    );
+    subheading(15, "Saying what `T` must do: `where`");
+    paragraph(
+        16,
+        #string,oneline
+            \\The compiler checks the body of a generic procedure once, where you write it, and it may
+            \\use only what the signature promises about `T`. So this attempt at `largest` does not
+            \\compile, even before anyone calls it: nothing says that values of type `T` can be
+            \\compared.
+    );
+    code_block(
+        17,
+        "glosso",
+        #string
+            \\// largest.glo
+            \\// Does not compile
+            \\largest :: (values: []$T) -> T {
+            \\    best := values[0];
+            \\    for values if it > best best = it;
+            \\    return best;
+            \\}
+    );
+    code_block(
+        18,
+        "text",
+        #string
+            \\error: no '>' for T: the where-clause only provides nothing
+            \\  --> largest.glo:5:22
+            \\  |
+            \\5 |     for values if it > best best = it;
+            \\  |                      ^
+            \\note: this generic body is checked once, at its definition, against what its 'where' clause promises
+            \\  --> largest.glo:3:1
+            \\  |
+            \\3 | largest :: (values: []$T) -> T {
+            \\  | ^^^^^^^
+            \\help: '>' belongs to the class PartialOrd: add `where PartialOrd(T, T)` to the declaration
+    );
+    paragraph(
+        19,
+        #string,oneline
+            \\A `where` clause after the result type states the promise. `PartialOrd(T, T)` says that
+            \\two `T` values can be ordered, which is what `>` needs. Every call then checks the
+            \\promise for its own `T`.
+    );
+    code_block(
+        20,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\
+            \\largest :: (values: []$T) -> T where PartialOrd(T, T) {
+            \\    best := values[0];
+            \\    for values if it > best best = it;
+            \\    return best;
+            \\}
+            \\
+            \\main :: () {
+            \\    ints: [4]s64 = .[3, 9, 2, 7];
+            \\    words: [3]str = .["pear", "apple", "fig"];
+            \\    floats: [2]f32 = .[1.5, -2.0];
+            \\    print("{} {} {}\n", largest(ints[..]), largest(words[..]), largest(floats[..]));
+            \\}
+    );
+    code_block(
+        21,
+        "text",
+        #string
+            \\9 pear 1.5
+    );
+    paragraph(
+        22,
+        #string,oneline
+            \\The promises you will write most often are classes from the Prelude: `PartialEq(T, T)`
+            \\for `==` and `!=`, `PartialOrd(T, T)` for `<`, `<=`, `>`, `>=` and `<=>`, and `Num(T)`
+            \\for `+`, `-`, `*`, prefix `-` and integer literals of type `T`.
+    );
+    paragraph(
+        23,
+        #string,oneline
+            \\The module `Meta` adds tests on the kind of a type, such as `Is_Integer(T)` and
+            \\`Is_Float(T)`. A kind test limits `T` to a known family of types, and the body may use
+            \\what every member of the family has: with `Is_Integer(T)`, that includes `/`. You can
+            \\combine conditions with `&&`, `||` and `!`. A call whose `T` does not meet the clause is
+            \\an error at the call, and a note says which part failed:
+    );
+    code_block(
+        24,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\#import "Meta";
+            \\
+            \\digit_count :: (n: $T) -> s64 where Is_Integer(T) {
+            \\    count: s64 = 1;
+            \\    rest := n / 10;
+            \\    while rest != 0 {
+            \\        rest /= 10;
+            \\        count += 1;
+            \\    }
+            \\    return count;
+            \\}
+            \\
+            \\main :: () {
+            \\    big: u64 = 18446744073709551615;
+            \\    print("{} {} {}\n", digit_count(7), digit_count(-12345), digit_count(big));
+            \\}
+    );
+    code_block(
+        25,
+        "text",
+        #string
+            \\1 5 20
+    );
+    code_block(
+        26,
+        "glosso",
+        #string
+            \\// not_integer.glo
+            \\// Does not compile
+            \\#import "Meta";
+            \\
+            \\digit_count :: (n: $T) -> s64 where Is_Integer(T) {
+            \\    return 1;
+            \\}
+            \\
+            \\main :: () {
+            \\    d := digit_count(2.5);
+            \\}
+    );
+    code_block(
+        27,
+        "text",
+        #string
+            \\error: constraint failed for digit_count
+            \\   --> not_integer.glo:10:10
+            \\   |
+            \\10 |     d := digit_count(2.5);
+            \\   |          ^^^^^^^^^^^
+            \\note: `Is_Integer(T)` is false, with T = f64
+    );
+    subheading(28, "Lengths as parameters");
+    paragraph(
+        29,
+        #string,oneline
+            \\A fixed array `[4]s64` carries its length in its type. `[$N]T` in a parameter binds that
+            \\length to `N`, a constant known while compiling. You can use `N` in the body and in
+            \\other types, even in arithmetic: the result of `joined` below is an array of `M + N`
+            \\elements.
+    );
+    code_block(
+        30,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\
+            \\sum :: (values: [$N]$T) -> T where Num(T) {
+            \\    total: T = 0;
+            \\    for values total += it;
+            \\    return total;
+            \\}
+            \\
+            \\reversed :: (values: [$N]$T) -> [N]T {
+            \\    out: [N]T;
+            \\    for values out[N - 1 - it_index] = it;
+            \\    return out;
+            \\}
+            \\
+            \\joined :: (a: [$M]$T, b: [$N]T) -> [M + N]T {
+            \\    out: [M + N]T;
+            \\    for a out[it_index] = it;
+            \\    for b out[M + it_index] = it;
+            \\    return out;
+            \\}
+            \\
+            \\main :: () {
+            \\    small: [3]s64 = .[1, 2, 3];
+            \\    halves: [2]f64 = .[0.5, 1.5];
+            \\    print("{} {}\n", sum(small), sum(halves));
+            \\    print("{}\n", reversed(small));
+            \\    both := joined(small, reversed(small));
+            \\    print("{} has {} elements\n", both, both.count);
+            \\}
+    );
+    code_block(
+        31,
+        "text",
+        #string
+            \\6 2.0
+            \\[3, 2, 1]
+            \\[1, 2, 3, 3, 2, 1] has 6 elements
+    );
+    paragraph(
+        32,
+        #string,oneline
+            \\A view such as `small[..]` has a length only at run time, so it cannot decide `N`. The
+            \\compiler says so and suggests the other way to write the parameter:
+    );
+    code_block(
+        33,
+        "glosso",
+        #string
+            \\// slice_sum.glo
+            \\// Does not compile
+            \\#import "Io";
+            \\
+            \\sum :: (values: [$N]$T) -> T where Num(T) {
+            \\    total: T = 0;
+            \\    for values total += it;
+            \\    return total;
+            \\}
+            \\
+            \\main :: () {
+            \\    small: [3]s64 = .[1, 2, 3];
+            \\    print("{}\n", sum(small[..]));
+            \\}
+    );
+    code_block(
+        34,
+        "text",
+        #string
+            \\error: no overload 'sum' accepts these arguments
+            \\   --> slice_sum.glo:13:19
+            \\   |
+            \\13 |     print("{}\n", sum(small[..]));
+            \\   |                   ^^^
+            \\note: '[]s64' has no compile-time length, so it cannot decide 'N'
+            \\   --> slice_sum.glo:13:23
+            \\   |
+            \\13 |     print("{}\n", sum(small[..]));
+            \\   |                       ^^^^^
+            \\help: if the length is a run-time value, take the parameter as []T
+            \\note: possible candidates for 'sum':
+            \\candidate: sum :: (values: [N]T) -> T
+    );
+    subheading(35, "Generic structs");
+    paragraph(
+        36,
+        #string,oneline
+            \\A struct can take parameters too. `Stack :: struct(T: type) { ... }` declares one with a
+            \\type parameter `T`, and `Stack(s64)` and `Stack(str)` are two types made from it.
+            \\Methods for every `Stack` go in a block whose head binds the parameter again: `Stack($T)
+            \\::: { ... }`.
+    );
+    code_block(
+        37,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\#import "Meta";
+            \\
+            \\Stack :: struct(T: type) {
+            \\    items: [..]T;
+            \\}
+            \\
+            \\Stack($T) ::: {
+            \\    push :: (*#self, value: T) {
+            \\        #self.items.push(value);
+            \\    }
+            \\    pop :: (*#self) -> ?T {
+            \\        if #self.items.count == 0 return null;
+            \\        return #self.items.pop();
+            \\    }
+            \\    size :: (#self) -> ssize {
+            \\        return #self.items.count;
+            \\    }
+            \\}
+            \\
+            \\main :: () {
+            \\    numbers: Stack(s64);
+            \\    defer numbers.free();
+            \\    numbers.push(1);
+            \\    numbers.push(2);
+            \\    words: Stack(str);
+            \\    defer words.free();
+            \\    words.push("hello");
+            \\    print("{} {}\n", numbers.size(), words.size());
+            \\    print("{} {} {}\n", numbers.pop(), numbers.pop(), numbers.pop());
+            \\    print("{}\n", type_name(type_of(words)));
+            \\}
+    );
+    code_block(
+        38,
+        "text",
+        #string
+            \\2 1
+            \\?2 ?1 null
+            \\Stack(str)
+    );
+    paragraph(
+        39,
+        #string,oneline
+            \\A shorter form writes `$` in the field types instead of a header: the struct's
+            \\parameters are then the `$` names in the order they first appear. A literal such as
+            \\`Pair.{ .first = 1, .second = "one" }` decides them from its values, and a procedure
+            \\parameter `Pair($A, $B)` binds them like any other type parameter.
+    );
+    code_block(
+        40,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\#import "Meta";
+            \\
+            \\Pair :: struct { first: $A; second: $B; }
+            \\
+            \\swap :: (p: Pair($A, $B)) -> Pair(B, A) {
+            \\    return .{ p.second, p.first };
+            \\}
+            \\
+            \\main :: () {
+            \\    p := Pair.{ .first = 1, .second = "one" };
+            \\    q := swap(p);
+            \\    print("{} {}\n", type_name(type_of(p)), type_name(type_of(q)));
+            \\    print("{} {}\n", q.first, q.second);
+            \\    r: Pair(u8, bool) = .{ 7, true };
+            \\    print("{}\n", type_name(type_of(r)));
+            \\}
+    );
+    code_block(
+        41,
+        "text",
+        #string
+            \\Pair(ssize, str) Pair(str, ssize)
+            \\one 1
+            \\Pair(u8, bool)
+    );
+    paragraph(
+        42,
+        #string,oneline
+            \\`Pair` alone is not a type, because its parameters are missing:
+    );
+    code_block(
+        43,
+        "glosso",
+        #string
+            \\// pair.glo
+            \\// Does not compile
+            \\Pair :: struct { first: $A; second: $B; }
+            \\
+            \\main :: () {
+            \\    p: Pair;
+            \\}
+    );
+    code_block(
+        44,
+        "text",
+        #string
+            \\error: generic struct Pair needs type arguments
+            \\  --> pair.glo:6:8
+            \\  |
+            \\6 |     p: Pair;
+            \\  |        ^^^^
+    );
+    subheading(45, "Where to go next");
+    bullet(
+        46,
+        #string,oneline
+            \\"Type, Value, and Constructor Binders" covers every place a binder may stand, explicit
+            \\type arguments, and binders for values and for type constructors.
+    );
+    bullet(
+        47,
+        #string,oneline
+            \\"Generic Structs and Unions" covers headers, default parameters, and value parameters;
+            \\"`where` Clauses" covers every form of condition and what a failed one reports.
+    );
+    bullet(
+        48,
+        #string,oneline
+            \\"Checking Generic Bodies" explains exactly what a body may use under each promise, and
+            \\"Polymorphic Parameters: `#forall`" covers procedures that take generic procedures as
+            \\arguments.
+    );
+    bullet(
+        49,
+        #string,oneline
+            \\"Typeclasses", the next chapter, shows how to declare classes like `PartialOrd` for your
+            \\own abilities and how to give your types instances of them.
+    );
+}
+
+render_section_11 :: () {
+    paragraph(
+        0,
+        #string,oneline
+            \\The `where` clauses of "Generic Code" named abilities such as `PartialOrd(T, T)`. Such
+            \\an ability is a typeclass: a named set of procedures that a type can provide. This
+            \\chapter shows how to declare your own classes, how a type provides one through an
+            \\instance, how generic code uses them, and how the standard classes for comparing,
+            \\hashing and copying work for your types, mostly through `#derive`. It assumes "Generic
+            \\Code".
+    );
+    subheading(1, "Declaring a class and its instances");
+    paragraph(
+        2,
+        #string,oneline
+            \\A class declaration lists methods. A method with only a signature is required; a method
+            \\with a body is a default that an instance may replace. Inside the class, the parameter
+            \\`T` stands for the type that provides it. An instance `Circle ::: instance Shape { ...
+            \\}` gives the methods for one type; it must define every required method and may define
+            \\the others. Generic code asks for the class with `where Shape(T)` and calls its methods
+            \\like ordinary procedures.
+    );
+    code_block(
+        3,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\
+            \\Shape :: typeclass(T: type) {
+            \\    area :: (shape: T) -> f64;
+            \\    name :: (shape: T) -> str { return "shape"; }
+            \\}
+            \\
+            \\Circle :: struct { radius: f64; }
+            \\Square :: struct { side: f64; }
+            \\
+            \\Circle ::: instance Shape {
+            \\    area :: (c: Circle) -> f64 { return 3.0 * c.radius * c.radius; }
+            \\    name :: (c: Circle) -> str { return "circle"; }
+            \\}
+            \\
+            \\Square ::: instance Shape {
+            \\    area :: (s: Square) -> f64 { return s.side * s.side; }
+            \\}
+            \\
+            \\describe :: (shape: $T) where Shape(T) {
+            \\    print("a {} of area {}\n", name(shape), area(shape));
+            \\}
+            \\
+            \\main :: () {
+            \\    c := Circle.{ 2.0 };
+            \\    s := Square.{ 3.0 };
+            \\    describe(c);
+            \\    describe(s);
+            \\    print("{} {}\n", c.area(), Shape.area(s));
+            \\    print("{} {}\n", Shape(Circle), Shape(f64));
+            \\}
+    );
+    code_block(
+        4,
+        "text",
+        #string
+            \\a circle of area 12.0
+            \\a shape of area 9.0
+            \\12.0 9.0
+            \\true false
+    );
+    paragraph(
+        5,
+        #string,oneline
+            \\A class method can be called in three ways: as a procedure, `area(c)`; as a method,
+            \\`c.area()`; or through the class, `Shape.area(s)`. `Square` did not define `name`, so it
+            \\got the class's default. `Shape(Circle)` is a question the compiler answers while
+            \\compiling: a `bool` that is true when `Circle` has an instance.
+    );
+    paragraph(
+        6,
+        #string,oneline
+            \\An instance that leaves out a required method is an error at the instance:
+    );
+    code_block(
+        7,
+        "glosso",
+        #string
+            \\// triangle.glo
+            \\// Does not compile
+            \\Shape :: typeclass(T: type) {
+            \\    area :: (shape: T) -> f64;
+            \\    name :: (shape: T) -> str { return "shape"; }
+            \\}
+            \\
+            \\Triangle :: struct { base: f64; height: f64; }
+            \\
+            \\Triangle ::: instance Shape {
+            \\    name :: (t: Triangle) -> str { return "triangle"; }
+            \\}
+    );
+    code_block(
+        8,
+        "text",
+        #string
+            \\error: instance 'Triangle :: Shape' does not satisfy the implicit minimal definition; missing area
+            \\   --> triangle.glo:10:1
+            \\   |
+            \\10 | Triangle ::: instance Shape {
+            \\   | ^^^^^^^^
+    );
+    paragraph(
+        9,
+        #string,oneline
+            \\A call with a type that has no instance is an error at the call:
+    );
+    code_block(
+        10,
+        "glosso",
+        #string
+            \\// hexagon.glo
+            \\// Does not compile
+            \\#import "Io";
+            \\
+            \\Shape :: typeclass(T: type) {
+            \\    area :: (shape: T) -> f64;
+            \\}
+            \\
+            \\Hexagon :: struct { side: f64; }
+            \\
+            \\describe :: (shape: $T) where Shape(T) {
+            \\    print("area {}\n", area(shape));
+            \\}
+            \\
+            \\main :: () {
+            \\    describe(Hexagon.{ 1.0 });
+            \\}
+    );
+    code_block(
+        11,
+        "text",
+        #string
+            \\error: constraint failed for describe
+            \\   --> hexagon.glo:16:5
+            \\   |
+            \\16 |     describe(Hexagon.{ 1.0 });
+            \\   |     ^^^^^^^^
+            \\note: 'Shape(Hexagon)' does not hold
+            \\note: - no instance matches
+    );
+    subheading(12, "Methods chosen by the result type");
+    paragraph(
+        13,
+        #string,oneline
+            \\When the class parameter appears only in a method's result, no argument can choose the
+            \\instance. The expected type chooses it, or you name the type yourself with
+            \\`Class(T).method()`:
+    );
+    code_block(
+        14,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\
+            \\Empty :: typeclass(T: type) {
+            \\    empty :: () -> T;
+            \\}
+            \\
+            \\s64 ::: instance Empty { empty :: () -> s64 { return 0; } }
+            \\str ::: instance Empty { empty :: () -> str { return ""; } }
+            \\
+            \\main :: () {
+            \\    n: s64 = empty();
+            \\    text := Empty(str).empty();
+            \\    print("[{}] [{}] {}\n", n, text, Empty(s64).empty() + 1);
+            \\}
+    );
+    code_block(
+        15,
+        "text",
+        #string
+            \\[0] [] 1
+    );
+    subheading(16, "One instance for many types");
+    paragraph(
+        17,
+        #string,oneline
+            \\The head of an instance is a type pattern, so it can cover many types at once. `$T :::
+            \\instance Describe where Is_Integer(T)` gives every integer type the class, and `?$T :::
+            \\instance Describe where Describe(T)` gives it to every optional whose payload has it.
+            \\When several instances match a type, the most specific one wins: a head that names `str`
+            \\beats a head of just `$T`.
+    );
+    code_block(
+        18,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\#import "Format";
+            \\#import "Meta";
+            \\
+            \\Describe :: typeclass(T: type) {
+            \\    describe :: (value: T) -> str;
+            \\}
+            \\
+            \\$T ::: instance Describe where Is_Integer(T) {
+            \\    describe :: (value: T) -> str {
+            \\        if value < 0 return "negative";
+            \\        if value == 0 return "zero";
+            \\        return "positive";
+            \\    }
+            \\}
+            \\
+            \\str ::: instance Describe {
+            \\    describe :: (value: str) -> str { return tprint("text of {} bytes", value.count); }
+            \\}
+            \\
+            \\?$T ::: instance Describe where Describe(T) {
+            \\    describe :: (value: ?T) -> str {
+            \\        if value == {
+            \\            case ?inner; return tprint("some {}", describe(inner));
+            \\            case null;   return "nothing";
+            \\        }
+            \\    }
+            \\}
+            \\
+            \\main :: () {
+            \\    small: u8 = 0;
+            \\    maybe: ?s64 = ?-3;
+            \\    none: ?str;
+            \\    print("{}\n{}\n{}\n", describe(5), describe(small), describe("hi"));
+            \\    print("{}\n{}\n", describe(maybe), describe(none));
+            \\    print("{} {}\n", Describe(?str), Describe(?f64));
+            \\}
+    );
+    code_block(
+        19,
+        "text",
+        #string
+            \\positive
+            \\zero
+            \\text of 2 bytes
+            \\some negative
+            \\nothing
+            \\true false
+    );
+    paragraph(
+        20,
+        #string,oneline
+            \\Inside an instance, the binders of the head are plain names again: the integer instance
+            \\uses `T` for whichever integer type it serves.
+    );
+    subheading(21, "Classes that build on other classes");
+    paragraph(
+        22,
+        #string,oneline
+            \\A class can require another one with `where` after its parameters. Every type with an
+            \\instance of `Greeter` below must have a `Named` instance first, so the default body of
+            \\`greeting` may call `name`, and so may generic code that asks only for `Greeter(T)`.
+    );
+    code_block(
+        23,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\#import "Format";
+            \\
+            \\Named :: typeclass(T: type) {
+            \\    name :: (x: T) -> str;
+            \\}
+            \\
+            \\Greeter :: typeclass(T: type) where Named(T) {
+            \\    greeting :: (x: T) -> str { return tprint("Hello, {}!", name(x)); }
+            \\}
+            \\
+            \\Dog :: struct { called: str; }
+            \\Robot :: struct { serial: s64; }
+            \\
+            \\Dog ::: instance Named { name :: (d: Dog) -> str { return d.called; } }
+            \\Dog ::: instance Greeter {}
+            \\
+            \\Robot ::: instance Named { name :: (r: Robot) -> str { return tprint("unit {}", r.serial); } }
+            \\Robot ::: instance Greeter {
+            \\    greeting :: (r: Robot) -> str { return tprint("GREETINGS, {}.", name(r)); }
+            \\}
+            \\
+            \\welcome :: (guest: $T) where Greeter(T) {
+            \\    print("{} ({})\n", greeting(guest), name(guest));
+            \\}
+            \\
+            \\main :: () {
+            \\    welcome(Dog.{ "Rex" });
+            \\    welcome(Robot.{ 42 });
+            \\}
+    );
+    code_block(
+        24,
+        "text",
+        #string
+            \\Hello, Rex! (Rex)
+            \\GREETINGS, unit 42. (unit 42)
+    );
+    paragraph(
+        25,
+        #string,oneline
+            \\`Dog ::: instance Greeter {}` is empty: the default `greeting` is enough. Leaving out
+            \\the `Named` instance is an error at the `Greeter` instance:
+    );
+    code_block(
+        26,
+        "glosso",
+        #string
+            \\// cat.glo
+            \\// Does not compile
+            \\Named :: typeclass(T: type) {
+            \\    name :: (x: T) -> str;
+            \\}
+            \\
+            \\Greeter :: typeclass(T: type) where Named(T) {
+            \\    greeting :: (x: T) -> str { return name(x); }
+            \\}
+            \\
+            \\Cat :: struct { called: str; }
+            \\Cat ::: instance Greeter {}
+    );
+    code_block(
+        27,
+        "text",
+        #string
+            \\error: instance 'Cat :: Greeter' does not hold: typeclass 'Greeter' requires `where Named(T)`, which 'Cat' does not satisfy
+            \\   --> cat.glo:12:1
+            \\   |
+            \\12 | Cat ::: instance Greeter {}
+            \\   | ^^^
+    );
+    subheading(28, "Types that belong to an instance");
+    paragraph(
+        29,
+        #string,oneline
+            \\A class can leave a type for each instance to choose: `Item: type;` declares an
+            \\associated type, and an instance sets it with `Item :: u8;`. Outside the instance you
+            \\name the choice as `Sequence(S).Item`, which lets a generic procedure return whatever
+            \\item type its argument has.
+    );
+    code_block(
+        30,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\#import "Meta";
+            \\
+            \\Sequence :: typeclass(S: type) {
+            \\    Item: type;
+            \\    length :: (s: S) -> ssize;
+            \\    at :: (s: S, index: ssize) -> Item;
+            \\}
+            \\
+            \\Word :: struct { text: str; }
+            \\Word ::: instance Sequence {
+            \\    Item :: u8;
+            \\    length :: (w: Word) -> ssize { return w.text.count; }
+            \\    at :: (w: Word, index: ssize) -> u8 { return w.text[index]; }
+            \\}
+            \\
+            \\Countdown :: struct { from: s64; }
+            \\Countdown ::: instance Sequence {
+            \\    Item :: s64;
+            \\    length :: (c: Countdown) -> ssize { return c.from; }
+            \\    at :: (c: Countdown, index: ssize) -> s64 { return c.from - index; }
+            \\}
+            \\
+            \\last :: (s: $S) -> Sequence(S).Item where Sequence(S) {
+            \\    return at(s, length(s) - 1);
+            \\}
+            \\
+            \\main :: () {
+            \\    w := Word.{ "glosso" };
+            \\    c := Countdown.{ 3 };
+            \\    print("{c} {}\n", last(w), last(c));
+            \\    print("{} {}\n", type_name(Sequence(Word).Item), type_name(Sequence(Countdown).Item));
+            \\}
+    );
+    code_block(
+        31,
+        "text",
+        #string
+            \\o 1
+            \\u8 s64
+    );
+    subheading(32, "Comparing your own types");
+    paragraph(
+        33,
+        #string,oneline
+            \\`==` works on any struct: without a declaration it compares the fields. Generic code
+            \\cannot rely on that, though; `where PartialEq(T, T)` asks for an instance, and a plain
+            \\struct has none. `#derive(PartialEq)` writes the instance for you, comparing the fields,
+            \\and `#derive(PartialOrd)` writes one that compares a struct's fields in order, the first
+            \\difference deciding.
+    );
+    paragraph(
+        34,
+        #string,oneline
+            \\When the derived meaning is not the one you want, write the instance yourself.
+            \\`PartialEq` and `PartialOrd` take two type parameters, one for each side of the
+            \\operator, so the head of the instance is a pair of types. The methods are the operators
+            \\themselves, named in quotes: `'=='` for `PartialEq` (`!=` comes from it) and `'<=>'` for
+            \\`PartialOrd` (`<`, `<=`, `>` and `>=` come from it).
+    );
+    code_block(
+        35,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\
+            \\Version :: struct #derive(PartialEq, PartialOrd, Show) {
+            \\    major: s64;
+            \\    minor: s64;
+            \\}
+            \\
+            \\// Cards compare by rank alone.
+            \\Card :: struct { rank: s64; suit: str; }
+            \\
+            \\(Card, Card) ::: instance PartialEq {
+            \\    '==' :: (a: Card, b: Card) -> bool { return a.rank == b.rank; }
+            \\}
+            \\
+            \\(Card, Card) ::: instance PartialOrd {
+            \\    '<=>' :: (a: Card, b: Card) -> Ordering { return a.rank <=> b.rank; }
+            \\}
+            \\
+            \\main :: () {
+            \\    a := Version.{ 1, 4 };
+            \\    b := Version.{ 1, 10 };
+            \\    print("{} {} {} {}\n", a == b, a < b, a <=> b, b >= a);
+            \\    queen := Card.{ 12, "hearts" };
+            \\    other := Card.{ 12, "spades" };
+            \\    king := Card.{ 13, "clubs" };
+            \\    print("{} {} {}\n", queen == other, queen < king, king <=> queen);
+            \\}
+    );
+    code_block(
+        36,
+        "text",
+        #string
+            \\false true Less true
+            \\true true Greater
+    );
+    paragraph(
+        37,
+        #string,oneline
+            \\Two more classes are promises without methods. `Eq(T)` promises that `==` is an
+            \\equivalence; in particular, every value equals itself. `Ord(T)` promises that the order
+            \\is total: any two values compare as `Less`, `Equal` or `Greater`. Floats keep neither
+            \\promise, because NaN is not equal to itself and is unordered. You make the promises for
+            \\your type with empty instances, which need its `PartialEq` and `PartialOrd` instances
+            \\first. Ordered containers such as `BTreeMap` require `Ord` of their keys:
+    );
+    code_block(
+        38,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\#import "Container/BTreeMap";
+            \\#import "Container/Error";
+            \\
+            \\Version :: struct #derive(PartialEq, PartialOrd) {
+            \\    major: s64;
+            \\    minor: s64;
+            \\}
+            \\Version ::: instance Eq {}
+            \\Version ::: instance Ord {}
+            \\
+            \\main :: () -> Container_Error!void {
+            \\    releases: BTreeMap(Version, str);
+            \\    defer releases.free();
+            \\    _ := releases.insert(.{ 1, 10 }, "autumn")?;
+            \\    _ := releases.insert(.{ 0, 9 }, "first")?;
+            \\    _ := releases.insert(.{ 1, 2 }, "spring")?;
+            \\    for releases print("{}.{} {}\n", it.key.major, it.key.minor, it.value.*);
+            \\    print("{} {} {}\n", Ord(Version), Ord(s64), Ord(f64));
+            \\}
+    );
+    code_block(
+        39,
+        "text",
+        #string
+            \\0.9 first
+            \\1.2 spring
+            \\1.10 autumn
+            \\true true false
+    );
+    paragraph(
+        40,
+        #string,oneline
+            \\The loop visits the entries in key order. Each entry `it` holds pointers to the key and
+            \\the value. `insert` returns a `Container_Error!?str`: it can fail, for example when a
+            \\node cannot be allocated, and on success it gives back the value the key had before, if
+            \\any. So `main` returns `Container_Error!void`, passes errors on with `?`, and drops the
+            \\old values with `_ :=`.
+    );
+    subheading(41, "Hashing");
+    paragraph(
+        42,
+        #string,oneline
+            \\`HashMap` and `HashSet` find keys by their hash, so a key type needs `Eq` and the class
+            \\`Hash` from the module `Container/Hash`. `#derive(Hash)` writes an instance that hashes
+            \\the same fields that a derived `PartialEq` compares, so equal values hash alike.
+    );
+    code_block(
+        43,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\#import "Container/Hash";
+            \\#import "Container/HashSet";
+            \\#import "Container/Error";
+            \\
+            \\Cell :: struct #derive(PartialEq, Hash, Show) { row: s64; col: s64; }
+            \\Cell ::: instance Eq {}
+            \\
+            \\main :: () -> Container_Error!void {
+            \\    visited := HashSet(Cell).with_seed(1, 2);
+            \\    defer visited.free();
+            \\    path: [5]Cell = .[.{ 0, 0 }, .{ 0, 1 }, .{ 1, 1 }, .{ 0, 1 }, .{ 0, 0 }];
+            \\    for path {
+            \\        is_new := visited.insert(it)?;
+            \\        if !is_new print("back at {}\n", it);
+            \\    }
+            \\    print("{} different cells\n", visited.len());
+            \\    print("{} {}\n", visited.contains(.{ 1, 1 }), visited.contains(.{ 2, 2 }));
+            \\}
+    );
+    code_block(
+        44,
+        "text",
+        #string
+            \\back at {0, 1}
+            \\back at {0, 0}
+            \\3 different cells
+            \\true false
+    );
+    paragraph(
+        45,
+        #string,oneline
+            \\`with_seed(1, 2)` gives the set fixed hash keys, so every run behaves the same.
+            \\`HashSet(Cell).new()` picks random keys instead, and returns a
+            \\`Container_Error!HashSet(Cell)` because the source of randomness can fail. Without the
+            \\`Eq` instance the set refuses the key type at the first call that needs it. The error
+            \\lists, in its notes, every `Eq` instance it tried:
+    );
+    code_block(
+        46,
+        "glosso",
+        #string
+            \\// visited.glo
+            \\// Does not compile
+            \\#import "Container/Hash";
+            \\#import "Container/HashSet";
+            \\#import "Container/Error";
+            \\
+            \\Cell :: struct #derive(PartialEq, Hash) { row: s64; col: s64; }
+            \\
+            \\visit :: (cells: *HashSet(Cell), c: Cell) -> Container_Error!bool {
+            \\    return cells.insert(c);
+            \\}
+    );
+    code_block(
+        47,
+        "text",
+        #string
+            \\error: constraint failed for insert
+            \\   --> visited.glo:10:12
+            \\   |
+            \\10 |     return cells.insert(c);
+            \\   |            ^^^^^
+            \\note: 'Eq(Cell)' does not hold
+    );
+    paragraph(
+        48,
+        #string,oneline
+            \\When you write `PartialEq` yourself, write `Hash` yourself too, so that values your `==`
+            \\calls equal also hash alike. The instance's head is `(Tag, $H)`: it works for any hasher
+            \\`H`. Its method `hash_into` writes the parts that matter into the hasher. These tags
+            \\compare without regard to ASCII case, so the instance hashes the lowercase bytes:
+    );
+    code_block(
+        49,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\#import "Ascii";
+            \\#import "Container/Hash";
+            \\#import "Container/HashSet";
+            \\#import "Container/Error";
+            \\
+            \\// A tag compares without regard to ASCII case: "Red" == "RED".
+            \\Tag :: struct { text: str; }
+            \\
+            \\(Tag, Tag) ::: instance PartialEq {
+            \\    '==' :: (a: Tag, b: Tag) -> bool { return a.text.equals_ignore_ascii_case(b.text); }
+            \\}
+            \\Tag ::: instance Eq {}
+            \\
+            \\(Tag, $H) ::: instance Hash where Hasher(H) {
+            \\    hash_into :: (tag: Tag, state: *H) {
+            \\        state.write_length(cast(u64) tag.text.count);
+            \\        for b: tag.text.bytes() state.write_u8(b.to_ascii_lower_byte());
+            \\    }
+            \\}
+            \\
+            \\main :: () -> Container_Error!void {
+            \\    tags := HashSet(Tag).with_seed(1, 2);
+            \\    defer tags.free();
+            \\    words: [4]str = .["Red", "green", "RED", "Green"];
+            \\    for words _ := tags.insert(.{ it })?;
+            \\    print("{} different tags\n", tags.len());
+            \\    print("{}\n", Tag.{ "red" }.hash() == Tag.{ "rEd" }.hash());
+            \\}
+    );
+    code_block(
+        50,
+        "text",
+        #string
+            \\2 different tags
+            \\true
+    );
+    paragraph(
+        51,
+        #string,oneline
+            \\`hash()` hashes one value on its own, which is handy for checking that two values hash
+            \\alike.
+    );
+    subheading(52, "What `#derive` can write");
+    paragraph(
+        53,
+        #string,oneline
+            \\`#derive(...)` follows `struct` or `union` and names standard classes:
+    );
+    table_header(54, "Class   —   For   —   Module");
+    table_row(55, "`PartialEq`   |   structs and unions   |   Prelude");
+    table_row(56, "`PartialOrd`   |   structs   |   Prelude");
+    table_row(57, "`Clone`   |   structs and unions   |   Prelude");
+    table_row(58, "`Show`   |   structs and unions   |   Prelude");
+    table_row(59, "`Hash`   |   structs and unions   |   `Container/Hash`");
+    table_row(60, "`Error`   |   unions whose variants carry errors   |   `Typeclass/Error`");
+    paragraph(
+        61,
+        #string,oneline
+            \\`Eq` and `Ord` cannot be derived: they are promises, so you state them with empty
+            \\instances. Enums need none of this, because every enum already has `PartialEq`, `Eq`,
+            \\`PartialOrd`, `Ord`, `Clone`, `Show` and `Hash`.
+    );
+    subheading(62, "Where to go next");
+    bullet(
+        63,
+        #string,oneline
+            \\"Typeclass Declarations", "Instances" and "Associated Members" give the full syntax:
+            \\minimal definitions, negative instances, value parameters, and the rule about where an
+            \\instance may be declared.
+    );
+    bullet(
+        64,
+        #string,oneline
+            \\"Instance Resolution" explains how the compiler picks an instance and how it reports a
+            \\class that does not hold.
+    );
+    bullet(
+        65,
+        #string,oneline
+            \\"`#derive` and Derive Macros" shows how to write a derive for your own class, and
+            \\"Equality, Ordering, Hashing, and Cloning" documents the standard classes of this
+            \\chapter.
+    );
+    bullet(
+        66,
+        #string,oneline
+            \\"Operators: Declarations and Precedence" shows how instances of classes such as `Add`
+            \\give your types `+` and the other operators.
+    );
+}

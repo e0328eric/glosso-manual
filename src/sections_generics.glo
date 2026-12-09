@@ -1,0 +1,5022 @@
+#import "Format";
+#import "String_Builder";
+#import "Math/Core";
+#import "clay_ui.glo";
+
+#enable(public);
+
+// Chapters 66-70: Part VIII, Generics.
+
+render_section_66 :: () {
+    paragraph(
+        0,
+        #string,oneline
+            \\A procedure is generic when its signature leaves some types or compile-time values open.
+            \\This chapter is the reference for the names that do this: binders written with `$` (`$T`
+            \\for a type, `[$N]` for a length, `$F(...)` for a type constructor, `$X/P` for a binder
+            \\with a required shape), type parameters written `T: type`, and `#empty` type witnesses. It
+            \\describes how a call decides what each binder stands for, how a signature computes types
+            \\from its binders, and how the compiler makes one copy of the procedure for each set of
+            \\bindings. It assumes "Procedure Declarations and Calls" and the `#comptime` parameters of
+            \\"Parameter Modifiers"; "Generic Code" is the tutorial introduction. Conditions on binders
+            \\are the subject of "`where` Clauses", and what a generic body may do with its binders is
+            \\the subject of "Checking Generic Bodies".
+    );
+    subheading(1, "Binders");
+    paragraph(
+        2,
+        #string,oneline
+            \\A `$` in front of a name in a parameter's type declares a binder. The binder stands for
+            \\the type that the argument has in that position, so one declaration serves many types. The
+            \\`$` is written once per binder; every other mention, in the signature and in the body, is
+            \\the plain name. A procedure with at least one binder is a generic procedure.
+    );
+    code_block(
+        3,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\#import "Meta";
+            \\
+            \\larger :: (a: $T, b: T) -> T where PartialOrd(T, T) {
+            \\    if a > b return a;
+            \\    return b;
+            \\}
+            \\
+            \\first :: (values: []$T) -> T { return values[0]; }
+            \\
+            \\describe :: (key: $K, value: $V) {
+            \\    print("{} -> {}\n", type_name(K), type_name(V));
+            \\}
+            \\
+            \\main :: () {
+            \\    x: s32 = 4;
+            \\    print("{} {} {}\n", larger(3, 9), larger(x, 2), larger(2.5, 1.5));
+            \\    print("{}\n", type_name(type_of(larger(2, x))));
+            \\    primes: [3]u16 = .[2, 3, 5];
+            \\    print("{}\n", first(primes[..]));
+            \\    describe("weight", 2.5);
+            \\}
+    );
+    code_block(
+        4,
+        "text",
+        #string
+            \\9 4 2.5
+            \\s32
+            \\2
+            \\str -> f64
+    );
+    paragraph(
+        5,
+        #string,oneline
+            \\In `larger`, the first parameter declares `T` and the second repeats it, so both arguments
+            \\have one type, which is also the result type. The clause `where PartialOrd(T, T)` gives
+            \\the body the `>` operator (see "Checking Generic Bodies"). `type_name` and `type_of` come
+            \\from `#import "Meta";`.
+    );
+    paragraph(
+        6,
+        #string,oneline
+            \\A binder belongs to the whole signature, so a plain `T` may also appear in a parameter
+            \\before the one that declares `$T`. Declaring the same binder twice is an error, and a
+            \\plain name that no binder, parameter or declaration introduces is an unknown type.
+    );
+    code_block(
+        7,
+        "glosso",
+        #string
+            \\// twice_bound.glo
+            \\// Does not compile
+            \\same :: (a: $T, b: $T) -> bool { return true; }
+    );
+    code_block(
+        8,
+        "text",
+        #string
+            \\error: polymorph $T is already bound; use plain T after the first $T
+            \\  --> twice_bound.glo:3:21
+            \\  |
+            \\3 | same :: (a: $T, b: $T) -> bool { return true; }
+            \\  |                     ^
+    );
+    subheading(9, "Where a binder may stand");
+    paragraph(
+        10,
+        #string,oneline
+            \\A binder may stand anywhere inside a parameter type. The call matches the shape of the
+            \\parameter type against the type of the argument and binds each binder to the part in its
+            \\position: the element of an array or slice, the target of a pointer, the payload of `?T`,
+            \\both sides of `E!T`, the parameters and result of a procedure type, the members of a
+            \\tuple, and the arguments of a generic struct or union.
+    );
+    table_header(11, "Parameter type   —   Argument type   —   Bindings");
+    table_row(12, "`$T`   |   `f64`   |   `T = f64`");
+    table_row(13, "`[]$T`   |   `[]str`   |   `T = str`");
+    table_row(14, "`[$N]$T`   |   `[2]str`   |   `N = 2`, `T = str`");
+    table_row(15, "`[4]$T`, `[..]$T`, `*[..]$T`   |   `[4]u8`, `[..]u8`, `*[..]u8`   |   `T = u8`");
+    table_row(16, "`*$T`, `*const $T`, `[*]$T`   |   `*u16`, `*u16`, `[*]u16`   |   `T = u16`");
+    table_row(17, "`?$T`   |   `?bool`   |   `T = bool`");
+    table_row(18, "`$E!$T`   |   `str!f32`   |   `E = str`, `T = f32`");
+    table_row(19, "`($A) -> $R`   |   `(f64) -> s64`   |   `A = f64`, `R = s64`");
+    table_row(20, "`($A, $B)`   |   `(ssize, bool)`   |   `A = ssize`, `B = bool`");
+    table_row(21, "`Pair($T)`   |   `Pair(u8)`   |   `T = u8`");
+    code_block(
+        22,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\#import "Meta";
+            \\
+            \\element :: (values: []$T) -> str { return type_name(T); }
+            \\pointee :: (p: *$T) -> str { return type_name(T); }
+            \\payload :: (o: ?$T) -> str { return type_name(T); }
+            \\error_type :: (r: $E!$T) -> str { return type_name(E); }
+            \\result_of :: (f: ($A) -> $R) -> str { return type_name(R); }
+            \\second :: (t: ($A, $B)) -> str { return type_name(B); }
+            \\length_of :: (a: [$N]$T) -> ssize { return N; }
+            \\
+            \\halve :: (x: f64) -> s64 { return cast(s64) (x / 2); }
+            \\
+            \\main :: () {
+            \\    n: u16 = 1;
+            \\    words: [2]str = .["a", "b"];
+            \\    maybe: ?bool = ?true;
+            \\    parsed: str!f32 = .Ok(4);
+            \\    pair := .(1, true);
+            \\    print("{} {} {}\n", element(words[..]), pointee(&n), payload(maybe));
+            \\    print("{} {} {}\n", error_type(parsed), result_of(halve), second(pair));
+            \\    print("{}\n", length_of(words));
+            \\}
+    );
+    code_block(
+        23,
+        "text",
+        #string
+            \\str u16 bool
+            \\str s64 bool
+            \\2
+    );
+    subheading(24, "How a call decides a binder");
+    paragraph(
+        25,
+        #string,oneline
+            \\An argument whose type is definite decides the binders in its parameter's type. A literal
+            \\argument has no definite type: it converts to the type that the other arguments give the
+            \\binder, whatever their order, so `pick(y, 2)` and `pick(2, y)` both bind `T = f32`. When
+            \\only literals decide a binder, the type the call's result is expected to have decides it,
+            \\as in `a: u8 = same(200)`. Without an expected type, the literals take their default
+            \\types: `ssize` for an integer, `f64` for a float, and `f64` when an integer and a float
+            \\literal meet.
+    );
+    code_block(
+        26,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\#import "Meta";
+            \\
+            \\pick :: (a: $T, b: T) -> T { return b; }
+            \\same :: (value: $T) -> T { return value; }
+            \\
+            \\main :: () {
+            \\    y: f32 = 1;
+            \\    print("{}\n", type_name(type_of(pick(y, 2))));
+            \\    print("{}\n", type_name(type_of(pick(2, y))));
+            \\    print("{}\n", type_name(type_of(pick(7, 8))));
+            \\    print("{}\n", type_name(type_of(pick(1, 2.5))));
+            \\    a: u8 = same(200);
+            \\    b: f32 = same(1);
+            \\    print("{} {}\n", a, b);
+            \\}
+    );
+    code_block(
+        27,
+        "text",
+        #string
+            \\f32
+            \\f32
+            \\ssize
+            \\f64
+            \\200 1.0
+    );
+    paragraph(
+        28,
+        #string,oneline
+            \\Two arguments that decide one binder differently are an error, and so is a literal that
+            \\does not fit the type the other arguments chose:
+    );
+    code_block(
+        29,
+        "glosso",
+        #string
+            \\// mismatch.glo
+            \\// Does not compile
+            \\pick :: (a: $T, b: T) -> T { return b; }
+            \\
+            \\main :: () {
+            \\    x: s32 = 1;
+            \\    y: s64 = 2;
+            \\    z := pick(x, y);
+            \\}
+    );
+    code_block(
+        30,
+        "text",
+        #string
+            \\error: generic arg mismatch: s64 vs s32
+            \\  --> mismatch.glo:8:18
+            \\  |
+            \\8 |     z := pick(x, y);
+            \\  |                  ^
+    );
+    code_block(
+        31,
+        "glosso",
+        #string
+            \\// literal_fit.glo
+            \\// Does not compile
+            \\pick :: (a: $T, b: T) -> T { return b; }
+            \\
+            \\main :: () {
+            \\    small: u8 = 1;
+            \\    x := pick(small, 300);
+            \\}
+    );
+    code_block(
+        32,
+        "text",
+        #string
+            \\error: 300 does not fit u8, whose range is 0..=255
+            \\  --> literal_fit.glo:7:22
+            \\  |
+            \\7 |     x := pick(small, 300);
+            \\  |                      ^^^
+    );
+    subheading(33, "Binders that only the result names");
+    paragraph(
+        34,
+        #string,oneline
+            \\A binder that appears only in the result type, as in `-> $R`, is decided by the type the
+            \\call's result is expected to have, by a type argument at the call, or by a named argument
+            \\`.R = type` (see the next section). A call that gives none of these is an error.
+    );
+    code_block(
+        35,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\#import "Meta";
+            \\
+            \\zero :: () -> $R { value: R; return value; }
+            \\convert :: (value: $T) -> $R where Cast(T, R) { return cast(R) value; }
+            \\
+            \\main :: () {
+            \\    ratio: f32 = zero();
+            \\    count: u8 = convert(7.9);
+            \\    print("{} {}\n", ratio, count);
+            \\    a := zero(bool);
+            \\    b := convert(s64, f64, 3);
+            \\    c := convert(3, .R = f32);
+            \\    print("{} {} {}\n", a, b, type_name(type_of(c)));
+            \\}
+    );
+    code_block(
+        36,
+        "text",
+        #string
+            \\0.0 7
+            \\false 3.0 f32
+    );
+    code_block(
+        37,
+        "glosso",
+        #string
+            \\// no_result_type.glo
+            \\// Does not compile
+            \\zero :: () -> $R { value: R; return value; }
+            \\
+            \\main :: () {
+            \\    z := zero();
+            \\}
+    );
+    code_block(
+        38,
+        "text",
+        #string
+            \\error: cannot infer generic type R in call zero
+            \\  --> no_result_type.glo:6:10
+            \\  |
+            \\6 |     z := zero();
+            \\  |          ^^^^
+    );
+    subheading(39, "Type arguments at the call");
+    paragraph(
+        40,
+        #string,oneline
+            \\A call may give its binders explicitly. Types written in front of the value arguments are
+            \\type arguments, taken in the order in which the binders first appear in the signature, the
+            \\binders that only the result names coming last: `convert(s64, f64, 3)` binds `T = s64` and
+            \\`R = f64`. A named argument `.T = type` may stand anywhere in the argument list and needs
+            \\no order.
+    );
+    paragraph(
+        41,
+        #string,oneline
+            \\An argument counts as a type argument only when it is left over after each value parameter
+            \\has received one. A lone type therefore fills the value parameter: `inspect(u64)` passes
+            \\the type `u64` as the value, which binds `T = type`.
+    );
+    code_block(
+        42,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\#import "Meta";
+            \\
+            \\same :: (value: $T) -> T { return value; }
+            \\inspect :: (x: $T) -> str { return type_name(T); }
+            \\
+            \\main :: () {
+            \\    print("{} {}\n", type_name(type_of(same(s16, 3))), type_name(type_of(same(.T = u8, 3))));
+            \\    print("{} {} {}\n", inspect(u64), inspect(s8, 3), inspect(true, .T = bool));
+            \\}
+    );
+    code_block(
+        43,
+        "text",
+        #string
+            \\s16 u8
+            \\type s8 bool
+    );
+    paragraph(
+        44,
+        #string,oneline
+            \\Positional type arguments must cover the binders in order from the first one:
+    );
+    code_block(
+        45,
+        "glosso",
+        #string
+            \\// compact.glo
+            \\// Does not compile
+            \\convert :: (value: $T) -> $R where Cast(T, R) { return cast(R) value; }
+            \\
+            \\main :: () {
+            \\    z := convert(f64, 3);
+            \\}
+    );
+    code_block(
+        46,
+        "text",
+        #string
+            \\error: call convert supplies 1 compact generic type(s), but unresolved order is (T, R)
+            \\  --> compact.glo:6:10
+            \\  |
+            \\6 |     z := convert(f64, 3);
+            \\  |          ^^^^^^^
+    );
+    paragraph(
+        47,
+        #string,oneline
+            \\A type written after the value arguments is not a type argument; the call then matches no
+            \\parameter list and reports `no overload 'same' accepts these arguments`.
+    );
+    subheading(48, "Type parameters: `T: type`");
+    paragraph(
+        49,
+        #string,oneline
+            \\A parameter declared `T: type` whose name appears in another parameter's type or in the
+            \\result type is a type parameter. The call passes a type in its position, and the procedure
+            \\is generic in `T` as it would be with `$T`: the body is checked once for every type, under
+            \\the `where` clause. A parameter `K := s64`, with a capitalized name and a type as its
+            \\default, is a type parameter with a default.
+    );
+    code_block(
+        50,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\#import "Meta";
+            \\
+            \\make :: (T: type) -> T { value: T; return value; }
+            \\
+            \\fill :: (T: type, n: ssize) -> [..]T where Cast(ssize, T) {
+            \\    out: [..]T;
+            \\    for 0..n out.push(cast(T) it);
+            \\    return out;
+            \\}
+            \\
+            \\seven :: (T := s64) -> T where Num(T) { value: T = 7; return value; }
+            \\named :: (n: ssize, K := s64) -> str { return type_name(K); }
+            \\
+            \\main :: () {
+            \\    print("{}\n", make(f32));
+            \\    bytes := fill(u8, 3);
+            \\    defer free(&bytes);
+            \\    print("{} {}\n", bytes, type_name(type_of(bytes)));
+            \\    print("{} {}\n", type_name(type_of(seven())), type_name(type_of(seven(u8))));
+            \\    print("{} {}\n", named(1), named(2, bool));
+            \\}
+    );
+    code_block(
+        51,
+        "text",
+        #string
+            \\0.0
+            \\[0, 1, 2] [..]u8
+            \\s64 u8
+            \\s64 bool
+    );
+    paragraph(
+        52,
+        #string,oneline
+            \\A type parameter comes before the run-time parameters unless it has a default, like `K` in
+            \\`named` above. A name declared by `T: type` is already a type parameter, so a later `$T`
+            \\for it is an error.
+    );
+    code_block(
+        53,
+        "glosso",
+        #string
+            \\// type_order.glo
+            \\// Does not compile
+            \\make :: (n: ssize, T: type) -> T { value: T; return value; }
+    );
+    code_block(
+        54,
+        "text",
+        #string
+            \\error: type parameter 'T' must appear before runtime parameters unless it has a default
+            \\  --> type_order.glo:3:23
+            \\  |
+            \\3 | make :: (n: ssize, T: type) -> T { value: T; return value; }
+            \\  |                       ^^^^
+    );
+    code_block(
+        55,
+        "glosso",
+        #string
+            \\// type_twice.glo
+            \\// Does not compile
+            \\make :: (T: type, x: $T) -> T { return x; }
+    );
+    code_block(
+        56,
+        "text",
+        #string
+            \\error: type parameter 'T' is already declared; use plain T after the declaration
+            \\  --> type_twice.glo:3:23
+            \\  |
+            \\3 | make :: (T: type, x: $T) -> T { return x; }
+            \\  |                       ^
+    );
+    paragraph(
+        57,
+        #string,oneline
+            \\When nothing else in the signature names it, `T: type` is an ordinary parameter whose type
+            \\is `type`. Such a procedure has no run-time form: every call runs while compiling, so all
+            \\its arguments are constants (see "Parameter Modifiers"). Its body is checked for each
+            \\call's type alone, so it may compare `T` with `#if` and use whatever operations that type
+            \\has; a call with a type that lacks one fails at that call.
+    );
+    code_block(
+        58,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\#import "Meta";
+            \\
+            \\bits :: (T: type) -> s64 {
+            \\    #if T == bool return 1;
+            \\    else return size_of(T) * 8;
+            \\}
+            \\
+            \\next_of :: (T: type) -> s64 { x: T; return cast(s64) (x + 1); }
+            \\
+            \\main :: () {
+            \\    print("{} {} {}\n", bits(bool), bits(u16), next_of(u8));
+            \\}
+    );
+    code_block(
+        59,
+        "text",
+        #string
+            \\1 16 1
+    );
+    code_block(
+        60,
+        "glosso",
+        #string
+            \\// type_value.glo
+            \\// Does not compile
+            \\next_of :: (T: type) -> s64 { x: T; return cast(s64) (x + 1); }
+            \\
+            \\main :: () {
+            \\    n := next_of(bool);
+            \\}
+    );
+    code_block(
+        61,
+        "text",
+        #string
+            \\error: no operator '+' for bool, ssize
+            \\  --> type_value.glo:3:57
+            \\  |
+            \\3 | next_of :: (T: type) -> s64 { x: T; return cast(s64) (x + 1); }
+            \\  |                                                         ^
+    );
+    paragraph(
+        62,
+        #string,oneline
+            \\Naming `T` in another parameter makes it a type parameter again, and the same body is then
+            \\checked once, against the `where` clause, before any call:
+    );
+    code_block(
+        63,
+        "glosso",
+        #string
+            \\// type_parameter.glo
+            \\// Does not compile
+            \\add :: (T: type, a: T, b: T) -> T { return a + b; }
+    );
+    code_block(
+        64,
+        "text",
+        #string
+            \\error: no '+' for T: the where-clause only provides nothing
+            \\  --> type_parameter.glo:3:46
+            \\  |
+            \\3 | add :: (T: type, a: T, b: T) -> T { return a + b; }
+            \\  |                                              ^
+            \\note: this generic body is checked once, at its definition, against what its 'where' clause promises
+            \\  --> type_parameter.glo:3:1
+            \\  |
+            \\3 | add :: (T: type, a: T, b: T) -> T { return a + b; }
+            \\  | ^^^
+            \\help: '+' belongs to the class Add: add `where Add(T, T)` to the declaration
+    );
+    subheading(65, "Type witnesses: `#empty`");
+    paragraph(
+        66,
+        #string,oneline
+            \\An `#empty:` parameter has no name and carries no value. A call writes a type in its
+            \\place, and that type decides the binders written after `#empty:`; one `#empty:` may
+            \\declare several binders. It serves procedures whose type would otherwise appear only in
+            \\the result. `#empty` parameters come before all run-time parameters.
+    );
+    code_block(
+        67,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\#import "Meta";
+            \\#import "Format";
+            \\
+            \\zero_of :: (#empty: $T) -> T where Num(T) { return 0; }
+            \\pair_names :: (#empty: $A, $B) -> str { return tprint("{} and {}", type_name(A), type_name(B)); }
+            \\scaled :: (#empty: $T, x: s64) -> T where Num(T) && Cast(s64, T) { return cast(T) x * 2; }
+            \\
+            \\main :: () {
+            \\    print("{} {}\n", zero_of(f64), type_name(type_of(zero_of(u8))));
+            \\    print("{}\n", pair_names(u8, bool));
+            \\    print("{}\n", scaled(f32, 4));
+            \\}
+    );
+    code_block(
+        68,
+        "text",
+        #string
+            \\0.0 u8
+            \\u8 and bool
+            \\8.0
+    );
+    code_block(
+        69,
+        "glosso",
+        #string
+            \\// empty_order.glo
+            \\// Does not compile
+            \\late :: (x: s64, #empty: $T) -> T where Num(T) { return 0; }
+    );
+    code_block(
+        70,
+        "text",
+        #string
+            \\error: #empty parameters must appear before runtime parameters
+            \\  --> empty_order.glo:3:27
+            \\  |
+            \\3 | late :: (x: s64, #empty: $T) -> T where Num(T) { return 0; }
+            \\  |                           ^
+    );
+    subheading(71, "Binders in procedure types");
+    paragraph(
+        72,
+        #string,oneline
+            \\Binders inside a procedure-typed parameter bind the parameter and result types of the
+            \\procedure passed. A later parameter may use them, so one argument can decide the type that
+            \\another argument must have.
+    );
+    code_block(
+        73,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\
+            \\compose :: (f: ($A) -> $B, g: (B) -> $C, x: A) -> C { return g(f(x)); }
+            \\
+            \\halve :: (x: s64) -> f64 { return cast(f64) x / 2; }
+            \\label :: (x: f64) -> str { if x > 2 return "big"; return "small"; }
+            \\
+            \\main :: () {
+            \\    print("{} {}\n", compose(halve, label, 3), compose(halve, label, 9));
+            \\}
+    );
+    code_block(
+        74,
+        "text",
+        #string
+            \\small big
+    );
+    code_block(
+        75,
+        "glosso",
+        #string
+            \\// procedure_binder.glo
+            \\// Does not compile
+            \\compose :: (f: ($A) -> $B, g: (A) -> B, x: A) -> B { return g(f(x)); }
+            \\
+            \\halve :: (x: s64) -> f64 { return cast(f64) x / 2; }
+            \\label :: (x: s64) -> str { return "n"; }
+            \\
+            \\main :: () {
+            \\    y := compose(halve, label, 3);
+            \\}
+    );
+    code_block(
+        76,
+        "text",
+        #string
+            \\error: generic arg mismatch: fn(s64) -> str vs fn(s64) -> f64
+            \\  --> procedure_binder.glo:9:25
+            \\  |
+            \\9 |     y := compose(halve, label, 3);
+            \\  |                         ^^^^^
+    );
+    subheading(77, "Binders and `distinct` types");
+    paragraph(
+        78,
+        #string,oneline
+            \\A bare binder `$T` binds a distinct type itself. A pattern such as `*$T` or `[$N]u8` does
+            \\not look inside a distinct type, even when its representation has that shape; cast the
+            \\argument to the representation to match it (see "Nominal Types with `distinct`").
+    );
+    code_block(
+        79,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\#import "Meta";
+            \\
+            \\Meters :: distinct f64;
+            \\Handle :: distinct *s32;
+            \\
+            \\whole :: (x: $T) -> str { return type_name(T); }
+            \\pointee :: (p: *$T) -> T { return p.*; }
+            \\
+            \\main :: () {
+            \\    n: s32 = 7;
+            \\    h := cast(Handle) &n;
+            \\    d := cast(Meters) 2.5;
+            \\    print("{} {}\n", whole(h), whole(d));
+            \\    print("{}\n", pointee(cast(*s32) h));
+            \\}
+    );
+    code_block(
+        80,
+        "text",
+        #string
+            \\Handle Meters
+            \\7
+    );
+    code_block(
+        81,
+        "glosso",
+        #string
+            \\// distinct_pointer.glo
+            \\// Does not compile
+            \\Handle :: distinct *s32;
+            \\
+            \\pointee :: (p: *$T) -> T { return p.*; }
+            \\
+            \\main :: () {
+            \\    n: s32 = 7;
+            \\    h := cast(Handle) &n;
+            \\    v := pointee(h);
+            \\}
+    );
+    code_block(
+        82,
+        "text",
+        #string
+            \\error: no overload 'pointee' accepts these arguments
+            \\   --> distinct_pointer.glo:10:10
+            \\   |
+            \\10 |     v := pointee(h);
+            \\   |          ^^^^^^^
+            \\note: 'Handle' is distinct *s32; the pattern '*T' does not look inside a distinct type
+            \\   --> distinct_pointer.glo:10:18
+            \\   |
+            \\10 |     v := pointee(h);
+            \\   |                  ^
+            \\help: pass cast(*s32) of the argument to match its representation
+            \\note: possible candidates for 'pointee':
+            \\candidate: pointee :: (p: *T) -> T
+    );
+    subheading(83, "Binder names hide outer names");
+    paragraph(
+        84,
+        #string,oneline
+            \\Binders and `#comptime` parameters are the innermost names of their declaration: in the
+            \\signature, the `where` clause and the body they hide a constant or type of the same name
+            \\declared outside.
+    );
+    code_block(
+        85,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\
+            \\R :: 2;
+            \\
+            \\identity :: (x: $R) -> R { return x; }
+            \\
+            \\main :: () {
+            \\    print("{} {}\n", identity("text"), R);
+            \\}
+    );
+    code_block(
+        86,
+        "text",
+        #string
+            \\text 2
+    );
+    subheading(87, "Length binders");
+    paragraph(
+        88,
+        #string,oneline
+            \\A `$` in the length of a fixed array type, as in `[$N]T`, declares a value binder: `N` is
+            \\bound to the array's element count. In the signature and the body, `N` is a compile-time
+            \\constant of type `comptime_int`. A later `[N]T` in the same signature requires the same
+            \\length, and a length may be computed from `N` in the parameter and result types. An array
+            \\literal argument has a length as well, as `sum(.[1, 2, 3])` below shows. A slice has no
+            \\compile-time length and cannot decide `N`.
+    );
+    code_block(
+        89,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\#import "Meta";
+            \\
+            \\sum :: (a: [$N]$T) -> T where Num(T) {
+            \\    total: T = 0;
+            \\    for a total += it;
+            \\    return total;
+            \\}
+            \\
+            \\concat :: (a: [$M]$T, b: [$N]T) -> [M + N]T {
+            \\    out: [M + N]T;
+            \\    for a out[it_index] = it;
+            \\    for b out[M + it_index] = it;
+            \\    return out;
+            \\}
+            \\
+            \\length_type :: (a: [$N]u8) -> str { return type_name(type_of(N)); }
+            \\
+            \\main :: () {
+            \\    x: [4]s32 = .[1, 2, 3, 4];
+            \\    y: [3]f64 = .[0.5, 1.5, 2.0];
+            \\    joined := concat(x, .[5, 6]);
+            \\    bytes: [2]u8;
+            \\    print("{} {} {}\n", sum(x), sum(y), joined);
+            \\    print("{} {}\n", sum(.[1, 2, 3]), length_type(bytes));
+            \\}
+    );
+    code_block(
+        90,
+        "text",
+        #string
+            \\10 4.0 [1, 2, 3, 4, 5, 6]
+            \\6 comptime_int
+    );
+    code_block(
+        91,
+        "glosso",
+        #string
+            \\// slice_length.glo
+            \\// Does not compile
+            \\sum :: (a: [$N]s32) -> s32 {
+            \\    total: s32 = 0;
+            \\    for a total += it;
+            \\    return total;
+            \\}
+            \\
+            \\main :: () {
+            \\    x: [4]s32 = .[1, 2, 3, 4];
+            \\    s := sum(x[..]);
+            \\}
+    );
+    code_block(
+        92,
+        "text",
+        #string
+            \\error: no overload 'sum' accepts these arguments
+            \\   --> slice_length.glo:11:10
+            \\   |
+            \\11 |     s := sum(x[..]);
+            \\   |          ^^^
+            \\note: '[]s32' has no compile-time length, so it cannot decide 'N'
+            \\   --> slice_length.glo:11:14
+            \\   |
+            \\11 |     s := sum(x[..]);
+            \\   |              ^
+            \\help: if the length is a run-time value, take the parameter as []T
+            \\note: possible candidates for 'sum':
+            \\candidate: sum :: (a: [N]s32) -> s32
+    );
+    code_block(
+        93,
+        "glosso",
+        #string
+            \\// same_length.glo
+            \\// Does not compile
+            \\same :: (a: [$N]s32, b: [N]s32) -> ssize { return N; }
+            \\
+            \\main :: () {
+            \\    x: [4]s32;
+            \\    y: [3]s32;
+            \\    n := same(x, y);
+            \\}
+    );
+    code_block(
+        94,
+        "text",
+        #string
+            \\error: arg type [3]s32 != [4]s32 in call same
+            \\  --> same_length.glo:8:18
+            \\  |
+            \\8 |     n := same(x, y);
+            \\  |                  ^
+    );
+    paragraph(
+        95,
+        #string,oneline
+            \\A length binder binds the whole count only: `[$N]` is the form, and `[$N + 1]` is an
+            \\error. A length that is computed from another one is written in the signature instead (see
+            \\the section "Computed signatures" below).
+    );
+    paragraph(
+        96,
+        #string,oneline
+            \\A length binder that only the result names, as in `-> [$N]u8`, becomes a leading
+            \\compile-time parameter `N: comptime_int`. The expected type of the result, a named
+            \\argument `.N = 4`, or a positional argument decides it.
+    );
+    code_block(
+        97,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\
+            \\zeroed :: () -> [$N]u8 { out: [N]u8; return out; }
+            \\
+            \\main :: () {
+            \\    buffer: [16]u8 = zeroed();
+            \\    small := zeroed(.N = 4);
+            \\    print("{} {}\n", buffer.count, small.count);
+            \\}
+    );
+    code_block(
+        98,
+        "text",
+        #string
+            \\16 4
+    );
+    code_block(
+        99,
+        "glosso",
+        #string
+            \\// undecided_length.glo
+            \\// Does not compile
+            \\zeroed :: () -> [$N]u8 { out: [N]u8; return out; }
+            \\
+            \\main :: () {
+            \\    z := zeroed();
+            \\}
+    );
+    code_block(
+        100,
+        "text",
+        #string
+            \\error: no overload 'zeroed' accepts these arguments
+            \\  --> undecided_length.glo:6:10
+            \\  |
+            \\6 |     z := zeroed();
+            \\  |          ^^^^^^
+            \\note: possible candidates for 'zeroed':
+            \\candidate: zeroed :: (N: comptime_int) -> [N]u8
+    );
+    subheading(101, "`comptime_int` and `comptime_float`");
+    paragraph(
+        102,
+        #string,oneline
+            \\`comptime_int` and `comptime_float` are the types of untyped compile-time numbers: a
+            \\numeric constant such as `BIG :: 1 << 40`, and a value binder such as `N` inside its
+            \\procedure. They have no run-time representation, so they type only `#comptime` parameters,
+            \\constants, and variables of code that runs while compiling; a run-time variable, parameter
+            \\or field of either type is an error.
+    );
+    code_block(
+        103,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\#import "Meta";
+            \\
+            \\twice :: (#comptime N: comptime_int) -> ssize { return N * 2; }
+            \\half :: (#comptime X: comptime_float) -> f64 { return X / 2; }
+            \\
+            \\BIG :: 1 << 40;
+            \\RATIO :: 2.5;
+            \\
+            \\main :: () {
+            \\    print("{} {}\n", twice(21), half(5.0));
+            \\    print("{} {}\n", type_name(type_of(BIG)), type_name(type_of(RATIO)));
+            \\}
+    );
+    code_block(
+        104,
+        "text",
+        #string
+            \\42 2.5
+            \\comptime_int comptime_float
+    );
+    code_block(
+        105,
+        "glosso",
+        #string
+            \\// comptime_number.glo
+            \\// Does not compile
+            \\scale :: (x: comptime_float) -> f64 { return x; }
+    );
+    code_block(
+        106,
+        "text",
+        #string
+            \\error: 'comptime_float' has no run-time representation; it only types a #comptime parameter or a compile-time variable
+            \\  --> comptime_number.glo:3:14
+            \\  |
+            \\3 | scale :: (x: comptime_float) -> f64 { return x; }
+            \\  |              ^^^^^^^^^^^^^^
+    );
+    subheading(107, "`#comptime` values in later types");
+    paragraph(
+        108,
+        #string,oneline
+            \\A `#comptime` parameter is a value the signature can use: later parameter types and the
+            \\result type may compute with it, as with a length binder. Its type may itself be a binder,
+            \\as in `#comptime fallback: T`.
+    );
+    code_block(
+        109,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\
+            \\make :: (#comptime N: ssize) -> [N]u8 { out: [N]u8; return out; }
+            \\
+            \\sum :: (#comptime N: ssize, a: [N]s32) -> s32 {
+            \\    total: s32 = 0;
+            \\    for a total += it;
+            \\    return total;
+            \\}
+            \\
+            \\first_or :: (x: $T, #comptime fallback: T) -> T where Num(T) && PartialEq(T, T) {
+            \\    if x == 0 return fallback;
+            \\    return x;
+            \\}
+            \\
+            \\main :: () {
+            \\    y: [3]s32 = .[1, 2, 3];
+            \\    a: s32 = 0;
+            \\    print("{} {} {}\n", make(4).count, sum(3, y), first_or(a, 5));
+            \\}
+    );
+    code_block(
+        110,
+        "text",
+        #string
+            \\4 6 5
+    );
+    code_block(
+        111,
+        "glosso",
+        #string
+            \\// comptime_length.glo
+            \\// Does not compile
+            \\sum :: (#comptime N: ssize, a: [N]s32) -> s32 { return 0; }
+            \\
+            \\main :: () {
+            \\    y: [3]s32;
+            \\    s := sum(4, y);
+            \\}
+    );
+    code_block(
+        112,
+        "text",
+        #string
+            \\error: arg type [3]s32 != [4]s32 in call sum
+            \\  --> comptime_length.glo:7:17
+            \\  |
+            \\7 |     s := sum(4, y);
+            \\  |                 ^
+    );
+    subheading(113, "Lanes and dimensions: `Simd` and `Matrix`");
+    paragraph(
+        114,
+        #string,oneline
+            \\The lane count of `Simd(T, N)` and the dimensions of `Matrix(T, R, C)` take value binders
+            \\like array lengths. A binder repeated in another position requires the same value, so
+            \\`Matrix($T, $N, N)` accepts only square matrices. A `Simd` value does not match an array
+            \\pattern such as `[$N]T`. `Simd` itself needs no import; `Matrix` comes from `#import
+            \\"Math/Matrix";` (see "`Simd` Vectors and `Matrix` Values").
+    );
+    code_block(
+        115,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\#import "Math/Matrix";
+            \\
+            \\lanes :: (v: Simd($T, $N)) -> ssize { return N; }
+            \\shape :: (m: Matrix($T, $R, $C)) -> ssize { return R * 10 + C; }
+            \\side :: (m: Matrix($T, $N, N)) -> ssize { return N; }
+            \\
+            \\main :: () {
+            \\    v: Simd(f32, 4);
+            \\    w: Simd(s32, 2 * 4);
+            \\    m: Matrix(f64, 2, 3);
+            \\    q: Matrix(f64, 3, 3);
+            \\    print("{} {} {} {}\n", lanes(v), lanes(w), shape(m), side(q));
+            \\}
+    );
+    code_block(
+        116,
+        "text",
+        #string
+            \\4 8 23 3
+    );
+    code_block(
+        117,
+        "glosso",
+        #string
+            \\// square.glo
+            \\// Does not compile
+            \\#import "Math/Matrix";
+            \\
+            \\side :: (m: Matrix($T, $N, N)) -> ssize { return N; }
+            \\
+            \\main :: () {
+            \\    m: Matrix(f64, 2, 3);
+            \\    n := side(m);
+            \\}
+    );
+    code_block(
+        118,
+        "text",
+        #string
+            \\error: no overload 'side' accepts these arguments
+            \\  --> square.glo:9:10
+            \\  |
+            \\9 |     n := side(m);
+            \\  |          ^^^^
+            \\note: 'm' must have N = 2 columns, but Matrix(f64, 2, 3) has 3
+            \\  --> square.glo:9:15
+            \\  |
+            \\9 |     n := side(m);
+            \\  |               ^
+            \\note: possible candidates for 'side':
+            \\candidate: side :: (m: Matrix(T, N, N)) -> ssize
+    );
+    paragraph(
+        119,
+        #string,oneline
+            \\A lane count, written as a literal, a constant or an expression, must be between 1 and 64;
+            \\the `where` of the built-in `Simd` constructor checks it like the `where` of a generic
+            \\struct (see "Generic Structs and Unions"):
+    );
+    code_block(
+        120,
+        "glosso",
+        #string
+            \\// lanes.glo
+            \\// Does not compile
+            \\main :: () {
+            \\    v: Simd(f32, 65);
+            \\}
+    );
+    code_block(
+        121,
+        "text",
+        #string
+            \\error: 'Simd(f32, 65)' does not satisfy its where
+            \\  --> lanes.glo:4:8
+            \\  |
+            \\4 |     v: Simd(f32, 65);
+            \\  |        ^^^^
+            \\note: the constructor requires `1 <= N && N <= 64`
+            \\note: - Simd lane count must be in 1..64, not 65
+    );
+    subheading(122, "Constructor binders: `$F(...)`");
+    paragraph(
+        123,
+        #string,oneline
+            \\A binder followed by arguments, as in `$F($A)`, binds a type constructor: `F` is the
+            \\argument's type with as many arguments taken out as the pattern lists, and `F(B)` applies
+            \\it again to other arguments. `Box(s64)` gives `F = Box`, `?f32` gives `F = ?_`, `[..]u8`
+            \\gives `F = [..]_`, `[3]u8` gives `F = [3]_`, `*s64` gives `F = *_`, and `str!s16` gives `F
+            \\= str!_`. The constructor keeps the kinds of its parameters, so `$F($A, $N)` against
+            \\`Ring(u8, 8)` binds the value `N = 8`.
+    );
+    code_block(
+        124,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\#import "Meta";
+            \\
+            \\Box :: struct(T: type) { value: T; }
+            \\
+            \\argument :: (x: $F($A)) -> str { return type_name(A); }
+            \\rebuild :: (x: $F($A)) -> F(bool) { out: F(bool); return out; }
+            \\
+            \\main :: () {
+            \\    box: Box(s64);
+            \\    maybe: ?f32;
+            \\    list: [..]u8;
+            \\    defer free(&list);
+            \\    parsed: str!s16 = .Ok(1);
+            \\    print("{} {} {} {}\n", argument(box), argument(maybe), argument(list), argument(parsed));
+            \\    print("{} {}\n", type_name(type_of(rebuild(box))), type_name(type_of(rebuild(maybe))));
+            \\    print("{} {}\n", type_name(type_of(rebuild(list))), type_name(type_of(rebuild(parsed))));
+            \\}
+    );
+    code_block(
+        125,
+        "text",
+        #string
+            \\s64 f32 u8 s16
+            \\Box(bool) ?bool
+            \\[..]bool str!bool
+    );
+    code_block(
+        126,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\#import "Meta";
+            \\
+            \\Ring :: struct(T: type, #comptime N: s32) { items: [N]T; }
+            \\
+            \\capacity :: (x: $F($A, $N)) -> ssize { return N; }
+            \\element :: (x: $F($A, $N)) -> str { return type_name(A); }
+            \\
+            \\main :: () {
+            \\    ring: Ring(u8, 8);
+            \\    print("{} {}\n", capacity(ring), element(ring));
+            \\}
+    );
+    code_block(
+        127,
+        "text",
+        #string
+            \\8 u8
+    );
+    paragraph(
+        128,
+        #string,oneline
+            \\A constructor binder is what a class over constructors constrains. With `where
+            \\Functor(F)`, the body may call `fmap` on any container that has a `Functor` instance (see
+            \\"Classes over Constructors and Classes as Values" and "Functor, Applicative, Monad,
+            \\Foldable, and Traversable"):
+    );
+    code_block(
+        129,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\#import "Typeclass/Functor";
+            \\
+            \\Box :: struct(T: type) { value: T; }
+            \\
+            \\Box(_) ::: instance Functor {
+            \\    fmap :: (box: Box($A), f: (A) -> $B) -> Box(B) { return .{ f(box.value) }; }
+            \\}
+            \\
+            \\twice :: (container: $F($A), f: (A) -> A) -> F(A) where Functor(F) {
+            \\    return fmap(fmap(container, f), f);
+            \\}
+            \\
+            \\increment :: (x: s64) -> s64 { return x + 1; }
+            \\
+            \\main :: () {
+            \\    box := Box(s64).{ 1 };
+            \\    maybe: ?s64 = ?3;
+            \\    print("{} {}\n", twice(box, increment).value, twice(maybe, increment));
+            \\}
+    );
+    code_block(
+        130,
+        "text",
+        #string
+            \\3 ?5
+    );
+    paragraph(
+        131,
+        #string,oneline
+            \\The pattern must list as many arguments as the constructor takes:
+    );
+    code_block(
+        132,
+        "glosso",
+        #string
+            \\// constructor_arity.glo
+            \\// Does not compile
+            \\Ring :: struct(T: type, #comptime N: s32) { items: [N]T; }
+            \\
+            \\argument :: (x: $F($A)) -> s64 { return 0; }
+            \\
+            \\main :: () {
+            \\    ring: Ring(u8, 4);
+            \\    n := argument(ring);
+            \\}
+    );
+    code_block(
+        133,
+        "text",
+        #string
+            \\error: no overload 'argument' accepts these arguments
+            \\  --> constructor_arity.glo:9:10
+            \\  |
+            \\9 |     n := argument(ring);
+            \\  |          ^^^^^^^^
+            \\note: possible candidates for 'argument':
+            \\candidate: argument :: (x: F(A)) -> s64
+    );
+    subheading(134, "Refined binders: `$X/P`");
+    paragraph(
+        135,
+        #string,oneline
+            \\A binder followed by `/` and a pattern, `$X/P`, binds `X` to the whole argument type and
+            \\requires that type to match `P`, binding the binders inside `P` as well. With a procedure
+            \\type as the pattern, `$F/((s64) -> s64)` accepts a procedure, a lambda or a capturing
+            \\lambda with that call signature, and the body may call the parameter; a parameter whose
+            \\type is a bare `$F` cannot be called (see "Checking Generic Bodies" and "Closures: Capture
+            \\Lists and `Closure`"). The pattern may contain binders of its own, as in `$F/(($A) -> A)`.
+    );
+    code_block(
+        136,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\
+            \\apply :: (f: $F/((s64) -> s64), x: s64) -> s64 { return f(x); }
+            \\twice :: (f: $F/(($A) -> A), x: A) -> A { return f(f(x)); }
+            \\
+            \\increment :: (x: s64) -> s64 { return x + 1; }
+            \\halve :: (x: f64) -> f64 { return x / 2; }
+            \\
+            \\main :: () {
+            \\    k: s64 = 5;
+            \\    print("{} {}\n", apply(increment, 1), apply(|x: s64| x * 3, 2));
+            \\    print("{}\n", apply(|x: s64| #capture(k) x * k, 4));
+            \\    print("{} {}\n", twice(increment, 10), twice(halve, 10.0));
+            \\}
+    );
+    code_block(
+        137,
+        "text",
+        #string
+            \\2 6
+            \\20
+            \\12 2.5
+    );
+    paragraph(
+        138,
+        #string,oneline
+            \\The pattern may also be a type with binders, which states a shape and binds its parts:
+            \\`$M/Matrix($T, 2, $N)` accepts only matrices with two rows. When `X` is a constructor, the
+            \\pattern is its kind, written as a procedure type from its parameter kinds to `type`, and
+            \\the trailing arguments apply it: `$F/(($K) -> type)($X)` binds a one-parameter constructor
+            \\`F` together with the kind `K` of its parameter.
+    );
+    code_block(
+        139,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\#import "Meta";
+            \\#import "Math/Matrix";
+            \\
+            \\Box :: struct(T: type) { value: T; }
+            \\Label :: struct(N: comptime_int) { text: [N]u8; }
+            \\
+            \\remake :: (x: $F/(($K) -> type)($X), #comptime y: K) -> F(y) { out: F(y); return out; }
+            \\columns :: (m: $M/Matrix($T, 2, $N)) -> ssize { return N; }
+            \\
+            \\main :: () {
+            \\    box: Box(s64);
+            \\    label: Label(32);
+            \\    print("{}\n", type_name(type_of(remake(box, f64))));
+            \\    print("{}\n", type_name(type_of(remake(label, 64))));
+            \\    m: Matrix(f32, 2, 5);
+            \\    print("{}\n", columns(m));
+            \\}
+    );
+    code_block(
+        140,
+        "text",
+        #string
+            \\Box(f64)
+            \\Label(64)
+            \\5
+    );
+    subheading(141, "Computed signatures");
+    paragraph(
+        142,
+        #string,oneline
+            \\Parameter and result types may compute with the binders: arithmetic on value binders (`[M
+            \\+ N]T`, `[M * 2]T`), `size_of(T)`, and calls of compile-time procedures that return a type
+            \\or a value. Such a procedure is declared like any other (`Storage :: (T: type) -> type`);
+            \\a parameter of it with a default takes its default when the signature leaves it out. The
+            \\computation runs once the call has decided the binders it reads. This is the only way a
+            \\signature derives one type from another: a `where` clause decides whether a call is
+            \\accepted but binds nothing (see "`where` Clauses").
+    );
+    code_block(
+        143,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\#import "Meta";
+            \\
+            \\Tail_Length :: (M: ssize) -> ssize { return M - 1; }
+            \\
+            \\tail :: (a: [$M]$T) -> [Tail_Length(M)]T where M >= 1 {
+            \\    out: [Tail_Length(M)]T;
+            \\    for 0..Tail_Length(M) out[it] = a[it + 1];
+            \\    return out;
+            \\}
+            \\
+            \\doubled :: (a: [$M]$T) -> [M * 2]T {
+            \\    out: [M * 2]T;
+            \\    for a { out[2 * it_index] = it; out[2 * it_index + 1] = it; }
+            \\    return out;
+            \\}
+            \\
+            \\Storage :: (T: type) -> type { if T == bool return u8; return T; }
+            \\
+            \\store :: (x: $T) -> Storage(T) where Cast(T, Storage(T)) { return cast(Storage(T)) x; }
+            \\
+            \\main :: () {
+            \\    x: [3]s32 = .[1, 2, 3];
+            \\    print("{} {}\n", tail(x), doubled(x));
+            \\    print("{} {}\n", type_name(type_of(store(true))), store(true));
+            \\    print("{} {}\n", type_name(type_of(store(2.5))), store(2.5));
+            \\}
+    );
+    code_block(
+        144,
+        "text",
+        #string
+            \\[2, 3] [1, 1, 2, 2, 3, 3]
+            \\u8 1
+            \\f64 2.5
+    );
+    paragraph(
+        145,
+        #string,oneline
+            \\A signature that cannot be formed for a call, such as an array with a negative length, is
+            \\an error at that call, with a note giving the bindings:
+    );
+    code_block(
+        146,
+        "glosso",
+        #string
+            \\// result_type.glo
+            \\// Does not compile
+            \\make :: (#comptime N: ssize) -> [N - 8]u8 { out: [N - 8]u8; return out; }
+            \\
+            \\main :: () {
+            \\    a := make(12);
+            \\    b := make(4);
+            \\}
+    );
+    code_block(
+        147,
+        "text",
+        #string
+            \\error: the result type of 'make' cannot be formed for this call
+            \\  --> result_type.glo:7:10
+            \\  |
+            \\7 |     b := make(4);
+            \\  |          ^^^^
+            \\note: fixed array count must be non-negative, with N = 4
+            \\  --> result_type.glo:3:34
+            \\  |
+            \\3 | make :: (#comptime N: ssize) -> [N - 8]u8 { out: [N - 8]u8; return out; }
+            \\  |                                  ^
+    );
+    subheading(148, "One copy per set of bindings");
+    paragraph(
+        149,
+        #string,oneline
+            \\The compiler makes a separate copy of a generic procedure for each different set of
+            \\bindings that the program uses, types and values alike, and compiles each copy as ordinary
+            \\code. Calls with the same bindings share a copy. Diagnostics call a copy an instantiation.
+            \\Since the copies are made while compiling, generic code works the same on every target.
+            \\Local procedures may be generic, and a generic procedure may call itself.
+    );
+    code_block(
+        150,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\#import "Meta";
+            \\
+            \\count_down :: (x: $T) -> T where Num(T) && PartialOrd(T, T) {
+            \\    if x <= 0 return x;
+            \\    return count_down(x - 1);
+            \\}
+            \\
+            \\main :: () {
+            \\    describe :: (x: $T) -> str { return type_name(T); }
+            \\    print("{} {} {}\n", describe(3), describe("s"), describe(true));
+            \\    print("{} {}\n", count_down(5), count_down(2.5));
+            \\}
+    );
+    code_block(
+        151,
+        "text",
+        #string
+            \\ssize str bool
+            \\0 -0.5
+    );
+    paragraph(
+        152,
+        #string,oneline
+            \\Recursion that makes new bindings at every step never ends, so the compiler stops a chain
+            \\of copies at a depth of 64:
+    );
+    code_block(
+        153,
+        "glosso",
+        #string
+            \\// depth.glo
+            \\// Does not compile
+            \\grow :: (a: [$N]u8) -> ssize {
+            \\    b: [N + 1]u8;
+            \\    return grow(b);
+            \\}
+            \\
+            \\main :: () {
+            \\    a: [1]u8;
+            \\    n := grow(a);
+            \\}
+    );
+    code_block(
+        154,
+        "text",
+        #string
+            \\error: generic instantiation depth exceeded while specializing 'grow' (limit 64)
+            \\  --> depth.glo:5:12
+            \\  |
+            \\5 |     return grow(b);
+            \\  |            ^^^^
+            \\note: instantiation chain: grow(N = 1) -> grow(N = 2) -> grow(N = 3) -> ... -> grow(N = 63) -> grow(N = 64)
+            \\note: in instantiation of 'grow'
+            \\   --> depth.glo:10:10
+            \\   |
+            \\10 |     n := grow(a);
+            \\   |          ^^^^
+    );
+    subheading(155, "Generic procedures as values");
+    paragraph(
+        156,
+        #string,oneline
+            \\A generic procedure becomes a procedure value where the expected function type decides its
+            \\bindings: as an argument for a parameter of function type, or as the initial value of a
+            \\variable with a declared function type. Without an expected type there is nothing to
+            \\decide the copy (see "Function Types, `#fn_ptr`, and Lambdas").
+    );
+    code_block(
+        157,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\
+            \\identity :: (x: $T) -> T { return x; }
+            \\apply :: (f: (s32) -> s32, x: s32) -> s32 { return f(x); }
+            \\
+            \\main :: () {
+            \\    g: (s64) -> s64 = identity;
+            \\    print("{} {}\n", apply(identity, 3), g(4));
+            \\}
+    );
+    code_block(
+        158,
+        "text",
+        #string
+            \\3 4
+    );
+    code_block(
+        159,
+        "glosso",
+        #string
+            \\// generic_value.glo
+            \\// Does not compile
+            \\identity :: (x: $T) -> T { return x; }
+            \\
+            \\main :: () {
+            \\    f := identity;
+            \\}
+    );
+    code_block(
+        160,
+        "text",
+        #string
+            \\error: generic function 'identity' needs a call context
+            \\  --> generic_value.glo:6:10
+            \\  |
+            \\6 |     f := identity;
+            \\  |          ^^^^^^^^
+    );
+    paragraph(
+        161,
+        #string,oneline
+            \\A procedure parameter that must accept a generic procedure as a whole, to call it at
+            \\several types, has a `#forall` type (see "Polymorphic Parameters: `#forall`").
+    );
+    subheading(162, "One procedure per name");
+    paragraph(
+        163,
+        #string,oneline
+            \\Procedures are not overloaded: one name declares one procedure (see "Procedure
+            \\Declarations and Calls"). Two generic procedures with the same name are an error even when
+            \\their `where` clauses exclude each other, since a `where` clause only accepts or rejects a
+            \\call and never chooses between declarations. Behaviour that differs by type is written as
+            \\a typeclass with one instance per type (see "Typeclasses" and "Instances"), or inside one
+            \\body with `#if` under `Reflect(T)` (see "Checking Generic Bodies").
+    );
+    code_block(
+        164,
+        "glosso",
+        #string
+            \\// overload.glo
+            \\// Does not compile
+            \\#import "Meta";
+            \\
+            \\kind :: (x: $T) -> str where Is_Integer(T) { return "integer"; }
+            \\kind :: (x: $T) -> str where Is_Float(T) { return "float"; }
+    );
+    code_block(
+        165,
+        "text",
+        #string
+            \\error: function 'kind' is already declared
+            \\  --> overload.glo:6:1
+            \\  |
+            \\6 | kind :: (x: $T) -> str where Is_Float(T) { return "float"; }
+            \\  | ^^^^
+    );
+}
+
+render_section_67 :: () {
+    paragraph(
+        0,
+        #string,oneline
+            \\A struct or union type is generic when its declaration leaves types or compile-time values
+            \\open. Each set of arguments, written `Name(args)`, then names a separate type. This
+            \\chapter is the reference for the two ways to declare the parameters, `$` names in the
+            \\fields and a parameter header, for the kinds of parameters a header takes (types, values,
+            \\type constructors), for field types computed from the parameters, and for `where` on a
+            \\struct. It assumes "Struct Types", "Tagged and Untagged Unions" and the binders of "Type,
+            \\Value, and Constructor Binders". Methods of generic types are declared in inherent blocks,
+            \\described in "Inherent Blocks, Receivers, and Method Calls".
+    );
+    subheading(1, "Parameters from `$` in the fields");
+    paragraph(
+        2,
+        #string,oneline
+            \\A `$` in front of a name in a field type makes that name a parameter of the type. The
+            \\parameters are the `$` names in the order of their first appearance, and the other fields
+            \\use the plain names. `Pair(bool, str)` applies the type to arguments; an alias such as
+            \\`Byte_Box :: Box(u8);` names one application. A struct literal written with the bare name,
+            \\`Box.{ ... }`, takes the arguments from the field values, and a literal whose type is
+            \\known from the context needs no name at all.
+    );
+    code_block(
+        3,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\#import "Meta";
+            \\
+            \\Box :: struct { value: $T; }
+            \\Pair :: struct { first: $A; second: $B; }
+            \\Stack :: struct { items: [..]$T; limit: ssize; }
+            \\Byte_Box :: Box(u8);
+            \\
+            \\main :: () {
+            \\    a := Box.{ .value = 2.5 };
+            \\    b := Pair.{ .first = true, .second = "yes" };
+            \\    c := Byte_Box.{ .value = 200 };
+            \\    d: Box(s16) = .{ .value = -3 };
+            \\    s: Stack(s64);
+            \\    defer free(&s.items);
+            \\    s.items.push(3);
+            \\    print("{} {} {} {}\n", type_name(type_of(a)), type_name(type_of(b)), type_name(type_of(c)), d.value);
+            \\    print("{} {}\n", type_name(type_of(s)), s.items);
+            \\}
+    );
+    code_block(
+        4,
+        "text",
+        #string
+            \\Box(f64) Pair(bool, str) Box(u8) -3
+            \\Stack(s64) [3]
+    );
+    paragraph(
+        5,
+        #string,oneline
+            \\The bare name of a generic type is not a type, so a variable or field must give the
+            \\arguments:
+    );
+    code_block(
+        6,
+        "glosso",
+        #string
+            \\// bare_name.glo
+            \\// Does not compile
+            \\Box :: struct { value: $T; }
+            \\
+            \\main :: () {
+            \\    b: Box;
+            \\}
+    );
+    code_block(
+        7,
+        "text",
+        #string
+            \\error: generic struct Box needs type arguments
+            \\  --> bare_name.glo:6:8
+            \\  |
+            \\6 |     b: Box;
+            \\  |        ^^^
+    );
+    paragraph(
+        8,
+        #string,oneline
+            \\A union declares its parameters the same way. A variant constructor qualified with the
+            \\bare name, `Either.Left(x)`, takes the arguments from its payload.
+    );
+    code_block(
+        9,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\#import "Meta";
+            \\
+            \\Either :: union { Left: $A; Right: A; Nothing: void; }
+            \\
+            \\main :: () {
+            \\    l := Either.Left(cast(s64) 1);
+            \\    r := Either.Right(cast(u8) 7);
+            \\    n: Either(str) = .Nothing;
+            \\    print("{} {} {}\n", type_name(type_of(l)), type_name(type_of(r)), type_name(type_of(n)));
+            \\    if r == {
+            \\    case .Left(x); print("left {}\n", x);
+            \\    case .Right(x); print("right {}\n", x);
+            \\    case .Nothing; print("nothing\n");
+            \\    }
+            \\}
+    );
+    code_block(
+        10,
+        "text",
+        #string
+            \\Either(s64) Either(u8) Either(str)
+            \\right 7
+    );
+    subheading(11, "Parameter headers");
+    paragraph(
+        12,
+        #string,oneline
+            \\A parameter list after `struct` or `union`, the header, declares the parameters explicitly
+            \\and in order. A parameter whose type has no run-time form is a compile-time parameter as
+            \\written: `T: type`, `N: comptime_int`, and a constructor kind such as `F: (type) -> type`.
+            \\A parameter of any other type, `s32` or `f64` for instance, is marked `#comptime`. The
+            \\last parameters may have defaults, which fill in missing arguments, so `Ring(s16)` and
+            \\`Ring(s16, 64)` are the same type. The fields name the parameters without `$`. Type
+            \\arguments are positional.
+    );
+    code_block(
+        13,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\#import "Meta";
+            \\
+            \\Ring :: struct(T: type, #comptime N: s32 = 64) {
+            \\    items: [N]T;
+            \\    head: ssize;
+            \\}
+            \\
+            \\Grid :: struct(R: comptime_int, C: comptime_int, T: type = f32) { cells: [R * C]T; }
+            \\
+            \\Slot :: union(T: type, #comptime N: s32) { inline: [N]T; empty; }
+            \\
+            \\capacity :: (r: Ring($T, $N)) -> ssize { return N; }
+            \\
+            \\main :: () {
+            \\    a: Ring(s16);
+            \\    b: Ring(u8, 8);
+            \\    g: Grid(3, 4);
+            \\    s: Slot(u8, 6) = .empty;
+            \\    print("{} {} {} {}\n", capacity(a), capacity(b), g.cells.count, Ring(s16) == Ring(s16, 64));
+            \\    print("{} {} {}\n", type_name(type_of(b)), type_name(type_of(g)), type_name(type_of(s)));
+            \\}
+    );
+    code_block(
+        14,
+        "text",
+        #string
+            \\64 8 12 true
+            \\Ring(u8, 8) Grid(3, 4, f32) Slot(u8, 6)
+    );
+    paragraph(
+        15,
+        #string,oneline
+            \\A header parameter of a run-time type without `#comptime`, a `$` in the fields of a type
+            \\with a header, and a parameter without a default after one with a default are errors at
+            \\the declaration:
+    );
+    code_block(
+        16,
+        "glosso",
+        #string
+            \\// header.glo
+            \\// Does not compile
+            \\Gain :: struct(G: f64) { samples: [4]f32; }
+            \\Box :: struct(T: type) { value: $T; }
+            \\Ring :: struct(#comptime N: s32 = 64, T: type) { items: [N]T; }
+    );
+    code_block(
+        17,
+        "text",
+        #string
+            \\error: 'G' is a run-time parameter; a struct header takes only compile-time parameters
+            \\  --> header.glo:3:16
+            \\  |
+            \\3 | Gain :: struct(G: f64) { samples: [4]f32; }
+            \\  |                ^
+            \\help: mark it compile-time: #comptime G: ...
+            \\
+            \\error: a declaration with a parameter header names its parameters without '$' ('$T' in a field)
+            \\  --> header.glo:4:8
+            \\  |
+            \\4 | Box :: struct(T: type) { value: $T; }
+            \\  |        ^^^^^^
+            \\
+            \\error: 'T' follows a parameter with a default; defaults go on the last parameters
+            \\  --> header.glo:5:39
+            \\  |
+            \\5 | Ring :: struct(#comptime N: s32 = 64, T: type) { items: [N]T; }
+            \\  |                                       ^
+            \\
+            \\error: aborting due to 3 previous errors
+    );
+    paragraph(
+        18,
+        #string,oneline
+            \\At a use, the arguments must match the header in number and kind:
+    );
+    code_block(
+        19,
+        "glosso",
+        #string
+            \\// argument_count.glo
+            \\// Does not compile
+            \\Ring :: struct(T: type, #comptime N: s32 = 64) { items: [N]T; }
+            \\
+            \\main :: () {
+            \\    a: Ring(u8, 8, 9);
+            \\}
+    );
+    code_block(
+        20,
+        "text",
+        #string
+            \\error: Ring expects 1 to 2 argument(s), got 3
+            \\  --> argument_count.glo:6:8
+            \\  |
+            \\6 |     a: Ring(u8, 8, 9);
+            \\  |        ^^^^
+    );
+    code_block(
+        21,
+        "glosso",
+        #string
+            \\// argument_kind.glo
+            \\// Does not compile
+            \\Ring :: struct(T: type, #comptime N: s32 = 64) { items: [N]T; }
+            \\
+            \\main :: () {
+            \\    a: Ring(8, u8);
+            \\}
+    );
+    code_block(
+        22,
+        "text",
+        #string
+            \\error: a compile-time value is not a type
+            \\  --> argument_kind.glo:6:13
+            \\  |
+            \\6 |     a: Ring(8, u8);
+            \\  |             ^
+    );
+    subheading(23, "Value parameters");
+    paragraph(
+        24,
+        #string,oneline
+            \\A header takes compile-time values of integer and float types, `bool` and `str` as
+            \\parameters. Every different set of values makes a different type: `Gain(2.0)` and
+            \\`Gain(0.5)` are two types, and a float value is told apart by its bits, so `Gain(0.0)` and
+            \\`Gain(-0.0)` differ as well. `type_name` writes the values into the name, floats in their
+            \\shortest form and strings without quotes. An inherent block or a parameter pattern binds
+            \\the values with `$`, like types.
+    );
+    code_block(
+        25,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\#import "Meta";
+            \\
+            \\Gain :: struct(#comptime G: f64) { level: f32; }
+            \\Gain($G) ::: { factor :: (#self) -> f64 { return G; } }
+            \\
+            \\Tagged :: struct(#comptime NAME: str) { count: s64; }
+            \\Tagged($NAME) ::: { label :: (#self) -> str { return NAME; } }
+            \\
+            \\main :: () {
+            \\    loud: Gain(2.0);
+            \\    quiet: Gain(0.5);
+            \\    hits: Tagged("hits");
+            \\    print("{} {} {}\n", loud.factor(), quiet.factor(), hits.label());
+            \\    print("{} {} {}\n", type_name(type_of(loud)), type_name(type_of(quiet)), type_name(type_of(hits)));
+            \\    print("{} {}\n", Gain(2.5) == Gain(2.5), Gain(0.0) == Gain(-0.0));
+            \\}
+    );
+    code_block(
+        26,
+        "text",
+        #string
+            \\2.0 0.5 hits
+            \\Gain(2) Gain(0.5) Tagged(hits)
+            \\true false
+    );
+    paragraph(
+        27,
+        #string,oneline
+            \\A `bool` parameter selects between two types, and a body can branch on its value with
+            \\`#if` without further conditions, since the value is known in each copy:
+    );
+    code_block(
+        28,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\
+            \\Flag :: struct(#comptime ON: bool) { n: s64; }
+            \\Flag($ON) ::: { enabled :: (#self) -> bool { return ON; } }
+            \\
+            \\count :: (f: Flag($ON)) -> s64 {
+            \\    #if ON return f.n * 10;
+            \\    return f.n;
+            \\}
+            \\
+            \\main :: () {
+            \\    a: Flag(true) = .{ 3 };
+            \\    b: Flag(false) = .{ 3 };
+            \\    print("{} {} {} {}\n", a.enabled(), b.enabled(), count(a), count(b));
+            \\}
+    );
+    code_block(
+        29,
+        "text",
+        #string
+            \\true false 30 3
+    );
+    subheading(30, "Constructor parameters");
+    paragraph(
+        31,
+        #string,oneline
+            \\A header parameter whose kind is a procedure type from kinds to `type`, as in `Store:
+            \\(type) -> type`, takes a type constructor. The argument is a generic type's bare name,
+            \\such as `Box`, or a built-in constructor with a hole `_` where its argument goes: `?_`,
+            \\`[N]_`, `[..]_`, `[]_`, `*_`, `E!_`. A field applies the parameter like a generic type,
+            \\`Store(str)`.
+    );
+    code_block(
+        32,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\#import "Meta";
+            \\
+            \\Box :: struct(T: type) { value: T; }
+            \\Columns :: struct(Store: (type) -> type) { names: Store(str); widths: Store(s32); }
+            \\
+            \\main :: () {
+            \\    fixed: Columns([2]_);
+            \\    fixed.names = .["id", "name"];
+            \\    fixed.widths = .[4, 20];
+            \\    boxed: Columns(Box);
+            \\    boxed.names.value = "total";
+            \\    maybe: Columns(?_);
+            \\    print("{} {} {}\n", fixed.names, boxed.names.value, maybe.widths);
+            \\    print("{}\n", type_name(type_of(fixed)));
+            \\    print("{}\n", type_name(type_of(maybe.widths)));
+            \\}
+    );
+    code_block(
+        33,
+        "text",
+        #string
+            \\[id, name] total null
+            \\Columns([2]_)
+            \\?s32
+    );
+    paragraph(
+        34,
+        #string,oneline
+            \\Classes over such types, `Functor` for example, are described in "Classes over
+            \\Constructors and Classes as Values".
+    );
+    subheading(35, "Computed field types");
+    paragraph(
+        36,
+        #string,oneline
+            \\A field type may call a compile-time procedure on the parameters or compute with them, as
+            \\a procedure signature can (see "Type, Value, and Constructor Binders"). The computation
+            \\runs for each set of arguments. Two applications whose fields come out the same are still
+            \\two types: `Total(s8)` and `Total(s64)` both hold an `s64`.
+    );
+    code_block(
+        37,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\#import "Meta";
+            \\
+            \\Padded :: (N: ssize) -> ssize { if N < 8 return 8; return N; }
+            \\Buffer :: struct(N: comptime_int) { bytes: [Padded(N)]u8; }
+            \\
+            \\Wide :: (T: type) -> type { if T == s8 || T == s16 return s64; return T; }
+            \\Total :: struct(T: type) { sum: Wide(T); }
+            \\
+            \\Bytes :: union #raw { value: $T; raw: [size_of(T)]u8; }
+            \\
+            \\main :: () {
+            \\    small: Buffer(3);
+            \\    large: Buffer(12);
+            \\    print("{} {}\n", small.bytes.count, large.bytes.count);
+            \\    t: Total(s8);
+            \\    print("{} {}\n", type_name(type_of(t.sum)), Total(s8) == Total(s64));
+            \\    b: Bytes(u32);
+            \\    print("{}\n", b.raw.count);
+            \\}
+    );
+    code_block(
+        38,
+        "text",
+        #string
+            \\8 12
+            \\s64 false
+            \\4
+    );
+    subheading(39, "`where` on a struct");
+    paragraph(
+        40,
+        #string,oneline
+            \\A struct declaration may carry a `where` clause after the header, or after `struct` when
+            \\there is no header. It states a compile-time condition on the parameters, in the forms of
+            \\"`where` Clauses": an expression, or a block that returns `false` to reject. The condition
+            \\is checked for each application of the type that the program uses, and an application that
+            \\fails it is an error where it is written: a type has no other candidate to fall back to.
+    );
+    code_block(
+        41,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\#import "Meta";
+            \\
+            \\Ring :: struct(T: type, N: comptime_int = 64) where N > 0 && N & (N - 1) == 0 {
+            \\    items: [N]T;
+            \\}
+            \\
+            \\Small :: struct(T: type) where size_of(T) <= 8 { value: T; }
+            \\
+            \\Counter :: struct where Is_Integer(T) { count: $T; }
+            \\
+            \\main :: () {
+            \\    a: Ring(u8, 16);
+            \\    b: Small(f64);
+            \\    c: Counter(u16);
+            \\    print("{} {} {}\n", a.items.count, size_of(type_of(b)), size_of(type_of(c)));
+            \\}
+    );
+    code_block(
+        42,
+        "text",
+        #string
+            \\16 8 2
+    );
+    paragraph(
+        43,
+        #string,oneline
+            \\The error names the part of the condition that is false and the bindings:
+    );
+    code_block(
+        44,
+        "glosso",
+        #string
+            \\// ring_where.glo
+            \\// Does not compile
+            \\Ring :: struct(T: type, N: comptime_int = 64) where N > 0 && N & (N - 1) == 0 {
+            \\    items: [N]T;
+            \\}
+            \\
+            \\main :: () {
+            \\    r: Ring(u8, 48);
+            \\}
+    );
+    code_block(
+        45,
+        "text",
+        #string
+            \\error: 'Ring(u8, 48)' does not satisfy its where
+            \\  --> ring_where.glo:8:8
+            \\  |
+            \\8 |     r: Ring(u8, 48);
+            \\  |        ^^^^
+            \\note: `(N & (N - 1)) == 0` is false, with N = 48
+    );
+    code_block(
+        46,
+        "glosso",
+        #string
+            \\// counter_where.glo
+            \\// Does not compile
+            \\#import "Meta";
+            \\
+            \\Counter :: struct where Is_Integer(T) { count: $T; }
+            \\
+            \\main :: () {
+            \\    c: Counter(f32);
+            \\}
+    );
+    code_block(
+        47,
+        "text",
+        #string
+            \\error: 'Counter(f32)' does not satisfy its where
+            \\  --> counter_where.glo:8:8
+            \\  |
+            \\8 |     c: Counter(f32);
+            \\  |        ^^^^^^^
+            \\note: `Is_Integer(T)` is false, with T = f32
+    );
+    code_block(
+        48,
+        "glosso",
+        #string
+            \\// block_where.glo
+            \\// Does not compile
+            \\Pow2 :: struct(N: comptime_int) where {
+            \\    if N <= 0 return false;
+            \\    return N & (N - 1) == 0;
+            \\} { data: [N]u8; }
+            \\
+            \\main :: () {
+            \\    ok: Pow2(8);
+            \\    bad: Pow2(0);
+            \\}
+    );
+    code_block(
+        49,
+        "text",
+        #string
+            \\error: 'Pow2(0)' does not satisfy its where
+            \\   --> block_where.glo:10:10
+            \\   |
+            \\10 |     bad: Pow2(0);
+            \\   |          ^^^^
+            \\note: where returned false because 'N <= 0' is true, with N = 0
+            \\  --> block_where.glo:4:10
+            \\  |
+            \\4 |     if N <= 0 return false;
+            \\  |          ^^
+    );
+    paragraph(
+        50,
+        #string,oneline
+            \\Since every application of the type satisfies its condition, the condition is a promise
+            \\about the parameters wherever the type appears with binders: the methods in the type's
+            \\inherent blocks and the procedures that take it as `Name($T)` may use what it states
+            \\without repeating it (see "Checking Generic Bodies").
+    );
+    code_block(
+        51,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\
+            \\Top_Two :: struct(T: type) where PartialOrd(T, T) { first: T; second: T; }
+            \\
+            \\Top_Two($T) ::: {
+            \\    larger :: (#self) -> T {
+            \\        if #self.first < #self.second return #self.second;
+            \\        return #self.first;
+            \\    }
+            \\}
+            \\
+            \\smaller :: (t: Top_Two($T)) -> T {
+            \\    if t.first < t.second return t.first;
+            \\    return t.second;
+            \\}
+            \\
+            \\main :: () {
+            \\    t := Top_Two(s64).{ 3, 9 };
+            \\    print("{} {}\n", t.larger(), smaller(t));
+            \\}
+    );
+    code_block(
+        52,
+        "text",
+        #string
+            \\9 3
+    );
+    subheading(53, "Methods and procedures for generic types");
+    paragraph(
+        54,
+        #string,oneline
+            \\An inherent block for a generic type writes the type with binders in its head, `Ring($T,
+            \\$N) ::: { ... }`; the binders, types and values alike, are in scope in every member, and a
+            \\call through a value binds them from its type. A procedure takes any application of the
+            \\type with the same pattern in a parameter type. Inside these bodies, a value parameter
+            \\such as `N` is a `comptime_int`. Inherent blocks are described in "Inherent Blocks,
+            \\Receivers, and Method Calls".
+    );
+    code_block(
+        55,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\#import "Meta";
+            \\
+            \\Ring :: struct(T: type, #comptime N: s32 = 4) {
+            \\    items: [N]T;
+            \\    count: ssize;
+            \\}
+            \\
+            \\Ring($T, $N) ::: {
+            \\    push :: (*#self, value: T) {
+            \\        if #self.count < N {
+            \\            #self.items[#self.count] = value;
+            \\            #self.count += 1;
+            \\        }
+            \\    }
+            \\    capacity :: (#self) -> ssize { return N; }
+            \\}
+            \\
+            \\is_full :: (r: Ring($T, $N)) -> bool { return r.count == N; }
+            \\n_type :: (r: Ring($T, $N)) -> str { return type_name(type_of(N)); }
+            \\
+            \\main :: () {
+            \\    r: Ring(str, 2);
+            \\    r.push("a");
+            \\    r.push("b");
+            \\    r.push("c");
+            \\    print("{} {} {} {}\n", r.count, r.capacity(), is_full(r), n_type(r));
+            \\}
+    );
+    code_block(
+        56,
+        "text",
+        #string
+            \\2 2 true comptime_int
+    );
+}
+
+render_section_68 :: () {
+    paragraph(
+        0,
+        #string,oneline
+            \\A `where` clause states a compile-time condition that a declaration needs from its binders
+            \\and compile-time parameters. This chapter is the reference for the clause on procedures
+            \\and methods: the condition form and what it may name, the block form, when the condition
+            \\is evaluated, what a rejected call reports, where the clause stands, and the rule that a
+            \\`where` decides but never binds. It assumes the binders of "Type, Value, and Constructor
+            \\Binders". `where` on a struct is described in "Generic Structs and Unions", on an instance
+            \\in "Instances", and in a `#forall` type in "Polymorphic Parameters: `#forall`". What a
+            \\body may do with what its clause promises is the subject of "Checking Generic Bodies".
+    );
+    subheading(1, "The condition form");
+    paragraph(
+        2,
+        #string,oneline
+            \\`where e` follows the signature. The condition `e` is a compile-time `bool` built from
+            \\these parts, combined with `&&`, `||` and `!`:
+    );
+    bullet(
+        3,
+        #string,oneline
+            \\the declaration's binders, types and values alike, and its `#comptime` parameters,
+            \\together with the binders in the head of an enclosing inherent block or instance;
+    );
+    bullet(
+        4,
+        #string,oneline
+            \\comparisons: types with `==` and `!=` (`T != U`), values with the comparison operators (`N
+            \\> 0`);
+    );
+    bullet(
+        5,
+        #string,oneline
+            \\the type predicates and queries of `Meta`, such as `Is_Integer(T)` and `size_of(T)`;
+    );
+    bullet(
+        6,
+        #string,oneline
+            \\predicates the program declares: compile-time procedures that take types or values and
+            \\return `bool`, called with all their arguments;
+    );
+    bullet(
+        7,
+        #string,oneline
+            \\class applications such as `Show(T)` or `PartialOrd(T, T)`, which hold when the types have
+            \\an instance (see "Instance Resolution"); their arguments may also be named, in any order,
+            \\as in `Widens_To(.Big = u16, .Small = T)`.
+    );
+    paragraph(
+        8,
+        #string,oneline
+            \\A declaration may have several clauses, and all of them must hold: `where A where B` means
+            \\`where A && B`.
+    );
+    code_block(
+        9,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\#import "Meta";
+            \\#import "Format";
+            \\
+            \\is_wide :: (T: type) -> bool { return size_of(T) >= 4; }
+            \\
+            \\doubled :: (x: $T) -> T where Is_Integer(T) where is_wide(T) { return x + x; }
+            \\shown :: (x: $T) -> str where Show(T) { return tprint("<{}>", x); }
+            \\first :: (values: [$N]$T) -> T where N > 0 { return values[0]; }
+            \\number :: (x: $T) -> str where Is_Integer(T) || Is_Float(T) { return "number"; }
+            \\differ :: (a: $T, b: $U) -> bool where T != U && size_of(T) <= 8 { return true; }
+            \\
+            \\main :: () {
+            \\    values: [2]s64 = .[5, 6];
+            \\    print("{} {} {}\n", doubled(cast(s32) 21), shown(7), first(values));
+            \\    print("{} {} {}\n", number(1), number(2.5), differ(1, true));
+            \\}
+    );
+    code_block(
+        10,
+        "text",
+        #string
+            \\42 <7> 5
+            \\number number true
+    );
+    code_block(
+        11,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\
+            \\Fits :: (#comptime N: comptime_int, #comptime LIMIT: comptime_int) -> bool { return N <= LIMIT; }
+            \\
+            \\Widens_To :: typeclass(Small: type, Big: type) {}
+            \\(u8, u16) ::: instance Widens_To {}
+            \\(u16, u32) ::: instance Widens_To {}
+            \\
+            \\pad :: (#comptime width: s64, text: str) -> str where width > 0 { return text; }
+            \\small :: (bytes: [$N]u8) -> ssize where Fits(N, 8) { return N; }
+            \\widen :: (x: $T) -> u16 where Widens_To(.Big = u16, .Small = T) && Cast(T, u16) { return cast(u16) x; }
+            \\opaque :: (x: $T) -> str where !Show(T) { return "(hidden)"; }
+            \\
+            \\Secret :: struct { key: u64; }
+            \\
+            \\main :: () {
+            \\    four: [4]u8;
+            \\    s: Secret;
+            \\    print("{} {} {} {}\n", pad(2, "ok"), small(four), widen(cast(u8) 200), opaque(s));
+            \\}
+    );
+    code_block(
+        12,
+        "text",
+        #string
+            \\ok 4 200 (hidden)
+    );
+    subheading(13, "When the condition is evaluated");
+    paragraph(
+        14,
+        #string,oneline
+            \\The condition is evaluated for each call, once the arguments have decided the binders, and
+            \\the call is accepted only when it holds; a call it rejects is an error at the call. One
+            \\procedure per name is the rule (see "Type, Value, and Constructor Binders"), so a `where`
+            \\never chooses between declarations: it accepts or rejects calls of its own.
+    );
+    paragraph(
+        15,
+        #string,oneline
+            \\The names in a clause are checked at the declaration, whether or not anything calls it. A
+            \\name that is not one of the declaration's binders, an unknown class and an unknown
+            \\predicate are errors there, and the help suggests a close name when there is one:
+    );
+    code_block(
+        16,
+        "glosso",
+        #string
+            \\// not_a_binder.glo
+            \\// Does not compile
+            \\pair :: (a: $T, b: T) -> bool where T != U { return true; }
+    );
+    code_block(
+        17,
+        "text",
+        #string
+            \\error: 'U' in the where clause of 'pair' is not one of its binders (T)
+            \\  --> not_a_binder.glo:3:42
+            \\  |
+            \\3 | pair :: (a: $T, b: T) -> bool where T != U { return true; }
+            \\  |                                          ^
+            \\help: name one of its binders, or bind 'U' in a parameter's type as `$U`
+    );
+    code_block(
+        18,
+        "glosso",
+        #string
+            \\// unknown_class.glo
+            \\// Does not compile
+            \\describe :: (x: $T) -> str where Showw(T) { return "x"; }
+    );
+    code_block(
+        19,
+        "text",
+        #string
+            \\error: unknown class Showw
+            \\  --> unknown_class.glo:3:34
+            \\  |
+            \\3 | describe :: (x: $T) -> str where Showw(T) { return "x"; }
+            \\  |                                  ^^^^^
+            \\help: did you mean 'Show'?
+    );
+    code_block(
+        20,
+        "glosso",
+        #string
+            \\// unknown_predicate.glo
+            \\// Does not compile
+            \\#import "Meta";
+            \\
+            \\is_wide :: (T: type) -> bool { return size_of(T) >= 4; }
+            \\doubled :: (x: $T) -> T where is_wde(T) { return x; }
+    );
+    code_block(
+        21,
+        "text",
+        #string
+            \\error: unknown predicate is_wde
+            \\  --> unknown_predicate.glo:6:31
+            \\  |
+            \\6 | doubled :: (x: $T) -> T where is_wde(T) { return x; }
+            \\  |                               ^^^^^^
+            \\help: did you mean 'is_wide'?
+    );
+    paragraph(
+        22,
+        #string,oneline
+            \\The type of the condition is checked when it is evaluated, at a call:
+    );
+    code_block(
+        23,
+        "glosso",
+        #string
+            \\// not_bool.glo
+            \\// Does not compile
+            \\f :: (x: $T) -> T where 3 { return x; }
+            \\
+            \\main :: () {
+            \\    y := f(1);
+            \\}
+    );
+    code_block(
+        24,
+        "text",
+        #string
+            \\error: where clause must be a compile-time bool, got ssize
+            \\  --> not_bool.glo:3:25
+            \\  |
+            \\3 | f :: (x: $T) -> T where 3 { return x; }
+            \\  |                         ^
+    );
+    paragraph(
+        25,
+        #string,oneline
+            \\Only compile-time values exist in a `where` clause. A run-time parameter cannot be tested
+            \\there, and every call reports an error at the clause:
+    );
+    code_block(
+        26,
+        "glosso",
+        #string
+            \\// runtime_parameter.glo
+            \\// Does not compile
+            \\positive :: (x: s64) -> s64 where x > 0 { return x; }
+            \\
+            \\main :: () {
+            \\    p := positive(5);
+            \\}
+    );
+    code_block(
+        27,
+        "text",
+        #string
+            \\error: no operator '>' for type, ssize
+            \\  --> runtime_parameter.glo:3:37
+            \\  |
+            \\3 | positive :: (x: s64) -> s64 where x > 0 { return x; }
+            \\  |                                     ^
+    );
+    subheading(28, "What a rejected call reports");
+    paragraph(
+        29,
+        #string,oneline
+            \\A rejected call reports `constraint failed for` the procedure. A note names the part of
+            \\the condition that is false, with the bindings of the call; for a class application that
+            \\does not hold, the notes list why no instance applies.
+    );
+    code_block(
+        30,
+        "glosso",
+        #string
+            \\// predicate_false.glo
+            \\// Does not compile
+            \\#import "Meta";
+            \\
+            \\is_wide :: (T: type) -> bool { return size_of(T) >= 4; }
+            \\
+            \\doubled :: (x: $T) -> T where Is_Integer(T) && is_wide(T) { return x + x; }
+            \\
+            \\main :: () {
+            \\    small: s8 = 1;
+            \\    n := doubled(small);
+            \\}
+    );
+    code_block(
+        31,
+        "text",
+        #string
+            \\error: constraint failed for doubled
+            \\   --> predicate_false.glo:11:10
+            \\   |
+            \\11 |     n := doubled(small);
+            \\   |          ^^^^^^^
+            \\note: `is_wide(T)` is false, with T = s8
+    );
+    code_block(
+        32,
+        "glosso",
+        #string
+            \\// no_instance.glo
+            \\// Does not compile
+            \\Shape :: typeclass(T: type) { area :: (x: T) -> f64; }
+            \\
+            \\Square :: struct { side: f64; }
+            \\Circle :: struct { radius: f64; }
+            \\Square ::: instance Shape { area :: (x: Square) -> f64 { return x.side * x.side; } }
+            \\
+            \\total_area :: (a: $T, b: T) -> f64 where Shape(T) { return area(a) + area(b); }
+            \\
+            \\main :: () {
+            \\    c := Circle.{ 1.0 };
+            \\    t := total_area(c, c);
+            \\}
+    );
+    code_block(
+        33,
+        "text",
+        #string
+            \\error: constraint failed for total_area
+            \\   --> no_instance.glo:13:10
+            \\   |
+            \\13 |     t := total_area(c, c);
+            \\   |          ^^^^^^^^^^
+            \\note: 'Shape(Circle)' does not hold
+            \\note: - no instance matches
+    );
+    code_block(
+        34,
+        "glosso",
+        #string
+            \\// value_false.glo
+            \\// Does not compile
+            \\Fits :: (#comptime N: comptime_int, #comptime LIMIT: comptime_int) -> bool { return N <= LIMIT; }
+            \\
+            \\small :: (bytes: [$N]u8) -> ssize where Fits(N, 8) { return N; }
+            \\
+            \\main :: () {
+            \\    big: [16]u8;
+            \\    n := small(big);
+            \\}
+    );
+    code_block(
+        35,
+        "text",
+        #string
+            \\error: constraint failed for small
+            \\  --> value_false.glo:9:10
+            \\  |
+            \\9 |     n := small(big);
+            \\  |          ^^^^^
+            \\note: `Fits(N, 8)` is false, with N = 16
+    );
+    subheading(36, "The block form");
+    paragraph(
+        37,
+        #string,oneline
+            \\`where { ... }` holds compile-time code instead of one expression. It runs for each call
+            \\after the arguments have decided the binders, sees the binders and `#comptime` parameters,
+            \\and may use local variables, loops and `#if`. `return false` rejects the call, and `return
+            \\false, "reason"` rejects it with a reason that the error shows; `return true` or reaching
+            \\the end of the block accepts it. An expression statement, such as `Is_Integer(T);`,
+            \\decides nothing. The block stands between the signature and the body. The examples of this
+            \\section share the file `where_block.glo` below, which `#enable(public)` opens to the files
+            \\that import it (see "Visibility and Units").
+    );
+    code_block(
+        38,
+        "glosso",
+        #string
+            \\// where_block.glo
+            \\#import "Meta";
+            \\
+            \\#enable(public);
+            \\
+            \\small_integer :: (x: $T) -> T
+            \\where {
+            \\    if !Is_Integer(T) return false, "only integer types are accepted";
+            \\    if size_of(T) > 4 return false;
+            \\    return true;
+            \\}
+            \\{
+            \\    return x;
+            \\}
+            \\
+            \\power_of_two :: (a: [$N]u8) -> ssize
+            \\where {
+            \\    n := N;
+            \\    while n > 1 {
+            \\        if n % 2 != 0 return false;
+            \\        n /= 2;
+            \\    }
+            \\    return n == 1;
+            \\}
+            \\{
+            \\    return N;
+            \\}
+    );
+    code_block(
+        39,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\#import "where_block.glo";
+            \\
+            \\main :: () {
+            \\    eight: [8]u8;
+            \\    print("{} {}\n", small_integer(cast(u16) 9), power_of_two(eight));
+            \\}
+    );
+    code_block(
+        40,
+        "text",
+        #string
+            \\9 8
+    );
+    paragraph(
+        41,
+        #string,oneline
+            \\A rejected call points at the statement that returned `false`. The note gives the reason
+            \\the block returned, or else the condition that led to the `return`, with the values
+            \\involved:
+    );
+    code_block(
+        42,
+        "glosso",
+        #string
+            \\// reject_reason.glo
+            \\// Does not compile
+            \\#import "where_block.glo";
+            \\
+            \\main :: () {
+            \\    a := small_integer(2.5);
+            \\}
+    );
+    code_block(
+        43,
+        "text",
+        #string
+            \\error: constraint failed for small_integer
+            \\  --> reject_reason.glo:6:10
+            \\  |
+            \\6 |     a := small_integer(2.5);
+            \\  |          ^^^^^^^^^^^^^
+            \\note: the where block fails here: only integer types are accepted
+            \\  --> where_block.glo:8:23
+            \\  |
+            \\8 |     if !Is_Integer(T) return false, "only integer types are accepted";
+            \\  |                       ^^^^^^
+            \\note: `Is_Integer(T)` is false, with T = f64
+    );
+    code_block(
+        44,
+        "glosso",
+        #string
+            \\// reject_size.glo
+            \\// Does not compile
+            \\#import "where_block.glo";
+            \\
+            \\main :: () {
+            \\    a := small_integer(cast(s64) 9);
+            \\}
+    );
+    code_block(
+        45,
+        "text",
+        #string
+            \\error: constraint failed for small_integer
+            \\  --> reject_size.glo:6:10
+            \\  |
+            \\6 |     a := small_integer(cast(s64) 9);
+            \\  |          ^^^^^^^^^^^^^
+            \\note: the where block fails here: where returned false because 'size_of(T) > 4' is true, with T = s64
+            \\  --> where_block.glo:9:19
+            \\  |
+            \\9 |     if size_of(T) > 4 return false;
+            \\  |                   ^
+    );
+    code_block(
+        46,
+        "glosso",
+        #string
+            \\// reject_loop.glo
+            \\// Does not compile
+            \\#import "where_block.glo";
+            \\
+            \\main :: () {
+            \\    twelve: [12]u8;
+            \\    n := power_of_two(twelve);
+            \\}
+    );
+    code_block(
+        47,
+        "text",
+        #string
+            \\error: constraint failed for power_of_two
+            \\  --> reject_loop.glo:7:10
+            \\  |
+            \\7 |     n := power_of_two(twelve);
+            \\  |          ^^^^^^^^^^^^
+            \\note: the where block fails here: where returned false because '(n % 2) != 0' is true, with n = 3
+            \\   --> where_block.glo:20:18
+            \\   |
+            \\20 |         if n % 2 != 0 return false;
+            \\   |                  ^^
+    );
+    paragraph(
+        48,
+        #string,oneline
+            \\Only a `return` decides; a condition written as a statement is evaluated and dropped:
+    );
+    code_block(
+        49,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\#import "Meta";
+            \\
+            \\loose :: (x: $T) -> str where { Is_Integer(T); } { return "accepted"; }
+            \\
+            \\main :: () {
+            \\    print("{} {}\n", loose(1), loose("text"));
+            \\}
+    );
+    code_block(
+        50,
+        "text",
+        #string
+            \\accepted accepted
+    );
+    subheading(51, "A `where` decides; it does not bind");
+    paragraph(
+        52,
+        #string,oneline
+            \\A `where` clause only decides whether a call is accepted, and why not. It cannot give a
+            \\binder another value (`T = s64;`) or define one (`R :: u8;`), not even a binder that only
+            \\the result names; both are errors at the declaration. A type that depends on the bindings
+            \\is computed in the signature instead, with arithmetic or a compile-time procedure such as
+            \\`-> Storage(T)` (see the section "Computed signatures" of "Type, Value, and Constructor
+            \\Binders").
+    );
+    code_block(
+        53,
+        "glosso",
+        #string
+            \\// rebind.glo
+            \\// Does not compile
+            \\widen :: (x: $T) -> T where { T = s64; } { return x; }
+    );
+    code_block(
+        54,
+        "text",
+        #string
+            \\error: a `where` block cannot rebind 'T': it decides only whether the declaration applies, and why not; compute the type or value with a declared compile-time procedure and write it in the signature
+            \\  --> rebind.glo:3:31
+            \\  |
+            \\3 | widen :: (x: $T) -> T where { T = s64; } { return x; }
+            \\  |                               ^
+    );
+    code_block(
+        55,
+        "glosso",
+        #string
+            \\// define.glo
+            \\// Does not compile
+            \\narrow :: (x: $T) -> $R where { R :: u8; } { return 0; }
+    );
+    code_block(
+        56,
+        "text",
+        #string
+            \\error: a `where` block cannot decide 'R': it decides only whether the declaration applies, and why not; write it in the signature with a declared compile-time procedure, as `-> F(T)`
+            \\  --> define.glo:3:33
+            \\  |
+            \\3 | narrow :: (x: $T) -> $R where { R :: u8; } { return 0; }
+            \\  |                                 ^
+    );
+    subheading(57, "Where the clause stands");
+    paragraph(
+        58,
+        #string,oneline
+            \\The clauses come after the result type and after every procedure directive, just before
+            \\the body; a directive after a `where` clause is an error. A `where` in the head of an
+            \\inherent block applies to every member of the block, and a method may add a clause of its
+            \\own, which is checked when the method is called.
+    );
+    code_block(
+        59,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\#import "Meta";
+            \\#import "Format";
+            \\
+            \\Box :: struct(T: type) { value: T; }
+            \\
+            \\Box($T) ::: where Show(T) {
+            \\    describe :: (#self) -> str { return tprint("Box({})", #self.value); }
+            \\}
+            \\
+            \\Box($T) ::: {
+            \\    doubled :: (#self) -> T where Is_Integer(T) { return #self.value * 2; }
+            \\}
+            \\
+            \\width :: (x: $T) -> ssize #inline where Is_Integer(T) where size_of(T) > 1 { return size_of(T); }
+            \\
+            \\main :: () {
+            \\    b := Box(s64).{ 21 };
+            \\    print("{} {} {}\n", b.describe(), b.doubled(), width(cast(s16) 1));
+            \\}
+    );
+    code_block(
+        60,
+        "text",
+        #string
+            \\Box(21) 42 2
+    );
+    code_block(
+        61,
+        "glosso",
+        #string
+            \\// directive_after.glo
+            \\// Does not compile
+            \\twice :: (x: $T) -> T where Num(T) #inline { return x + x; }
+    );
+    code_block(
+        62,
+        "text",
+        #string
+            \\error: function directives must appear before where clauses
+            \\  --> directive_after.glo:3:36
+            \\  |
+            \\3 | twice :: (x: $T) -> T where Num(T) #inline { return x + x; }
+            \\  |                                    ^^^^^^^
+    );
+    code_block(
+        63,
+        "glosso",
+        #string
+            \\// method_where.glo
+            \\// Does not compile
+            \\#import "Meta";
+            \\
+            \\Box :: struct(T: type) { value: T; }
+            \\
+            \\Box($T) ::: {
+            \\    doubled :: (#self) -> T where Is_Integer(T) { return #self.value * 2; }
+            \\}
+            \\
+            \\main :: () {
+            \\    b := Box(f64).{ 1.5 };
+            \\    d := b.doubled();
+            \\}
+    );
+    code_block(
+        64,
+        "text",
+        #string
+            \\error: constraint failed for doubled
+            \\   --> method_where.glo:13:10
+            \\   |
+            \\13 |     d := b.doubled();
+            \\   |          ^
+            \\note: `Is_Integer(T)` is false, with T = f64
+    );
+    paragraph(
+        65,
+        #string,oneline
+            \\An instance takes a `where` clause after the class name, which may name only the binders
+            \\of the instance head (see "Instances"):
+    );
+    code_block(
+        66,
+        "glosso",
+        #string
+            \\// instance_where.glo
+            \\// Does not compile
+            \\Describe :: typeclass(T: type) { describe :: (x: T) -> str; }
+            \\Box :: struct(T: type) { value: T; }
+            \\
+            \\Box($T) ::: instance Describe where Show(U) {
+            \\    describe :: (x: Box(T)) -> str { return "box"; }
+            \\}
+    );
+    code_block(
+        67,
+        "text",
+        #string
+            \\error: 'U' in the where clause of this 'Describe' instance is not one of its binders (T)
+            \\  --> instance_where.glo:6:42
+            \\  |
+            \\6 | Box($T) ::: instance Describe where Show(U) {
+            \\  |                                          ^
+            \\help: name one of its binders, or bind 'U' in the instance head as `$U`
+    );
+}
+
+render_section_69 :: () {
+    paragraph(
+        0,
+        #string,oneline
+            \\A generic body is checked once, at its definition, against what its `where` clause
+            \\promises about the binders. This chapter is the reference for that rule: what each kind of
+            \\promise lets the body do (operators, members, calls, literals, casts, questions about a
+            \\type, closed families of types, listed types, loops), which judgments are still made for
+            \\each copy, and how the rule covers macros, closures with untyped parameters, and
+            \\requirements stated for every type. It assumes "Type, Value, and Constructor Binders" and
+            \\"`where` Clauses". The classes it names are described in "Typeclasses" and the reference
+            \\chapters after it.
+    );
+    subheading(1, "The rule");
+    paragraph(
+        2,
+        #string,oneline
+            \\The compiler checks the body of a generic procedure once, when it checks the declaration,
+            \\before and apart from any call. In that check, each type binder is a type of its own about
+            \\which the body knows only what the `where` clause says. An operator, a member, a call, a
+            \\cast or a literal involving a `T` is accepted only when a promise in the clause provides
+            \\it. A body that uses more is an error at the definition: also when no call reaches it, and
+            \\also when every type the program passes happens to have what the body uses. Generic code
+            \\in Rust and Haskell is checked in the same way; a C++ template, which is checked only for
+            \\the types it is used with, is not.
+    );
+    code_block(
+        3,
+        "glosso",
+        #string
+            \\// total.glo
+            \\// Does not compile
+            \\total :: (a: $T, b: T) -> T where Show(T) {
+            \\    return a + b;
+            \\}
+    );
+    code_block(
+        4,
+        "text",
+        #string
+            \\error: no '+' for T: the where-clause only provides Show
+            \\  --> total.glo:4:14
+            \\  |
+            \\4 |     return a + b;
+            \\  |              ^
+            \\note: this generic body is checked once, at its definition, against what its 'where' clause promises
+            \\  --> total.glo:3:1
+            \\  |
+            \\3 | total :: (a: $T, b: T) -> T where Show(T) {
+            \\  | ^^^^^
+            \\help: '+' belongs to the class Add: add `where Add(T, T)` to the declaration
+    );
+    paragraph(
+        5,
+        #string,oneline
+            \\The note says where the rule comes from, and the help names the class that owns the
+            \\operator. With the promise added, the body checks:
+    );
+    code_block(
+        6,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\
+            \\total :: (a: $T, b: T) -> T where Add(T, T) && Add(T, T).Output == T {
+            \\    return a + b;
+            \\}
+            \\
+            \\main :: () {
+            \\    print("{} {}\n", total(2, 3), total(1.5, 0.25));
+            \\}
+    );
+    code_block(
+        7,
+        "text",
+        #string
+            \\5 1.75
+    );
+    paragraph(
+        8,
+        #string,oneline
+            \\Since the check happens once, a body that fails it is reported once, however many calls it
+            \\has, and the calls report nothing more. A body that passes it compiles for every call
+            \\whose arguments satisfy the clause, apart from the few judgments listed in the section
+            \\"What each copy still decides" below. The signature is therefore the whole contract
+            \\between a generic procedure and its callers: a call is accepted or rejected by the
+            \\signature and the clause alone.
+    );
+    paragraph(
+        9,
+        #string,oneline
+            \\The rule covers every body that has binders: generic procedures and macros, the methods of
+            \\inherent blocks and instances whose heads have binders, and the default methods of a class
+            \\(see "Typeclass Declarations").
+    );
+    code_block(
+        10,
+        "glosso",
+        #string
+            \\// methods.glo
+            \\// Does not compile
+            \\Box :: struct(T: type) { value: T; }
+            \\
+            \\Total :: typeclass(C: type) { total :: (c: C) -> C; }
+            \\
+            \\Box($T) ::: instance Total {
+            \\    total :: (b: Box(T)) -> Box(T) { return .{ b.value + b.value }; }
+            \\}
+            \\
+            \\Box($T) ::: {
+            \\    doubled :: (#self) -> T { return #self.value * 2; }
+            \\}
+    );
+    code_block(
+        11,
+        "text",
+        #string
+            \\error: no '+' for T: the where-clause only provides nothing
+            \\  --> methods.glo:8:56
+            \\  |
+            \\8 |     total :: (b: Box(T)) -> Box(T) { return .{ b.value + b.value }; }
+            \\  |                                                        ^
+            \\note: this generic body is checked once, at its definition, against what its 'where' clause promises
+            \\  --> methods.glo:8:5
+            \\  |
+            \\8 |     total :: (b: Box(T)) -> Box(T) { return .{ b.value + b.value }; }
+            \\  |     ^^^^^
+            \\help: '+' belongs to the class Add: add `where Add(T, T)` to the declaration
+            \\
+            \\error: no '*' for T: the where-clause only provides nothing
+            \\   --> methods.glo:12:50
+            \\   |
+            \\12 |     doubled :: (#self) -> T { return #self.value * 2; }
+            \\   |                                                  ^
+            \\note: this generic body is checked once, at its definition, against what its 'where' clause promises
+            \\   --> methods.glo:12:5
+            \\   |
+            \\12 |     doubled :: (#self) -> T { return #self.value * 2; }
+            \\   |     ^^^^^^^
+            \\help: '*' belongs to the class Mul: add `where Mul(T, ssize)` to the declaration
+            \\
+            \\error: aborting due to 2 previous errors
+    );
+    subheading(12, "What a `where` clause promises");
+    paragraph(
+        13,
+        #string,oneline
+            \\Only some parts of a `where` clause give the body something to use. The others accept or
+            \\reject calls and promise nothing.
+    );
+    table_header(14, "Part of the clause   —   What the body may use");
+    table_row(15, "a class application, `Show(T)`, `PartialOrd(T, T)`   |   the class's methods and operators at those types, and those of its superclasses: `Ord(T)` gives `==` and `<`");
+    table_row(16, "`C(T, T).Output == T`   |   the associated type `Output` of that application is `T`");
+    table_row(17, "`Num(T)`   |   `+`, `-`, `*` and prefix `-` with results in `T`, and integer literals as values of `T`");
+    table_row(18, "`Fractional(T)`   |   what `Num(T)` gives, `/` in `T`, and float literals as values of `T`");
+    table_row(19, "`Cast(From, To)`   |   `cast(To)` of a `From` value");
+    table_row(20, "`Reflect(T)`   |   `#if` questions about `T`; the structure of a `T`, checked in each copy");
+    table_row(21, "`Iterable(C)`   |   `for` over a `C` value");
+    table_row(22, "a class with a `#require` block   |   the members and operations that the block uses");
+    table_row(23, "a closed-family predicate, `Is_Integer(T)`   |   what the instances for that family give; the rest checked in each copy");
+    table_row(24, "`T == A || T == B`   |   what each listed type has, checked for each");
+    table_row(25, "any other condition: `is_wide(T)`, `size_of(T) <= 8`, `N > 0`   |   nothing");
+    subheading(26, "Operators");
+    paragraph(
+        27,
+        #string,oneline
+            \\The operators belong to classes of the Prelude, and on a binder the body needs the class
+            \\applied to the operand types. The help under the error names the class and the application
+            \\to add. `Num(T)` and `Fractional(T)` bundle the arithmetic classes with `Output == T`, so
+            \\they are the usual promise for numeric code; `Ord(T)` brings `PartialOrd(T, T)` and
+            \\`Eq(T)`, and with them every comparison. A compound assignment such as `x += y` is
+            \\accepted when `x + y` is and its `Output` is the type of `x`.
+    );
+    table_header(28, "Operators   —   Class");
+    table_row(29, "`+`, `-`, `*`, `/`, `%`   |   `Add`, `Sub`, `Mul`, `Div`, `Rem`");
+    table_row(30, "`==`, `!=`   |   `PartialEq`");
+    table_row(31, "`<`, `<=`, `>`, `>=`   |   `PartialOrd`");
+    table_row(32, "`&`, `|`, `^`   |   `BitAnd`, `BitOr`, `BitXor`");
+    table_row(33, "`<<`, `>>`   |   `ShiftLeft`, `ShiftRight`");
+    table_row(34, "`&&`, `||`   |   `LogicalAnd`, `LogicalOr`");
+    table_row(35, "`a[i]`   |   `Indexable`");
+    table_row(36, "prefix `-`   |   `Neg`");
+    code_block(
+        37,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\
+            \\sum :: (values: []$T) -> T where Num(T) {
+            \\    total: T = 0;
+            \\    for values total += it;
+            \\    return total;
+            \\}
+            \\
+            \\negate :: (x: $T) -> T where Neg(T) && Neg(T).Output == T { return -x; }
+            \\
+            \\largest :: (values: []$T) -> T where Ord(T) {
+            \\    best := values[0];
+            \\    for values if best < it best = it;
+            \\    return best;
+            \\}
+            \\
+            \\count_equal :: (values: []$T, wanted: T) -> ssize where Ord(T) {
+            \\    n: ssize = 0;
+            \\    for values if it == wanted n += 1;
+            \\    return n;
+            \\}
+            \\
+            \\main :: () {
+            \\    numbers: [4]s32 = .[3, 9, 4, 9];
+            \\    words: [3]str = .["pear", "apple", "fig"];
+            \\    print("{} {} {}\n", sum(numbers[..]), negate(2.5), largest(numbers[..]));
+            \\    print("{} {}\n", largest(words[..]), count_equal(numbers[..], 9));
+            \\}
+    );
+    code_block(
+        38,
+        "text",
+        #string
+            \\25 -2.5 9
+            \\pear 2
+    );
+    paragraph(
+        39,
+        #string,oneline
+            \\A class application alone does not say what type an operator returns. `Add(T, T)` gives `a
+            \\+ b` the type `Add(T, T).Output`, which is not `T` until the clause says so:
+    );
+    code_block(
+        40,
+        "glosso",
+        #string
+            \\// output.glo
+            \\// Does not compile
+            \\total :: (a: $T, b: T) -> T where Add(T, T) {
+            \\    return a + b;
+            \\}
+    );
+    code_block(
+        41,
+        "text",
+        #string
+            \\error: got Add(T, T).Output, expected T
+            \\  --> output.glo:4:14
+            \\  |
+            \\4 |     return a + b;
+            \\  |              ^
+            \\note: this generic body is checked once, at its definition, against what its 'where' clause promises
+            \\  --> output.glo:3:1
+            \\  |
+            \\3 | total :: (a: $T, b: T) -> T where Add(T, T) {
+            \\  | ^^^^^
+    );
+    subheading(42, "Members");
+    paragraph(
+        43,
+        #string,oneline
+            \\A field of a `T` value is promised only by a class whose `#require` block reads it (see
+            \\"Requirements and Structural Classes"); an instance of that class is what makes a type
+            \\satisfy it. A `#require` block promises the operators it uses in the same way.
+    );
+    code_block(
+        44,
+        "glosso",
+        #string
+            \\// member.glo
+            \\// Does not compile
+            \\total_count :: (items: []$T) -> ssize {
+            \\    sum: ssize = 0;
+            \\    for items sum += it.count;
+            \\    return sum;
+            \\}
+    );
+    code_block(
+        45,
+        "text",
+        #string
+            \\error: no member 'count' for T: the where-clause only provides nothing
+            \\  --> member.glo:5:25
+            \\  |
+            \\5 |     for items sum += it.count;
+            \\  |                         ^^^^^
+            \\note: this generic body is checked once, at its definition, against what its 'where' clause promises
+            \\  --> member.glo:3:1
+            \\  |
+            \\3 | total_count :: (items: []$T) -> ssize {
+            \\  | ^^^^^^^^^^^
+            \\help: a class promises a member in a requirement block (`#require(v: T) { v.count; }`); add that class to the 'where' clause
+    );
+    code_block(
+        46,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\
+            \\Sized :: typeclass(T: type) {
+            \\    #require(v: T) { n: ssize = v.count; }
+            \\}
+            \\
+            \\Shelf :: struct { count: ssize; label: str; }
+            \\Shelf ::: instance Sized {}
+            \\
+            \\total_count :: (items: []$T) -> ssize where Sized(T) {
+            \\    sum: ssize = 0;
+            \\    for items sum += it.count;
+            \\    return sum;
+            \\}
+            \\
+            \\main :: () {
+            \\    shelves: [2]Shelf = .[.{ 3, "a" }, .{ 4, "b" }];
+            \\    print("{}\n", total_count(shelves[..]));
+            \\}
+    );
+    code_block(
+        47,
+        "text",
+        #string
+            \\7
+    );
+    paragraph(
+        48,
+        #string,oneline
+            \\The fields of a generic struct are known from its declaration, so a body that takes
+            \\`Box($T)` may read them, and a field the declaration lacks is an error at the definition:
+    );
+    code_block(
+        49,
+        "glosso",
+        #string
+            \\// field.glo
+            \\// Does not compile
+            \\Box :: struct(T: type) { value: T; }
+            \\
+            \\peek :: (b: Box($T)) -> T { return b.v; }
+    );
+    code_block(
+        50,
+        "text",
+        #string
+            \\error: no field 'v' in 'Box(T)'
+            \\  --> field.glo:5:38
+            \\  |
+            \\5 | peek :: (b: Box($T)) -> T { return b.v; }
+            \\  |                                      ^
+            \\note: this generic body is checked once, at its definition, against what its 'where' clause promises
+            \\  --> field.glo:5:1
+            \\  |
+            \\5 | peek :: (b: Box($T)) -> T { return b.v; }
+            \\  | ^^^^
+    );
+    subheading(51, "Calls");
+    paragraph(
+        52,
+        #string,oneline
+            \\A class application in the clause lets the body call the class's methods on `T`, in any of
+            \\the call forms. A call to another generic procedure must satisfy that procedure's `where`
+            \\clause from the caller's own promises: the callee's condition is checked in the caller's
+            \\definition, with the caller's binders.
+    );
+    code_block(
+        53,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\#import "Format";
+            \\
+            \\Describe :: typeclass(T: type) { describe :: (x: T) -> str; }
+            \\s64 ::: instance Describe { describe :: (x: s64) -> str { return "a number"; } }
+            \\bool ::: instance Describe { describe :: (x: bool) -> str { return "a flag"; } }
+            \\
+            \\label :: (x: $T) -> str where Describe(T) { return tprint("{} ({})", describe(x), x.describe()); }
+            \\wrapped :: (x: $T) -> str where Describe(T) { return tprint("[{}]", label(x)); }
+            \\
+            \\main :: () {
+            \\    print("{}\n", wrapped(cast(s64) 4));
+            \\    print("{}\n", wrapped(true));
+            \\}
+    );
+    code_block(
+        54,
+        "text",
+        #string
+            \\[a number (a number)]
+            \\[a flag (a flag)]
+    );
+    code_block(
+        55,
+        "glosso",
+        #string
+            \\// callee.glo
+            \\// Does not compile
+            \\Describe :: typeclass(T: type) { describe :: (x: T) -> str; }
+            \\s64 ::: instance Describe { describe :: (x: s64) -> str { return "a number"; } }
+            \\
+            \\label :: (x: $T) -> str where Describe(T) { return describe(x); }
+            \\wrapped :: (x: $T) -> str { return label(x); }
+    );
+    code_block(
+        56,
+        "text",
+        #string
+            \\error: constraint failed for label
+            \\  --> callee.glo:7:36
+            \\  |
+            \\7 | wrapped :: (x: $T) -> str { return label(x); }
+            \\  |                                    ^^^^^
+            \\note: this generic body is checked once, at its definition, against what its 'where' clause promises
+            \\  --> callee.glo:7:1
+            \\  |
+            \\7 | wrapped :: (x: $T) -> str { return label(x); }
+            \\  | ^^^^^^^
+            \\note: 'Describe(T)' does not hold
+            \\note: - no instance matches
+    );
+    paragraph(
+        57,
+        #string,oneline
+            \\A bare binder has no known shape: it cannot be called, dereferenced or used as a value of
+            \\another type. Write the shape into the parameter type instead, `$F/((s64) -> s64)` for a
+            \\callable or `*$T` for a pointer.
+    );
+    code_block(
+        58,
+        "glosso",
+        #string
+            \\// shapes.glo
+            \\// Does not compile
+            \\apply :: (f: $F, x: s64) -> s64 { return f(x); }
+            \\read :: (p: $P) -> s64 { return p.*; }
+            \\narrow :: (x: $T) -> s8 { return x; }
+    );
+    code_block(
+        59,
+        "text",
+        #string
+            \\error: cannot call value of type F
+            \\  --> shapes.glo:3:42
+            \\  |
+            \\3 | apply :: (f: $F, x: s64) -> s64 { return f(x); }
+            \\  |                                          ^
+            \\note: this generic body is checked once, at its definition, against what its 'where' clause promises
+            \\  --> shapes.glo:3:1
+            \\  |
+            \\3 | apply :: (f: $F, x: s64) -> s64 { return f(x); }
+            \\  | ^^^^^
+            \\
+            \\error: operator '.*' expects a typed pointer, got P
+            \\  --> shapes.glo:4:34
+            \\  |
+            \\4 | read :: (p: $P) -> s64 { return p.*; }
+            \\  |                                  ^^
+            \\note: this generic body is checked once, at its definition, against what its 'where' clause promises
+            \\  --> shapes.glo:4:1
+            \\  |
+            \\4 | read :: (p: $P) -> s64 { return p.*; }
+            \\  | ^^^^
+            \\
+            \\error: got T, expected s8
+            \\  --> shapes.glo:5:34
+            \\  |
+            \\5 | narrow :: (x: $T) -> s8 { return x; }
+            \\  |                                  ^
+            \\note: this generic body is checked once, at its definition, against what its 'where' clause promises
+            \\  --> shapes.glo:5:1
+            \\  |
+            \\5 | narrow :: (x: $T) -> s8 { return x; }
+            \\  | ^^^^^^
+            \\
+            \\error: aborting due to 3 previous errors
+    );
+    subheading(60, "Literals");
+    paragraph(
+        61,
+        #string,oneline
+            \\A literal has no type `T` of its own. Under `Num(T)` an integer literal is a value of `T`,
+            \\and under `Fractional(T)` a float literal is as well, so `total: T = 0` and `x * 0.5`
+            \\check. For the same reason `cast(T) 3` needs only `Num(T)` and `cast(T) 0.1` only
+            \\`Fractional(T)`. Without the class, the literal keeps its own type (`ssize`, `f64`), which
+            \\is not `T`.
+    );
+    code_block(
+        62,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\
+            \\half :: (x: $T) -> T where Fractional(T) { return x * 0.5; }
+            \\three_times :: (x: $T) -> T where Num(T) { return x * 3; }
+            \\tenth :: (x: $T) -> T where Fractional(T) { return x * cast(T) 0.1; }
+            \\
+            \\main :: () {
+            \\    print("{} {}\n", half(3.0), half(cast(f32) 1));
+            \\    print("{} {}\n", three_times(cast(u8) 7), three_times(1.5));
+            \\    print("{}\n", tenth(5.0));
+            \\}
+    );
+    code_block(
+        63,
+        "text",
+        #string
+            \\1.5 0.5
+            \\21 4.5
+            \\0.5
+    );
+    code_block(
+        64,
+        "glosso",
+        #string
+            \\// literal.glo
+            \\// Does not compile
+            \\zero :: (x: $T) -> T {
+            \\    result: T = 0;
+            \\    return result;
+            \\}
+    );
+    code_block(
+        65,
+        "text",
+        #string
+            \\error: got ssize, expected T
+            \\  --> literal.glo:4:17
+            \\  |
+            \\4 |     result: T = 0;
+            \\  |                 ^
+            \\note: this generic body is checked once, at its definition, against what its 'where' clause promises
+            \\  --> literal.glo:3:1
+            \\  |
+            \\3 | zero :: (x: $T) -> T {
+            \\  | ^^^^
+    );
+    paragraph(
+        66,
+        #string,oneline
+            \\A struct type can be a `Num` too: its `Num` instance defines `from_integer`, which turns
+            \\an integer literal into a value of the type. Under `Num(T)`, an integer literal that
+            \\stands for a `T`, such as the `2` in `fee: T = 2`, then calls it; the built-in number
+            \\types take the literal directly.
+    );
+    code_block(
+        67,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\
+            \\Money :: struct { cents: s64; }
+            \\
+            \\(Money, Money) ::: instance Add { Output :: Money; '+' :: (a: Money, b: Money) -> Money { return .{ a.cents + b.cents }; } }
+            \\(Money, Money) ::: instance Sub { Output :: Money; '-' :: (a: Money, b: Money) -> Money { return .{ a.cents - b.cents }; } }
+            \\(Money, Money) ::: instance Mul { Output :: Money; '*' :: (a: Money, b: Money) -> Money { return .{ a.cents * b.cents }; } }
+            \\Money ::: instance Neg { Output :: Money; '-' :: (a: Money) -> Money { return .{ -a.cents }; } }
+            \\Money ::: instance Num { from_integer :: (value: s64) -> Money { return .{ value * 100 }; } }
+            \\
+            \\add_fee :: (price: $T) -> T where Num(T) {
+            \\    fee: T = 2;
+            \\    return price + fee;
+            \\}
+            \\
+            \\main :: () {
+            \\    print("{} {}\n", add_fee(cast(s64) 10), add_fee(Money.{ 1999 }).cents);
+            \\}
+    );
+    code_block(
+        68,
+        "text",
+        #string
+            \\12 2199
+    );
+    subheading(69, "Casts");
+    paragraph(
+        70,
+        #string,oneline
+            \\`cast(To) x` of a binder needs `Cast(From, To)` for the two types. The Prelude class
+            \\`Cast` has no members; its one instance covers the pairs the built-in `cast` takes:
+            \\between the integer, float and `bool` types in both directions, from an enum to an integer
+            \\or an enum, and from an integer to an enum.
+    );
+    code_block(
+        71,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\
+            \\to_f64 :: (x: $T) -> f64 where Cast(T, f64) { return cast(f64) x; }
+            \\
+            \\main :: () {
+            \\    print("{} {} {}\n", to_f64(cast(u8) 3), to_f64(true), to_f64(cast(s32) -2));
+            \\}
+    );
+    code_block(
+        72,
+        "text",
+        #string
+            \\3.0 1.0 -2.0
+    );
+    code_block(
+        73,
+        "glosso",
+        #string
+            \\// cast.glo
+            \\// Does not compile
+            \\to_f64 :: (x: $T) -> f64 { return cast(f64) x; }
+    );
+    code_block(
+        74,
+        "text",
+        #string
+            \\error: cannot cast T to f64: the where-clause does not provide Cast(T, f64)
+            \\  --> cast.glo:3:35
+            \\  |
+            \\3 | to_f64 :: (x: $T) -> f64 { return cast(f64) x; }
+            \\  |                                   ^^^^
+            \\note: this generic body is checked once, at its definition, against what its 'where' clause promises
+            \\  --> cast.glo:3:1
+            \\  |
+            \\3 | to_f64 :: (x: $T) -> f64 { return cast(f64) x; }
+            \\  | ^^^^^^
+    );
+    subheading(75, "Questions about a binder: `Reflect`");
+    paragraph(
+        76,
+        #string,oneline
+            \\A static `#if` whose condition asks about a binder is a type case: a comparison such as `T
+            \\== s64`, a `Meta` predicate such as `Is_Float(T)`, or a class application such as `Add(T,
+            \\T)`. A type case needs `Reflect(T)` in the clause. Every type has an instance of
+            \\`Reflect`, so the promise costs a caller nothing; it records in the signature that the
+            \\body treats types differently. Both branches are still checked at the definition. In a
+            \\branch where `T == s64` holds, the body sees `T` as `s64`; this holds for the `else` of `T
+            \\!= s64` as well. The true branch of a class test has that class as a promise.
+    );
+    code_block(
+        77,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\#import "Meta";
+            \\
+            \\Describe :: typeclass(T: type) { describe :: (x: T) -> str; }
+            \\s64 ::: instance Describe { describe :: (x: s64) -> str { return "a number"; } }
+            \\
+            \\kind :: (value: $T) -> str where Reflect(T) {
+            \\    #if Is_Float(T) return "a float";
+            \\    else #if Is_Integer(T) return "an integer";
+            \\    else return type_name(T);
+            \\}
+            \\
+            \\bump :: (x: $T) -> T where Reflect(T) {
+            \\    #if T == s64 return x + 1;
+            \\    else return x;
+            \\}
+            \\
+            \\label :: (x: $T) -> str where Reflect(T) {
+            \\    #if Describe(T) return describe(x);
+            \\    return type_name(T);
+            \\}
+            \\
+            \\main :: () {
+            \\    print("{}, {}, {}\n", kind(2.5), kind(cast(u8) 1), kind("x"));
+            \\    print("{} {}\n", bump(cast(s64) 41), bump(true));
+            \\    print("{}, {}\n", label(cast(s64) 3), label(true));
+            \\}
+    );
+    code_block(
+        78,
+        "text",
+        #string
+            \\a float, an integer, str
+            \\42 true
+            \\a number, bool
+    );
+    code_block(
+        79,
+        "glosso",
+        #string
+            \\// type_case.glo
+            \\// Does not compile
+            \\#import "Meta";
+            \\
+            \\describe :: (value: $T) -> str {
+            \\    #if Is_Float(T) return "a float";
+            \\    else return "something else";
+            \\}
+    );
+    code_block(
+        80,
+        "text",
+        #string
+            \\error: this '#if' reflects on T: add Reflect(T) to the 'where' clause
+            \\  --> type_case.glo:6:9
+            \\  |
+            \\6 |     #if Is_Float(T) return "a float";
+            \\  |         ^^^^^^^^
+            \\note: this generic body is checked once, at its definition, against what its 'where' clause promises
+            \\  --> type_case.glo:5:1
+            \\  |
+            \\5 | describe :: (value: $T) -> str {
+            \\  | ^^^^^^^^
+    );
+    paragraph(
+        81,
+        #string,oneline
+            \\`size_of(T)`, `type_name(T)` and `type_of` need no promise: they work on any binder and
+            \\give the body no operation on `T`. The other questions about `T` itself, `type_info(T)`,
+            \\the field, enum and variant queries of `Meta`, and a `Meta` predicate such as
+            \\`Is_Integer(T)` used as a value, are reflection like the `#if` forms above and belong
+            \\under `Reflect(T)` as well.
+    );
+    paragraph(
+        82,
+        #string,oneline
+            \\Under `Reflect(T)` the body may also read the structure of a `T` value: its members,
+            \\`.count`, indexing, and `#inline for` over it. What those reads find depends on the type,
+            \\so they, and what the body does with their results, are checked in each copy, at the call
+            \\that makes it.
+    );
+    code_block(
+        83,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\
+            \\total :: (t: $T) -> s64 where Reflect(T) {
+            \\    sum: s64 = 0;
+            \\    #inline for t sum += cast(s64) it;
+            \\    return sum;
+            \\}
+            \\
+            \\Point :: struct { x: s32; y: s32; }
+            \\
+            \\width :: (v: $T) -> s64 where Reflect(T) { return cast(s64) (v.x - v.y); }
+            \\
+            \\main :: () {
+            \\    print("{}\n", total(.(1, cast(u8) 2, cast(s16) 3)));
+            \\    print("{}\n", width(Point.{ 9, 4 }));
+            \\}
+    );
+    code_block(
+        84,
+        "text",
+        #string
+            \\6
+            \\5
+    );
+    code_block(
+        85,
+        "glosso",
+        #string
+            \\// reflect_copy.glo
+            \\// Does not compile
+            \\Point :: struct { x: s32; y: s32; }
+            \\Size :: struct { w: s32; h: s32; }
+            \\
+            \\width :: (v: $T) -> s64 where Reflect(T) { return cast(s64) (v.x - v.y); }
+            \\
+            \\main :: () {
+            \\    a := width(Point.{ 9, 4 });
+            \\    b := width(Size.{ 2, 3 });
+            \\}
+    );
+    code_block(
+        86,
+        "text",
+        #string
+            \\error: no field 'x' in 'Size'
+            \\  --> reflect_copy.glo:6:64
+            \\  |
+            \\6 | width :: (v: $T) -> s64 where Reflect(T) { return cast(s64) (v.x - v.y); }
+            \\  |                                                                ^
+            \\note: in instantiation of 'width'
+            \\   --> reflect_copy.glo:10:10
+            \\   |
+            \\10 |     b := width(Size.{ 2, 3 });
+            \\   |          ^^^^^
+    );
+    paragraph(
+        87,
+        #string,oneline
+            \\Two `#if` forms need no `Reflect`, because the clause already decides what they ask in
+            \\every copy: a class test of a class the clause promises (as in `#if !Show(A)
+            \\#compile_error "..."` under `where Show(A)`), and a comparison of an associated type that
+            \\the clause states as one alternative of an `||`:
+    );
+    code_block(
+        88,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\
+            \\total :: (a: $T, b: T) -> s64
+            \\where Add(T, T) && (Add(T, T).Output == s64 || Cast(Add(T, T).Output, s64)) {
+            \\    #if Add(T, T).Output == s64 return a + b;
+            \\    else return cast(s64) (a + b);
+            \\}
+            \\
+            \\main :: () {
+            \\    print("{} {}\n", total(cast(s64) 2, 3), total(cast(u8) 4, 5));
+            \\}
+    );
+    code_block(
+        89,
+        "text",
+        #string
+            \\5 9
+    );
+    subheading(90, "Closed families");
+    paragraph(
+        91,
+        #string,oneline
+            \\Some `Meta` predicates confine a binder to a closed family of built-in types, which a
+            \\program cannot extend: `Is_Integer`, `Is_Float`, `Is_Numeric`, `Is_Complex`, `Is_Bool`,
+            \\`Is_Rune`, `Is_String`, `Is_Pointer`, `Is_Procedure`, `Is_Addressable`, `Is_Array`,
+            \\`Is_Tuple`, `Is_Simd` and `Is_Matrix`, and an `||` of them. Such a predicate is a fact the
+            \\body may use in two ways. The Prelude declares its instances for these families (`Num`,
+            \\`Cast` and the bit operators for every integer type, for example), so the classes that
+            \\follow from the fact hold: under `where Is_Integer(T)`, a `T` has arithmetic, bit
+            \\operators, integer literals, casts to other numbers and range patterns. And the family
+            \\stands for its members one by one: whatever else the body does with a `T` is checked in
+            \\each copy, for the member the call chose.
+    );
+    code_block(
+        92,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\#import "Meta";
+            \\
+            \\halve :: (a: $T) -> T where Is_Integer(T) { return a / 2; }
+            \\low_bits :: (x: $T) -> T where Is_Integer(T) { return (x & 15) << 1; }
+            \\scale :: (x: $T) -> T where Is_Float(T) { return x * 2.0 + 1; }
+            \\as_f64 :: (x: $T) -> f64 where Is_Integer(T) { return cast(f64) x; }
+            \\digit :: (x: $T) -> bool where Is_Integer(T) {
+            \\    if x == {
+            \\    case 0..=9; return true;
+            \\    else; return false;
+            \\    }
+            \\}
+            \\
+            \\main :: () {
+            \\    print("{} {} {}\n", halve(cast(u8) 61), low_bits(cast(s16) 19), scale(cast(f32) 1.5));
+            \\    print("{} {} {}\n", as_f64(cast(s64) 7), digit(5), digit(cast(u8) 12));
+            \\}
+    );
+    code_block(
+        93,
+        "text",
+        #string
+            \\30 6 4.0
+            \\7.0 true false
+    );
+    code_block(
+        94,
+        "glosso",
+        #string
+            \\// family_copy.glo
+            \\// Does not compile
+            \\#import "Io";
+            \\#import "Meta";
+            \\
+            \\head :: (x: $A) -> s64 where Is_Array(A) { return cast(s64) x[0]; }
+            \\
+            \\main :: () {
+            \\    numbers: [3]u8 = .[7, 8, 9];
+            \\    print("{}\n", head(numbers));
+            \\    words: [1]str = .["x"];
+            \\    print("{}\n", head(words));
+            \\}
+    );
+    code_block(
+        95,
+        "text",
+        #string
+            \\error: cannot cast str to s64
+            \\  --> family_copy.glo:6:51
+            \\  |
+            \\6 | head :: (x: $A) -> s64 where Is_Array(A) { return cast(s64) x[0]; }
+            \\  |                                                   ^^^^
+            \\note: in instantiation of 'head'
+            \\   --> family_copy.glo:12:19
+            \\   |
+            \\12 |     print("{}\n", head(words));
+            \\   |                   ^^^^
+    );
+    paragraph(
+        96,
+        #string,oneline
+            \\A family that a program extends, such as `Is_Enum`, `Is_Struct` or `Is_Union`, is not
+            \\closed: under it the body has only what classes promise. A predicate the program declares
+            \\is a fact about itself and nothing more:
+    );
+    code_block(
+        97,
+        "glosso",
+        #string
+            \\// open_family.glo
+            \\// Does not compile
+            \\#import "Meta";
+            \\
+            \\size_field :: (x: $T) -> s64 where Is_Struct(T) { return x.size; }
+    );
+    code_block(
+        98,
+        "text",
+        #string
+            \\error: no member 'size' for T: the where-clause only provides Is_Struct
+            \\  --> open_family.glo:5:60
+            \\  |
+            \\5 | size_field :: (x: $T) -> s64 where Is_Struct(T) { return x.size; }
+            \\  |                                                            ^^^^
+            \\note: this generic body is checked once, at its definition, against what its 'where' clause promises
+            \\  --> open_family.glo:5:1
+            \\  |
+            \\5 | size_field :: (x: $T) -> s64 where Is_Struct(T) { return x.size; }
+            \\  | ^^^^^^^^^^
+            \\help: a class promises a member in a requirement block (`#require(v: T) { v.size; }`); add that class to the 'where' clause
+    );
+    code_block(
+        99,
+        "glosso",
+        #string
+            \\// own_predicate.glo
+            \\// Does not compile
+            \\#import "Meta";
+            \\
+            \\is_wide :: (T: type) -> bool { return size_of(T) >= 4; }
+            \\
+            \\doubled :: (x: $T) -> T where is_wide(T) { return x + x; }
+    );
+    code_block(
+        100,
+        "text",
+        #string
+            \\error: no '+' for T: the where-clause only provides is_wide
+            \\  --> own_predicate.glo:7:53
+            \\  |
+            \\7 | doubled :: (x: $T) -> T where is_wide(T) { return x + x; }
+            \\  |                                                     ^
+            \\note: this generic body is checked once, at its definition, against what its 'where' clause promises
+            \\  --> own_predicate.glo:7:1
+            \\  |
+            \\7 | doubled :: (x: $T) -> T where is_wide(T) { return x + x; }
+            \\  | ^^^^^^^
+            \\help: '+' belongs to the class Add: add `where Add(T, T)` to the declaration
+    );
+    subheading(101, "Listed types");
+    paragraph(
+        102,
+        #string,oneline
+            \\A clause that lists the possible types, `where T == A || T == B`, makes the body check
+            \\once for each listed type, with `T` read as that type. The body may then use whatever all
+            \\the listed types have.
+    );
+    code_block(
+        103,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\
+            \\twice :: (x: $T) -> T where T == s32 || T == f64 { return x + x; }
+            \\load :: (p: $P) -> s64 where P == *s64 { return p.*; }
+            \\
+            \\main :: () {
+            \\    n: s64 = 9;
+            \\    print("{} {} {}\n", twice(cast(s32) 4), twice(1.5), load(&n));
+            \\}
+    );
+    code_block(
+        104,
+        "text",
+        #string
+            \\8 3.0 9
+    );
+    code_block(
+        105,
+        "glosso",
+        #string
+            \\// listed.glo
+            \\// Does not compile
+            \\twice :: (x: $T) -> T where T == s32 || T == bool { return x + x; }
+    );
+    code_block(
+        106,
+        "text",
+        #string
+            \\error: no operator '+' for bool, bool
+            \\  --> listed.glo:3:62
+            \\  |
+            \\3 | twice :: (x: $T) -> T where T == s32 || T == bool { return x + x; }
+            \\  |                                                              ^
+            \\note: this generic body is checked once, at its definition, against what its 'where' clause promises
+            \\  --> listed.glo:3:1
+            \\  |
+            \\3 | twice :: (x: $T) -> T where T == s32 || T == bool { return x + x; }
+            \\  | ^^^^^
+    );
+    subheading(107, "Loops over a binder");
+    paragraph(
+        108,
+        #string,oneline
+            \\`for` over a value of a binder type needs `Iterable(C)`. The class does not name an
+            \\element type, so the loop body, where `it` has the element type, is checked in each copy.
+    );
+    code_block(
+        109,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\
+            \\count_all :: (items: $C) -> s64 where Iterable(C) {
+            \\    n: s64 = 0;
+            \\    for items n += 1;
+            \\    return n;
+            \\}
+            \\
+            \\main :: () {
+            \\    a: [3]u8 = .[1, 2, 3];
+            \\    print("{} {}\n", count_all(a), count_all(0..5));
+            \\}
+    );
+    code_block(
+        110,
+        "text",
+        #string
+            \\3 5
+    );
+    code_block(
+        111,
+        "glosso",
+        #string
+            \\// loop.glo
+            \\// Does not compile
+            \\count_all :: (items: $C) -> s64 {
+            \\    n: s64 = 0;
+            \\    for items n += 1;
+            \\    return n;
+            \\}
+    );
+    code_block(
+        112,
+        "text",
+        #string
+            \\error: 'C' is not iterable; it needs an Iterable instance
+            \\  --> loop.glo:5:5
+            \\  |
+            \\5 |     for items n += 1;
+            \\  |     ^^^
+            \\note: this generic body is checked once, at its definition, against what its 'where' clause promises
+            \\  --> loop.glo:3:1
+            \\  |
+            \\3 | count_all :: (items: $C) -> s64 {
+            \\  | ^^^^^^^^^
+    );
+    code_block(
+        113,
+        "glosso",
+        #string
+            \\// loop_copy.glo
+            \\// Does not compile
+            \\#import "Io";
+            \\
+            \\sum_all :: (items: $C) -> s64 where Iterable(C) {
+            \\    total: s64 = 0;
+            \\    for items total += it;
+            \\    return total;
+            \\}
+            \\
+            \\main :: () {
+            \\    a: [3]s64 = .[1, 2, 3];
+            \\    print("{}\n", sum_all(a));
+            \\    b: [2]str = .["x", "y"];
+            \\    print("{}\n", sum_all(b));
+            \\}
+    );
+    code_block(
+        114,
+        "text",
+        #string
+            \\error: no operator '+=' for s64, str
+            \\  --> loop_copy.glo:7:15
+            \\  |
+            \\7 |     for items total += it;
+            \\  |               ^^^^^
+            \\note: in instantiation of 'sum_all'
+            \\   --> loop_copy.glo:15:19
+            \\   |
+            \\15 |     print("{}\n", sum_all(b));
+            \\   |                   ^^^^^^^
+    );
+    subheading(115, "What each copy still decides");
+    paragraph(
+        116,
+        #string,oneline
+            \\A few judgments depend on the concrete types and values and are made in each copy, when a
+            \\call makes it. An error found in a copy carries the note `in instantiation of`, which
+            \\points at that call.
+    );
+    bullet(
+        117,
+        #string,oneline
+            \\`#assert` in a generic body is evaluated in each copy, and a `#compile_error` fires in the
+            \\copies that reach it.
+    );
+    bullet(
+        118,
+        #string,oneline
+            \\Judgments that read the value of a value binder or a `#comptime` parameter, such as
+            \\whether `N` fits in a `u8` or whether a constant index is in range.
+    );
+    bullet(
+        119,
+        #string,oneline
+            \\The structure of a `T` under `Reflect(T)`, a closed family's members, and the body of a
+            \\`for` over an `Iterable(C)` value, as described above.
+    );
+    bullet(
+        120,
+        #string,oneline
+            \\How a value passed to an `...any` parameter is formatted: `print("{}\n", x)` needs no
+            \\class, and the copy of `print` that formats a `T` reports a type it cannot format. A
+            \\`where Show(T)` moves that question to the call.
+    );
+    bullet(
+        121,
+        #string,oneline
+            \\A default value of a parameter is checked for each call that uses it: `fallback: T = 9` is
+            \\accepted for a call that binds `T = u8` and rejected, at the default, for one that binds
+            \\`T = bool`.
+    );
+    code_block(
+        122,
+        "glosso",
+        #string
+            \\// assert_copy.glo
+            \\// Does not compile
+            \\#import "Io";
+            \\#import "Meta";
+            \\
+            \\small :: (x: $T) -> T {
+            \\    #assert size_of(T) <= 4, "T must be small";
+            \\    return x;
+            \\}
+            \\
+            \\main :: () {
+            \\    print("{}\n", small(cast(s32) 3));
+            \\    print("{}\n", small(cast(s64) 3));
+            \\}
+    );
+    code_block(
+        123,
+        "text",
+        #string
+            \\error: assertion failed: T must be small
+            \\  --> assert_copy.glo:7:5
+            \\  |
+            \\7 |     #assert size_of(T) <= 4, "T must be small";
+            \\  |     ^^^^^^^
+            \\note: in instantiation of 'small'
+            \\   --> assert_copy.glo:13:19
+            \\   |
+            \\13 |     print("{}\n", small(cast(s64) 3));
+            \\   |                   ^^^^^
+    );
+    code_block(
+        124,
+        "glosso",
+        #string
+            \\// compile_error_copy.glo
+            \\// Does not compile
+            \\#import "Io";
+            \\#import "Meta";
+            \\
+            \\only_integers :: (x: $T) -> T where Reflect(T) {
+            \\    #if !Is_Integer(T) #compile_error "only integers";
+            \\    else return x;
+            \\}
+            \\
+            \\main :: () {
+            \\    print("{}\n", only_integers(3));
+            \\    print("{}\n", only_integers(2.5));
+            \\}
+    );
+    code_block(
+        125,
+        "text",
+        #string
+            \\error: only integers
+            \\  --> compile_error_copy.glo:7:24
+            \\  |
+            \\7 |     #if !Is_Integer(T) #compile_error "only integers";
+            \\  |                        ^^^^^^^^^^^^^^
+            \\note: in instantiation of 'only_integers'
+            \\   --> compile_error_copy.glo:13:19
+            \\   |
+            \\13 |     print("{}\n", only_integers(2.5));
+            \\   |                   ^^^^^^^^^^^^^
+    );
+    code_block(
+        126,
+        "glosso",
+        #string
+            \\// value_copy.glo
+            \\// Does not compile
+            \\count_byte :: (a: [$N]s32) -> u8 {
+            \\    n: u8 = N;
+            \\    return n;
+            \\}
+            \\
+            \\main :: () {
+            \\    small: [4]s32;
+            \\    large: [300]s32;
+            \\    a := count_byte(small);
+            \\    b := count_byte(large);
+            \\}
+    );
+    code_block(
+        127,
+        "text",
+        #string
+            \\error: 300 does not fit u8, whose range is 0..=255
+            \\  --> value_copy.glo:4:13
+            \\  |
+            \\4 |     n: u8 = N;
+            \\  |             ^
+            \\note: in instantiation of 'count_byte'
+            \\   --> value_copy.glo:12:10
+            \\   |
+            \\12 |     b := count_byte(large);
+            \\   |          ^^^^^^^^^^
+    );
+    code_block(
+        128,
+        "glosso",
+        #string
+            \\// format_copy.glo
+            \\// Does not compile
+            \\#import "Io";
+            \\
+            \\dump :: (x: $T) { print("{}\n", x); }
+            \\
+            \\Opaque :: struct { id: s64; }
+            \\
+            \\main :: () {
+            \\    dump(5);
+            \\    o: Opaque = .{ 3 };
+            \\    dump(o);
+            \\}
+    );
+    code_block(
+        129,
+        "text",
+        #string
+            \\error: no Formatter instance for selector '' and value type Opaque
+            \\  --> format_copy.glo:5:19
+            \\  |
+            \\5 | dump :: (x: $T) { print("{}\n", x); }
+            \\  |                   ^^^^^
+            \\note: raised here, in standard library code, during instantiation of 'print'
+            \\    --> Format.glo:556:21
+            \\    |
+            \\556 |                     #compile_error tprint(
+            \\    |                     ^^^^^^^^^^^^^^
+            \\note: in instantiation of 'dump'
+            \\   --> format_copy.glo:12:5
+            \\   |
+            \\12 |     dump(o);
+            \\   |     ^^^^
+    );
+    code_block(
+        130,
+        "glosso",
+        #string
+            \\// default_copy.glo
+            \\// Does not compile
+            \\pick :: (x: $T, fallback: T = 9) -> T { return fallback; }
+            \\
+            \\main :: () {
+            \\    a := pick(cast(u8) 1);
+            \\    b := pick(true);
+            \\}
+    );
+    code_block(
+        131,
+        "text",
+        #string
+            \\error: got ssize, expected bool
+            \\  --> default_copy.glo:3:31
+            \\  |
+            \\3 | pick :: (x: $T, fallback: T = 9) -> T { return fallback; }
+            \\  |                               ^
+    );
+    subheading(132, "Macros");
+    paragraph(
+        133,
+        #string,oneline
+            \\A generic macro, a procedure with `#expand` (see "Macros: `#expand`"), is checked at its
+            \\definition like any generic procedure, so its `where` clause must promise what its body
+            \\uses.
+    );
+    code_block(
+        134,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\
+            \\twice :: (x: $T) -> T #expand where Add(T, T) && Add(T, T).Output == T {
+            \\    return x + x;
+            \\}
+            \\
+            \\main :: () {
+            \\    print("{} {}\n", twice(3), twice(1.25));
+            \\}
+    );
+    code_block(
+        135,
+        "text",
+        #string
+            \\6 2.5
+    );
+    code_block(
+        136,
+        "glosso",
+        #string
+            \\// macro.glo
+            \\// Does not compile
+            \\twice :: (x: $T) -> T #expand {
+            \\    return x + x;
+            \\}
+    );
+    code_block(
+        137,
+        "text",
+        #string
+            \\error: no '+' for T: the where-clause only provides nothing
+            \\  --> macro.glo:4:14
+            \\  |
+            \\4 |     return x + x;
+            \\  |              ^
+            \\note: this generic body is checked once, at its definition, against what its 'where' clause promises
+            \\  --> macro.glo:3:1
+            \\  |
+            \\3 | twice :: (x: $T) -> T #expand {
+            \\  | ^^^^^
+            \\help: '+' belongs to the class Add: add `where Add(T, T)` to the declaration
+    );
+    subheading(138, "Closures with untyped parameters");
+    paragraph(
+        139,
+        #string,oneline
+            \\A lambda with a capture list and untyped parameters is a generic closure (see "Closures:
+            \\Capture Lists and `Closure`"). Its body is checked once, with each untyped parameter as a
+            \\type of its own; the classes that the body needs, such as `Num(X)` for `x + 1`, become the
+            \\closure's condition, and every call must satisfy it.
+    );
+    code_block(
+        140,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\
+            \\main :: () {
+            \\    next := |x| #capture() x + 1;
+            \\    a := next(cast(s64) 1);
+            \\    b := next(2.5);
+            \\    print("{} {}\n", a, b);
+            \\}
+    );
+    code_block(
+        141,
+        "text",
+        #string
+            \\2 3.5
+    );
+    code_block(
+        142,
+        "glosso",
+        #string
+            \\// closure.glo
+            \\// Does not compile
+            \\main :: () {
+            \\    next := |x| #capture() x + 1;
+            \\    a := next(cast(s64) 1);
+            \\    c := next("text");
+            \\}
+    );
+    code_block(
+        143,
+        "text",
+        #string
+            \\error: this call does not give the closure what its body needs: 'Num(str)' does not hold
+            \\  --> closure.glo:6:10
+            \\  |
+            \\6 |     c := next("text");
+            \\  |          ^^^^
+            \\note: the closure's body was checked once, with its untyped parameters as types of their own
+            \\  --> closure.glo:4:13
+            \\  |
+            \\4 |     next := |x| #capture() x + 1;
+            \\  |             ^
+    );
+    subheading(144, "Requirements for every type");
+    paragraph(
+        145,
+        #string,oneline
+            \\A class over type constructors may state a requirement for every type, `#require(A: type)
+            \\{ ... }` (see "Requirements and Structural Classes"). Such a block is checked once per
+            \\instance with `A` as a type of its own, so it can rely only on what holds for every type.
+            \\The layout of a type built from `A` is not known there: an `#assert` on `size_of(F(A))`
+            \\cannot be decided, and the instance does not meet the requirement.
+    );
+    code_block(
+        146,
+        "glosso",
+        #string
+            \\// every_type.glo
+            \\// Does not compile
+            \\#import "Meta";
+            \\
+            \\Box :: struct(T: type) { inner: T; }
+            \\
+            \\Small_For_All :: typeclass(F: (type) -> type) {
+            \\    #require(A: type) { #assert size_of(F(A)) <= 8; }
+            \\}
+            \\
+            \\Box ::: instance Small_For_All {}
+    );
+    code_block(
+        147,
+        "text",
+        #string
+            \\error: instance 'Box :: Small_For_All' does not meet a requirement of its class
+            \\   --> every_type.glo:11:1
+            \\   |
+            \\11 | Box ::: instance Small_For_All {}
+            \\   | ^^^
+            \\note: this #require block is not met: assertion cannot be decided for every type
+            \\  --> every_type.glo:8:5
+            \\  |
+            \\8 |     #require(A: type) { #assert size_of(F(A)) <= 8; }
+            \\  |     ^^^^^^^^
+    );
+}
+
+render_section_70 :: () {
+    paragraph(
+        0,
+        #string,oneline
+            \\A parameter of a `#forall` type takes a generic procedure as a whole, so that the body can
+            \\call it at several types or values. This chapter is the reference for `#forall` types:
+            \\their form, the arguments they accept, the `where` clause inside them, result binders,
+            \\value binders, `#forall` parameters of `#forall` types, and constructor binders. It
+            \\assumes "Type, Value, and Constructor Binders", "Checking Generic Bodies" and the lambdas
+            \\of "Function Types, `#fn_ptr`, and Lambdas".
+    );
+    subheading(1, "A parameter that takes a generic procedure");
+    paragraph(
+        2,
+        #string,oneline
+            \\A parameter of an ordinary function type, such as `(s32) -> s32`, receives one copy of a
+            \\generic procedure, the one for the types that the function type names. A parameter of the
+            \\type `#forall(A) (x: A) -> A` receives the generic procedure itself: the body may call it
+            \\with an `s32` in one place and a `bool` in another, and each call binds `A` to the type of
+            \\its argument. The list after `#forall` declares the quantified binders; a bare name such
+            \\as `A`, or `A: type`, is a type. The signature after the list is written like a function
+            \\type, with the binders as plain names.
+    );
+    paragraph(
+        3,
+        #string,oneline
+            \\The argument of a `#forall` parameter is known while compiling, and each different
+            \\argument makes its own copy of the procedure. It may be a generic procedure named directly
+            \\or through a constant alias, a class method, a `#forall` parameter of the calling
+            \\procedure, or a lambda without a capture list, whose untyped parameters then range over
+            \\the quantified types.
+    );
+    code_block(
+        4,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\
+            \\apply_both :: (f: #forall(A) (x: A) -> A, a: s32, b: bool) -> s32 {
+            \\    if f(b) return f(a);
+            \\    return 0;
+            \\}
+            \\
+            \\forward :: (f: #forall(A) (x: A) -> A, a: s32) -> s32 { return apply_both(f, a, true); }
+            \\
+            \\identity :: (x: $T) -> T { return x; }
+            \\Same :: identity;
+            \\
+            \\main :: () {
+            \\    print("{} {} {}\n", apply_both(identity, 7, true), apply_both(Same, 8, true), forward(identity, 9));
+            \\    print("{}\n", apply_both(|x| x, 10, true));
+            \\}
+    );
+    code_block(
+        5,
+        "text",
+        #string
+            \\7 8 9
+            \\10
+    );
+    paragraph(
+        6,
+        #string,oneline
+            \\A `#forall` list may declare several binders, separated by commas:
+    );
+    code_block(
+        7,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\
+            \\first_of :: (a: $A, b: $B) -> A { return a; }
+            \\
+            \\use :: (f: #forall(A: type, B) (a: A, b: B) -> A) -> s64 {
+            \\    x := f(cast(s64) 3, true);
+            \\    if f(true, "s") return x;
+            \\    return 0;
+            \\}
+            \\
+            \\main :: () {
+            \\    print("{}\n", use(first_of));
+            \\}
+    );
+    code_block(
+        8,
+        "text",
+        #string
+            \\3
+    );
+    subheading(9, "Polymorphic enough");
+    paragraph(
+        10,
+        #string,oneline
+            \\The argument must work for every binding of the quantified binders, since the body may
+            \\call it at any of them. A procedure for one type is rejected with a note that names the
+            \\type it takes and what the parameter may pass instead. A lambda with a capture list is
+            \\rejected as well; pass the captured values as arguments.
+    );
+    code_block(
+        11,
+        "glosso",
+        #string
+            \\// not_polymorphic.glo
+            \\// Does not compile
+            \\apply_both :: (f: #forall(A) (x: A) -> A, a: s32, b: bool) -> s32 {
+            \\    if f(b) return f(a);
+            \\    return 0;
+            \\}
+            \\
+            \\increment :: (x: s32) -> s32 { return x + 1; }
+            \\
+            \\main :: () {
+            \\    n := apply_both(increment, 1, true);
+            \\}
+    );
+    code_block(
+        12,
+        "text",
+        #string
+            \\error: no overload 'apply_both' accepts these arguments
+            \\   --> not_polymorphic.glo:11:10
+            \\   |
+            \\11 |     n := apply_both(increment, 1, true);
+            \\   |          ^^^^^^^^^^
+            \\note: 'increment' is not polymorphic enough for the parameter 'f': it takes s32 where, for every A, A is passed
+            \\   --> not_polymorphic.glo:11:21
+            \\   |
+            \\11 |     n := apply_both(increment, 1, true);
+            \\   |                     ^^^^^^^^^
+            \\note: possible candidates for 'apply_both':
+            \\candidate: apply_both :: (f: #forall(A) fn(A) -> A, a: s32, b: bool) -> s32
+    );
+    code_block(
+        13,
+        "glosso",
+        #string
+            \\// capture.glo
+            \\// Does not compile
+            \\apply_both :: (f: #forall(A) (x: A) -> A, a: s32, b: bool) -> s32 {
+            \\    if f(b) return f(a);
+            \\    return 0;
+            \\}
+            \\
+            \\main :: () {
+            \\    k: s32 = 2;
+            \\    n := apply_both(|x| #capture(k) x, 1, true);
+            \\}
+    );
+    code_block(
+        14,
+        "text",
+        #string
+            \\error: no overload 'apply_both' accepts these arguments
+            \\   --> capture.glo:10:10
+            \\   |
+            \\10 |     n := apply_both(|x| #capture(k) x, 1, true);
+            \\   |          ^^^^^^^^^^
+            \\note: a lambda with a capture list cannot stand for the #forall parameter 'f' yet; pass the captured values as arguments
+            \\   --> capture.glo:10:21
+            \\   |
+            \\10 |     n := apply_both(|x| #capture(k) x, 1, true);
+            \\   |                     ^
+            \\note: possible candidates for 'apply_both':
+            \\candidate: apply_both :: (f: #forall(A) fn(A) -> A, a: s32, b: bool) -> s32
+    );
+    subheading(15, "`where` in a `#forall` type");
+    paragraph(
+        16,
+        #string,oneline
+            \\A `where` clause at the end of a `#forall` type states what the argument may rely on for
+            \\every binding. An argument whose own clause asks for no more than that is accepted; one
+            \\that needs something the clause does not give is rejected. A class method is a generic
+            \\procedure whose condition is its class, so `width` below fits a parameter whose clause
+            \\gives `Sized(A)`.
+    );
+    code_block(
+        17,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\#import "Format";
+            \\
+            \\both :: (f: #forall(A) (x: A) -> str where Show(A), a: s64, b: bool) -> str {
+            \\    return tprint("{} {}", f(a), f(b));
+            \\}
+            \\
+            \\bracket :: (x: $T) -> str where Show(T) { return tprint("[{}]", x); }
+            \\
+            \\Sized :: typeclass(T: type) { width :: (x: T) -> s64; }
+            \\s32 ::: instance Sized { width :: (x: s32) -> s64 { return 4; } }
+            \\bool ::: instance Sized { width :: (x: bool) -> s64 { return 1; } }
+            \\
+            \\sum_widths :: (f: #forall(A) (x: A) -> s64 where Sized(A), a: s32, b: bool) -> s64 {
+            \\    return f(a) + f(b);
+            \\}
+            \\
+            \\main :: () {
+            \\    print("{}\n", both(bracket, 1, true));
+            \\    print("{}\n", sum_widths(width, 1, true));
+            \\}
+    );
+    code_block(
+        18,
+        "text",
+        #string
+            \\[1] [true]
+            \\5
+    );
+    code_block(
+        19,
+        "glosso",
+        #string
+            \\// needs_more.glo
+            \\// Does not compile
+            \\#import "Format";
+            \\
+            \\both :: (f: #forall(A) (x: A) -> str, a: s64, b: bool) -> str {
+            \\    return tprint("{} {}", f(a), f(b));
+            \\}
+            \\
+            \\bracket :: (x: $T) -> str where Show(T) { return tprint("[{}]", x); }
+            \\
+            \\main :: () {
+            \\    s := both(bracket, 1, true);
+            \\}
+    );
+    code_block(
+        20,
+        "text",
+        #string
+            \\error: no overload 'both' accepts these arguments
+            \\   --> needs_more.glo:12:10
+            \\   |
+            \\12 |     s := both(bracket, 1, true);
+            \\   |          ^^^^
+            \\note: 'bracket' needs `Show(T)`, which the #forall parameter 'f' does not provide for every A
+            \\   --> needs_more.glo:12:15
+            \\   |
+            \\12 |     s := both(bracket, 1, true);
+            \\   |               ^^^^^^^
+            \\note: possible candidates for 'both':
+            \\candidate: both :: (f: #forall(A) fn(A) -> str, a: s64, b: bool) -> str
+    );
+    subheading(21, "Result binders");
+    paragraph(
+        22,
+        #string,oneline
+            \\The result type of a `#forall` signature may be a binder of the enclosing procedure,
+            \\written with `$`, as in `#forall(B) (view: []B) -> $R`. The argument decides it: `R` is
+            \\the result type the argument has, and a lambda needs no result type, since its `return`
+            \\statements decide it. A quantified binder must not escape this way: an argument whose
+            \\result would make `R` contain `B` is rejected, because `R` belongs to the outer procedure
+            \\and `B` does not.
+    );
+    code_block(
+        23,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\
+            \\with_items :: (items: []$T, body: #forall(B) (view: []B) -> $R) -> R { return body(items); }
+            \\
+            \\count_of :: (view: []$B) -> ssize { return view.count; }
+            \\
+            \\main :: () {
+            \\    numbers: [3]s64 = .[4, 5, 6];
+            \\    print("{}\n", with_items(numbers[..], count_of));
+            \\    print("{}\n", with_items(numbers[..], |view| { return view.count * 2; }));
+            \\}
+    );
+    code_block(
+        24,
+        "text",
+        #string
+            \\3
+            \\6
+    );
+    code_block(
+        25,
+        "glosso",
+        #string
+            \\// escape.glo
+            \\// Does not compile
+            \\with_items :: (items: []$T, body: #forall(B) (view: []B) -> $R) -> R { return body(items); }
+            \\
+            \\first :: (view: []$B) -> B { return view[0]; }
+            \\
+            \\main :: () {
+            \\    numbers: [3]s64 = .[4, 5, 6];
+            \\    n := with_items(numbers[..], first);
+            \\}
+    );
+    code_block(
+        26,
+        "text",
+        #string
+            \\error: no overload 'with_items' accepts these arguments
+            \\  --> escape.glo:9:10
+            \\  |
+            \\9 |     n := with_items(numbers[..], first);
+            \\  |          ^^^^^^^^^^
+            \\note: 'first' lets the quantified binder escape: R would be B
+            \\  --> escape.glo:9:34
+            \\  |
+            \\9 |     n := with_items(numbers[..], first);
+            \\  |                                  ^^^^^
+            \\note: possible candidates for 'with_items':
+            \\candidate: with_items :: (items: []T, body: #forall(B) fn([]B) -> R) -> R
+    );
+    code_block(
+        27,
+        "glosso",
+        #string
+            \\// lambda_escape.glo
+            \\// Does not compile
+            \\apply_r :: (x: s64, body: #forall(B) (v: B) -> $R) -> R { return body(x); }
+            \\
+            \\main :: () {
+            \\    a := apply_r(1, |v| v);
+            \\}
+    );
+    code_block(
+        28,
+        "text",
+        #string
+            \\error: no overload 'apply_r' accepts these arguments
+            \\  --> lambda_escape.glo:6:10
+            \\  |
+            \\6 |     a := apply_r(1, |v| v);
+            \\  |          ^^^^^^^
+            \\note: this lambda lets the quantified binder escape: R would be B
+            \\  --> lambda_escape.glo:6:21
+            \\  |
+            \\6 |     a := apply_r(1, |v| v);
+            \\  |                     ^
+            \\note: possible candidates for 'apply_r':
+            \\candidate: apply_r :: (x: s64, body: #forall(B) fn(B) -> R) -> R
+    );
+    paragraph(
+        29,
+        #string,oneline
+            \\A lambda passed for a `#forall` parameter is checked once, for every binding; its `return`
+            \\statements must agree on one type:
+    );
+    code_block(
+        30,
+        "glosso",
+        #string
+            \\// lambda_returns.glo
+            \\// Does not compile
+            \\apply_r :: (x: s64, body: #forall(B) (v: B) -> $R) -> R { return body(x); }
+            \\
+            \\main :: () {
+            \\    a := apply_r(1, |v| { k := 5; if k > 3 return k; return "no"; });
+            \\}
+    );
+    code_block(
+        31,
+        "text",
+        #string
+            \\error: no overload 'apply_r' accepts these arguments
+            \\  --> lambda_returns.glo:6:10
+            \\  |
+            \\6 |     a := apply_r(1, |v| { k := 5; if k > 3 return k; return "no"; });
+            \\  |          ^^^^^^^
+            \\note: this lambda cannot stand for the #forall parameter 'body': its body does not check for every type (got str, expected ssize)
+            \\  --> lambda_returns.glo:6:21
+            \\  |
+            \\6 |     a := apply_r(1, |v| { k := 5; if k > 3 return k; return "no"; });
+            \\  |                     ^
+            \\note: possible candidates for 'apply_r':
+            \\candidate: apply_r :: (x: s64, body: #forall(B) fn(B) -> R) -> R
+    );
+    subheading(32, "Value binders");
+    paragraph(
+        33,
+        #string,oneline
+            \\A quantified binder may be a compile-time value instead of a type: `N: comptime_int` for
+            \\an integer and `B: bool` for a bool, used in the signature where a value goes, such as an
+            \\array length or a header argument. A `bool` binder is checked with both of its values, so
+            \\an argument that handles only one of them is rejected. Other kinds of values, such as
+            \\`str`, are not supported.
+    );
+    code_block(
+        34,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\
+            \\total :: (a: [$N]u8) -> u64 {
+            \\    sum: u64 = 0;
+            \\    for a sum += cast(u64) it;
+            \\    return sum;
+            \\}
+            \\
+            \\sum_both :: (f: #forall(N: comptime_int) (a: [N]u8) -> u64) -> u64 {
+            \\    short: [2]u8 = .[1, 2];
+            \\    long: [3]u8 = .[3, 4, 5];
+            \\    return f(short) + f(long);
+            \\}
+            \\
+            \\Flag :: struct(#comptime ON: bool) { n: s64; }
+            \\
+            \\plain :: (f: Flag($ON)) -> s64 { return f.n; }
+            \\scaled :: (f: Flag($ON)) -> s64 { #if ON return f.n * 10; return f.n; }
+            \\
+            \\sum_flags :: (g: #forall(ON: bool) (f: Flag(ON)) -> s64) -> s64 {
+            \\    yes: Flag(true) = .{ 1 };
+            \\    no: Flag(false) = .{ 2 };
+            \\    return g(yes) + g(no);
+            \\}
+            \\
+            \\main :: () {
+            \\    print("{} {} {}\n", sum_both(total), sum_flags(plain), sum_flags(scaled));
+            \\}
+    );
+    code_block(
+        35,
+        "text",
+        #string
+            \\15 3 12
+    );
+    code_block(
+        36,
+        "glosso",
+        #string
+            \\// one_value.glo
+            \\// Does not compile
+            \\Flag :: struct(#comptime ON: bool) { n: s64; }
+            \\
+            \\only_on :: (f: Flag(true)) -> s64 { return f.n; }
+            \\
+            \\sum_flags :: (g: #forall(ON: bool) (f: Flag(ON)) -> s64) -> s64 {
+            \\    yes: Flag(true) = .{ 1 };
+            \\    return g(yes);
+            \\}
+            \\
+            \\main :: () {
+            \\    n := sum_flags(only_on);
+            \\}
+    );
+    code_block(
+        37,
+        "text",
+        #string
+            \\error: no overload 'sum_flags' accepts these arguments
+            \\   --> one_value.glo:13:10
+            \\   |
+            \\13 |     n := sum_flags(only_on);
+            \\   |          ^^^^^^^^^
+            \\note: 'only_on' is not polymorphic enough for the parameter 'g': it takes Flag(true) where, for every ON, Flag(false) is passed
+            \\   --> one_value.glo:13:20
+            \\   |
+            \\13 |     n := sum_flags(only_on);
+            \\   |                    ^^^^^^^
+            \\note: with ON = false, the argument does not fit the #forall parameter 'g'
+            \\   --> one_value.glo:13:20
+            \\   |
+            \\13 |     n := sum_flags(only_on);
+            \\   |                    ^^^^^^^
+            \\note: possible candidates for 'sum_flags':
+            \\candidate: sum_flags :: (g: #forall(ON) fn(Flag(ON)) -> s64) -> s64
+    );
+    code_block(
+        38,
+        "glosso",
+        #string
+            \\// string_binder.glo
+            \\// Does not compile
+            \\Tag :: struct(#comptime NAME: str) { n: s64; }
+            \\
+            \\get :: (t: Tag($NAME)) -> s64 { return t.n; }
+            \\
+            \\use :: (f: #forall(NAME: str) (t: Tag(NAME)) -> s64) -> s64 {
+            \\    a: Tag("x");
+            \\    return f(a);
+            \\}
+            \\
+            \\main :: () {
+            \\    n := use(get);
+            \\}
+    );
+    code_block(
+        39,
+        "text",
+        #string
+            \\error: no overload 'use' accepts these arguments
+            \\   --> string_binder.glo:13:10
+            \\   |
+            \\13 |     n := use(get);
+            \\   |          ^^^
+            \\note: a #forall binder of kind 'str' is not supported; quantify over types, integers, bools or enums
+            \\   --> string_binder.glo:13:14
+            \\   |
+            \\13 |     n := use(get);
+            \\   |              ^^^
+            \\note: possible candidates for 'use':
+            \\candidate: use :: (f: #forall(NAME) fn(Tag(NAME)) -> s64) -> s64
+    );
+    subheading(40, "`#forall` parameters of `#forall` types");
+    paragraph(
+        41,
+        #string,oneline
+            \\A `#forall` signature may itself have a `#forall` parameter. `use` below takes a procedure
+            \\`g` that must accept any polymorphic `h`; `apply_poly` is such a procedure, and `use`
+            \\passes it `identity`. The second half of the example uses the same nesting to brand
+            \\values: `with_restore` gives its body a `restore` procedure that unwraps a `Guarded(B, X)`
+            \\for one brand `B`, a type local to `with_restore`. The body is generic in `B`, so it can
+            \\make guarded values with the brand it receives, but no code outside can name that brand.
+    );
+    code_block(
+        42,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\
+            \\identity :: (x: $T) -> T { return x; }
+            \\
+            \\apply_poly :: (h: #forall(A) (x: A) -> A, z: $Z) -> Z { if h(true) return h(z); return z; }
+            \\use :: (g: #forall(Z) (h: #forall(A) (x: A) -> A, z: Z) -> Z) -> s64 { return g(identity, cast(s64) 4); }
+            \\
+            \\Guarded :: struct(B: type, X: type) { value: X; }
+            \\
+            \\with_restore :: (body: #forall(B) (restore: #forall(X) (x: Guarded(B, X)) -> X) -> $R) -> R {
+            \\    Fresh :: struct {}
+            \\    unguard :: (x: Guarded(Fresh, $X)) -> X { return x.value; }
+            \\    return body(unguard);
+            \\}
+            \\
+            \\user_body :: (restore: #forall(X) (x: Guarded($B, X)) -> X) -> s64 {
+            \\    count := Guarded(B, s64).{ 5 };
+            \\    ready := Guarded(B, bool).{ true };
+            \\    if restore(ready) return restore(count);
+            \\    return 0;
+            \\}
+            \\
+            \\main :: () {
+            \\    print("{} {}\n", use(apply_poly), with_restore(user_body));
+            \\}
+    );
+    code_block(
+        43,
+        "text",
+        #string
+            \\4 5
+    );
+    subheading(44, "Constructor binders");
+    paragraph(
+        45,
+        #string,oneline
+            \\Binders in a `#forall` signature may be applied like constructor binders. With `#forall(X)
+            \\(x: F(X)) -> $G(X)`, the argument must turn an `F` of any element type into a `G` of the
+            \\same element type; here `to_option` turns `Box(X)` into `?X`, once for `s64` and once for
+            \\`str`.
+    );
+    code_block(
+        46,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\
+            \\Box :: struct(T: type) { value: T; }
+            \\
+            \\to_option :: (b: Box($X)) -> ?X { return ?b.value; }
+            \\
+            \\convert_both :: (a: $F(s64), b: F(str), nt: #forall(X) (x: F(X)) -> $G(X)) -> (G(s64), G(str)) {
+            \\    return .(nt(a), nt(b));
+            \\}
+            \\
+            \\main :: () {
+            \\    pair := convert_both(Box(s64).{ 5 }, Box(str).{ "five" }, to_option);
+            \\    print("{} {}\n", pair.0, pair.1);
+            \\}
+    );
+    code_block(
+        47,
+        "text",
+        #string
+            \\?5 ?five
+    );
+    subheading(48, "In class methods");
+    paragraph(
+        49,
+        #string,oneline
+            \\A class method may have a `#forall` parameter, and its instances repeat the type:
+    );
+    code_block(
+        50,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\#import "Format";
+            \\
+            \\Visit :: typeclass(T: type) {
+            \\    visit :: (x: T, f: #forall(A) (v: A) -> str where Show(A)) -> str;
+            \\}
+            \\
+            \\Point :: struct { x: s64; visible: bool; }
+            \\
+            \\Point ::: instance Visit {
+            \\    visit :: (p: Point, f: #forall(A) (v: A) -> str where Show(A)) -> str {
+            \\        return tprint("{} {}", f(p.x), f(p.visible));
+            \\    }
+            \\}
+            \\
+            \\quoted :: (v: $T) -> str where Show(T) { return tprint("'{}'", v); }
+            \\
+            \\main :: () {
+            \\    p := Point.{ 3, true };
+            \\    print("{}\n", visit(p, quoted));
+            \\}
+    );
+    code_block(
+        51,
+        "text",
+        #string
+            \\'3' 'true'
+    );
+    subheading(52, "Where a `#forall` type may appear");
+    paragraph(
+        53,
+        #string,oneline
+            \\A `#forall` type is the type of a parameter: of a procedure, of a `#forall` signature or
+            \\of a class method, and of nothing else, since only a parameter receives a generic
+            \\procedure as a whole. A constant cannot name a `#forall` type, and a `#forall` list is
+            \\always followed by a procedure signature.
+    );
+    code_block(
+        54,
+        "glosso",
+        #string
+            \\// forall_constant.glo
+            \\// Does not compile
+            \\Endo :: #forall(A) (x: A) -> A;
+    );
+    code_block(
+        55,
+        "text",
+        #string
+            \\error: unexpected directive 'forall'
+            \\  --> forall_constant.glo:3:9
+            \\  |
+            \\3 | Endo :: #forall(A) (x: A) -> A;
+            \\  |         ^^^^^^^
+    );
+    code_block(
+        56,
+        "glosso",
+        #string
+            \\// forall_signature.glo
+            \\// Does not compile
+            \\use :: (f: #forall(A) A) -> s64 { return 0; }
+    );
+    code_block(
+        57,
+        "text",
+        #string
+            \\error: #forall(...) is followed by a procedure signature, as in `#forall(A) (x: A) -> A`
+            \\  --> forall_signature.glo:3:23
+            \\  |
+            \\3 | use :: (f: #forall(A) A) -> s64 { return 0; }
+            \\  |                       ^
+    );
+}

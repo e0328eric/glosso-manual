@@ -1,0 +1,5125 @@
+#import "Format";
+#import "String_Builder";
+#import "Math/Core";
+#import "clay_ui.glo";
+
+#enable(public);
+
+// Chapters 99-104: Part XIII, Compile-Time Programming.
+
+render_section_99 :: () {
+    paragraph(
+        0,
+        #string,oneline
+            \\This chapter describes the Glosso code that the compiler runs while it compiles a
+            \\program: the constants it computes, the `#comptime` directive in its forms, build
+            \\steps at the top level of a file, compile-time variables and parameters, procedures
+            \\that run only at compile time, the values such code may produce, what it may do on
+            \\the machine that runs the compiler, how it stops a build, and the checks and limits
+            \\that apply to it. It assumes procedures and constants ("Procedure Declarations and
+            \\Calls", "Constants, Variables, and Globals"). "Code That Runs While Compiling"
+            \\introduces the same ideas by example.
+    );
+    subheading(1, "Constants are computed by the compiler");
+    paragraph(
+        2,
+        #string,oneline
+            \\A constant declared at the top level of a file with `::` gets its value while the
+            \\program is compiled. Its initializer may be any expression, calls included: the
+            \\compiler runs the procedures it calls and stores the result in the program. No
+            \\directive is needed for this. A constant may name constants declared further down
+            \\the file; the compiler computes each constant after the constants it depends on.
+    );
+    code_block(
+        3,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\
+            \\// The number of primes below `limit`, by trial division.
+            \\count_primes :: (limit: s64) -> s64 {
+            \\    count := 0;
+            \\    for n: 2..limit {
+            \\        prime := true;
+            \\        d := 2;
+            \\        while d * d <= n {
+            \\            if n % d == 0 {
+            \\                prime = false;
+            \\                break;
+            \\            }
+            \\            d += 1;
+            \\        }
+            \\        if prime count += 1;
+            \\    }
+            \\    return count;
+            \\}
+            \\
+            \\HALF :: PRIMES / 2;               // names a constant declared below
+            \\PRIMES :: count_primes(10000);    // runs count_primes while compiling
+            \\
+            \\main :: () {
+            \\    print("{} primes, half is {}\n", PRIMES, HALF);
+            \\}
+    );
+    code_block(
+        4,
+        "text",
+        #string
+            \\1229 primes, half is 614
+    );
+    paragraph(
+        5,
+        #string,oneline
+            \\The compiler computes every top-level constant of the program once, whether or not
+            \\anything uses it. Two constants that depend on each other are an error, reported for
+            \\each constant of the cycle:
+    );
+    code_block(
+        6,
+        "glosso",
+        #string
+            \\// cycle.glo
+            \\// Does not compile
+            \\A :: B + 1;
+            \\B :: A * 2;
+            \\
+            \\main :: () {}
+    );
+    code_block(
+        7,
+        "text",
+        #string
+            \\error: cyclic constant definition involving 'A'
+            \\  --> cycle.glo:3:1
+            \\note: dependency path: A -> B -> A
+            \\error: cyclic constant definition involving 'B'
+            \\  --> cycle.glo:4:1
+            \\note: dependency path: B -> A -> B
+    );
+    paragraph(
+        8,
+        #string,oneline
+            \\The code that computes a constant is checked as it runs, as a program would be. A
+            \\failed check is a compile error at the operation that failed, followed by a note at
+            \\the call that started the computation:
+    );
+    code_block(
+        9,
+        "glosso",
+        #string
+            \\// overflow.glo
+            \\// Does not compile
+            \\add8 :: (a: s8, b: s8) -> s8 {
+            \\    return a + b;
+            \\}
+            \\
+            \\SUM :: add8(100, 28);
+            \\
+            \\main :: () {}
+    );
+    code_block(
+        10,
+        "text",
+        #string
+            \\error: constant arithmetic overflow: 100 + 28 = 128 does not fit s8, whose range is -128..=127
+            \\  --> overflow.glo:4:14
+            \\note: while evaluating this call to 'add8' at compile time
+            \\  --> overflow.glo:7:8
+    );
+    paragraph(
+        11,
+        #string,oneline
+            \\A constant declared inside a procedure is computed in the same way when its value
+            \\can be known while compiling. One that reads a run-time value is computed each time
+            \\the procedure runs instead, and it cannot stand where a compile-time value is
+            \\required, such as the length of a fixed array:
+    );
+    code_block(
+        12,
+        "glosso",
+        #string
+            \\// local_constant.glo
+            \\// Does not compile
+            \\main :: () {
+            \\    SIZE :: 4 * 4;                      // known while compiling
+            \\    grid: [SIZE]u8;
+            \\    n := get_cmdline_args().count;
+            \\    LIMIT :: n * 2;                     // computed when main runs
+            \\    cells: [LIMIT]u8;
+            \\}
+    );
+    code_block(
+        13,
+        "text",
+        #string
+            \\error: array count 'LIMIT' is not compile-time known
+            \\  --> local_constant.glo:8:13
+    );
+    paragraph(
+        14,
+        #string,oneline
+            \\A constant without a type annotation keeps the exact type of its literals,
+            \\`comptime_int` or `comptime_float`: arithmetic on it has no width limit, and the
+            \\result is checked against a real type only where it is used ("Literal Typing").
+            \\These two types exist only while compiling: they may type a `#comptime` parameter or
+            \\a compile-time variable (both described below), never a run-time variable.
+    );
+    code_block(
+        15,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\
+            \\KIB :: 1024;
+            \\HUGE :: KIB * KIB * KIB * KIB * KIB * KIB * KIB;   // 2 to the power 70
+            \\
+            \\main :: () {
+            \\    small: u16 = HUGE >> 60;
+            \\    print("{}\n", small);
+            \\}
+    );
+    code_block(
+        16,
+        "text",
+        #string
+            \\1024
+    );
+    code_block(
+        17,
+        "glosso",
+        #string
+            \\// exact.glo
+            \\// Does not compile
+            \\main :: () {
+            \\    big: comptime_int = 1 << 70;
+            \\}
+    );
+    code_block(
+        18,
+        "text",
+        #string
+            \\error: 'comptime_int' has no run-time representation; it only types a #comptime parameter or a compile-time variable
+            \\  --> exact.glo:4:10
+    );
+    subheading(19, "Pure computation and the build machine");
+    paragraph(
+        20,
+        #string,oneline
+            \\The computer that runs the compiler is the build machine. Without `#comptime`, a
+            \\constant must be computed from the program alone: its code may loop, create objects
+            \\with `new`, fill dynamic arrays, build strings and call any procedure, but it must not
+            \\reach the build machine. Printing, files, processes, environment variables, clocks,
+            \\random numbers, sockets and the services of the `Compiler` module all reach it. The
+            \\compiler names the first such operation, lists the calls that led to it, and points
+            \\at the expression that started the computation:
+    );
+    code_block(
+        21,
+        "glosso",
+        #string
+            \\// table.glo
+            \\// Does not compile
+            \\#import "Io";
+            \\
+            \\build_table :: () -> s64 {
+            \\    print("building the table\n");
+            \\    return 42;
+            \\}
+            \\
+            \\TABLE :: build_table();
+            \\
+            \\main :: () {
+            \\    print("{}\n", TABLE);
+            \\}
+    );
+    code_block(
+        22,
+        "text",
+        #string
+            \\error: #magic 'os_linux_file_write_from' runs on the build machine, which only code under #comptime may do
+            \\  in os_file_write_from at std/Os/module.glo:511:16
+            \\  called from __io_print_text at std/Io/module.glo:67:24
+            \\  called from __print_finish at std/Io/module.glo:98:5
+            \\  called from constant expression at std/Io/module.glo:163:5
+            \\  --> table.glo:6:5
+            \\note: evaluated at compile time here without #comptime
+            \\  --> table.glo:10:10
+            \\help: write #comptime before that expression to let it run on the build machine
+    );
+    paragraph(
+        23,
+        #string,oneline
+            \\The first line names the operation as the build machine performs it; a Windows build
+            \\machine names its own. Writing `#comptime` before the initializer, as the help line
+            \\says, allows the access. What the code prints goes to the compiler's standard output,
+            \\between the compiler's own progress lines:
+    );
+    code_block(
+        24,
+        "glosso",
+        #string
+            \\// table.glo
+            \\#import "Io";
+            \\
+            \\build_table :: () -> s64 {
+            \\    print("building the table\n");
+            \\    return 42;
+            \\}
+            \\
+            \\TABLE :: #comptime build_table();
+            \\
+            \\main :: () {
+            \\    print("{}\n", TABLE);
+            \\}
+    );
+    code_block(
+        25,
+        "text",
+        #string
+            \\$ glosso compile table.glo
+            \\glosso: compile table.glo (target=x86_64-pc-linux-gnu)
+            \\building the table
+            \\glosso: link table (target=x86_64-pc-linux-gnu, -O1)
+            \\glosso: done table  (backend=exe, target=x86_64-pc-linux-gnu, -O1)
+            \\$ ./table
+            \\42
+    );
+    paragraph(
+        26,
+        #string,oneline
+            \\`exit` is the one exception: pure code may call it to stop the build (see the
+            \\section "Stopping the build" of "Compile-Time Evaluation", below).
+    );
+    subheading(27, "The forms of `#comptime`");
+    paragraph(
+        28,
+        #string,oneline
+            \\Written before an expression or a block, `#comptime` computes a value while the
+            \\program is compiled, and the code it covers may reach the build machine. The
+            \\directive and its operand are replaced by the value.
+    );
+    table_header(29, "Form   —   Value");
+    table_row(
+        30,
+        "`#comptime expr`   |   The value of `expr`, with the expression's own type: an untyped literal stays `comptime_int` or `comptime_float`."
+    );
+    table_row(
+        31,
+        "`#comptime { ...; return v; }`   |   The value the block returns. A literal that it returns takes its default type, `ssize` or `f64`."
+    );
+    table_row(
+        32,
+        "`#comptime -> T { ...; return v; }`   |   The value the block returns, converted to `T` as the result of a procedure with result type `T` is."
+    );
+    paragraph(
+        33,
+        #string,oneline
+            \\A block works like the body of a procedure without parameters: it has its own
+            \\locals, it may call any procedure, and `return` ends it.
+    );
+    code_block(
+        34,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\#import "Meta";
+            \\
+            \\SQUARE :: #comptime 12 * 12;
+            \\CUBE   :: #comptime { side := 12; return side * side * side; };
+            \\SMALL  :: #comptime -> u8 { return 200; };
+            \\RATIO  :: #comptime 1.0 / 8;
+            \\
+            \\main :: () {
+            \\    print("{} {} {} {}\n", SQUARE, CUBE, SMALL, RATIO);
+            \\    print("{} {} {} {}\n", type_of(SQUARE), type_of(CUBE), type_of(SMALL), type_of(RATIO));
+            \\    local := #comptime 6 * 7;
+            \\    print("{} {}\n", local, type_of(local));
+            \\}
+    );
+    code_block(
+        35,
+        "text",
+        #string
+            \\144 1728 200 0.125
+            \\comptime_int ssize u8 comptime_float
+            \\42 ssize
+    );
+    paragraph(
+        36,
+        #string,oneline
+            \\`local` is an ordinary variable: `:=` gives the `comptime_int` value its default type.
+            \\A value that does not fit the type after `->` is an error:
+    );
+    code_block(
+        37,
+        "glosso",
+        #string
+            \\// misfit.glo
+            \\// Does not compile
+            \\LIMIT :: #comptime -> u8 { return 500; };
+            \\
+            \\main :: () {}
+    );
+    code_block(
+        38,
+        "text",
+        #string
+            \\error: 500 does not fit u8, whose range is 0..=255
+            \\  --> misfit.glo:3:35
+    );
+    paragraph(
+        39,
+        #string,oneline
+            \\When `T` has a `Try` instance, as `E!T` and `?T` have, the block is the boundary of
+            \\the `?` operator: a failing `?` ends the block with that error, and the code around
+            \\the block goes on with the error as its value ("Error Propagation: `Try`, `?`,
+            \\`#try`, and `Termination`"). A block of type `E!void` that reaches its end gives
+            \\`.Ok`.
+    );
+    code_block(
+        40,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\
+            \\Table_Error :: enum { Empty; Too_Big; }
+            \\
+            \\checked_size :: (n: s64) -> Table_Error!s64 {
+            \\    if n == 0 return .Err(.Empty);
+            \\    if n > 4096 return .Err(.Too_Big);
+            \\    return .Ok(n);
+            \\}
+            \\
+            \\main :: () {
+            \\    small := #comptime -> Table_Error!s64 {
+            \\        n := checked_size(64)?;
+            \\        return .Ok(n * 2);
+            \\    };
+            \\    large := #comptime -> Table_Error!s64 {
+            \\        n := checked_size(10000)?;
+            \\        return .Ok(n * 2);
+            \\    };
+            \\    empty := #comptime -> Table_Error!void {
+            \\        _ := checked_size(0)?;
+            \\    };
+            \\    print("{} {} {}\n", small, large, empty);
+            \\}
+    );
+    code_block(
+        41,
+        "text",
+        #string
+            \\Ok(128) Err(Too_Big) Err(Empty)
+    );
+    subheading(42, "`#comptime` inside a procedure");
+    paragraph(
+        43,
+        #string,oneline
+            \\Inside a procedure body, `#comptime` computes its value once, while the procedure is
+            \\compiled, not each time the statement runs. `x := #comptime f();` declares an
+            \\ordinary variable whose initial value the compiler computed; the program may change
+            \\it later. In a generic procedure, the value is computed once for each instance (see
+            \\"Type, Value, and Constructor Binders"). The compile-time output below shows both:
+    );
+    code_block(
+        44,
+        "glosso",
+        #string
+            \\// bits.glo
+            \\#import "Io";
+            \\#import "Meta";
+            \\
+            \\bits_of :: (T: type) -> s64 {
+            \\    print("[compile time] bits_of({})\n", type_name(T));
+            \\    return size_of(T) * 8;
+            \\}
+            \\
+            \\show_bits :: (value: $T) {
+            \\    print("{} has {} bits\n", value, #comptime bits_of(T));
+            \\}
+            \\
+            \\main :: () {
+            \\    for 0..2 show_bits(cast(u8) 7);
+            \\    show_bits(2.5);
+            \\    seed := #comptime bits_of(u16);
+            \\    seed += 1;
+            \\    print("seed {}\n", seed);
+            \\}
+    );
+    code_block(
+        45,
+        "text",
+        #string
+            \\$ glosso compile bits.glo
+            \\glosso: compile bits.glo (target=x86_64-pc-linux-gnu)
+            \\[compile time] bits_of(u16)
+            \\[compile time] bits_of(u8)
+            \\[compile time] bits_of(f64)
+            \\glosso: link bits (target=x86_64-pc-linux-gnu, -O1)
+            \\glosso: done bits  (backend=exe, target=x86_64-pc-linux-gnu, -O1)
+            \\$ ./bits
+            \\7 has 8 bits
+            \\7 has 8 bits
+            \\2.5 has 64 bits
+            \\seed 17
+    );
+    paragraph(
+        46,
+        #string,oneline
+            \\The value cannot depend on the run-time values of the procedure:
+    );
+    code_block(
+        47,
+        "glosso",
+        #string
+            \\// runtime_value.glo
+            \\// Does not compile
+            \\main :: () {
+            \\    n := get_cmdline_args().count;
+            \\    doubled := #comptime n * 2;
+            \\}
+    );
+    code_block(
+        48,
+        "text",
+        #string
+            \\error: unknown const n
+            \\  --> runtime_value.glo:5:26
+    );
+    paragraph(
+        49,
+        #string,oneline
+            \\To run a call only for what it does, bind its result to `_`: `_ := #comptime f();`.
+            \\A `#comptime` block may also stand as a statement; it runs while the procedure is
+            \\compiled, and `return;` ends it.
+    );
+    code_block(
+        50,
+        "glosso",
+        #string
+            \\// header.glo
+            \\#import "Io";
+            \\#import "Meta";
+            \\
+            \\Header :: struct { tag: u32; length: u32; }
+            \\
+            \\note :: (text: str) {
+            \\    print("[compile time] {}\n", text);
+            \\}
+            \\
+            \\read_header :: (bytes: []u8) -> Header {
+            \\    _ := #comptime note("compiling read_header");
+            \\    #comptime {
+            \\        print("[compile time] Header is {} bytes\n", size_of(Header));
+            \\        return;
+            \\    }
+            \\    h: Header;
+            \\    h.tag = bytes[0];
+            \\    return h;
+            \\}
+            \\
+            \\main :: () {
+            \\    b: [8]u8 = .[7, 0, 0, 0, 0, 0, 0, 0];
+            \\    print("tag {}\n", read_header(b[..]).tag);
+            \\}
+    );
+    code_block(
+        51,
+        "text",
+        #string
+            \\$ glosso compile header.glo
+            \\glosso: compile header.glo (target=x86_64-pc-linux-gnu)
+            \\[compile time] compiling read_header
+            \\[compile time] Header is 8 bytes
+            \\glosso: link header (target=x86_64-pc-linux-gnu, -O1)
+            \\glosso: done header  (backend=exe, target=x86_64-pc-linux-gnu, -O1)
+            \\$ ./header
+            \\tag 7
+    );
+    subheading(52, "Build steps: `#comptime` at the top level");
+    paragraph(
+        53,
+        #string,oneline
+            \\At the top level of a file, `#comptime` followed by a block, or by an expression and
+            \\`;`, is a build step. A build step has no value; it runs for its effects, such as
+            \\printing a report, checking the build machine, writing files or compiling other
+            \\programs ("Build Scripts and the `Compiler` Module"). The value of an expression step
+            \\is discarded.
+    );
+    paragraph(
+        54,
+        #string,oneline
+            \\The compiler runs every build step once per compilation, after it has checked the
+            \\whole program, and so after it has computed every constant, and before it generates
+            \\code. This holds for every kind of output, object files included. The steps of one
+            \\file run in the order they are written.
+    );
+    code_block(
+        55,
+        "glosso",
+        #string
+            \\// steps.glo
+            \\#import "Io";
+            \\
+            \\#comptime {
+            \\    print("[step] the table has {} entries\n", TABLE.count);
+            \\}
+            \\
+            \\TABLE :: #comptime make_table();
+            \\
+            \\make_table :: () -> [4]s64 {
+            \\    print("[constant] computing TABLE\n");
+            \\    return .[1, 4, 9, 16];
+            \\}
+            \\
+            \\announce :: () {
+            \\    print("[step] announce\n");
+            \\}
+            \\
+            \\#comptime announce();
+            \\
+            \\main :: () {
+            \\    print("[run time] TABLE[3] = {}\n", TABLE[3]);
+            \\}
+    );
+    code_block(
+        56,
+        "text",
+        #string
+            \\$ glosso compile steps.glo
+            \\glosso: compile steps.glo (target=x86_64-pc-linux-gnu)
+            \\[constant] computing TABLE
+            \\[step] the table has 4 entries
+            \\[step] announce
+            \\glosso: link steps (target=x86_64-pc-linux-gnu, -O1)
+            \\glosso: done steps  (backend=exe, target=x86_64-pc-linux-gnu, -O1)
+            \\$ ./steps
+            \\[run time] TABLE[3] = 16
+    );
+    paragraph(
+        57,
+        #string,oneline
+            \\A program with a build step is never restored from the artifact cache: every build
+            \\compiles it again and runs its steps again ("Inside a Build: Stages, Caches, and
+            \\Inspection"). A step may stand in a branch of a module-level `#if`, and then runs only
+            \\when that branch is selected ("Conditional Compilation: `#if`, `#assert`, and
+            \\`#compile_error`").
+    );
+    paragraph(
+        58,
+        #string,oneline
+            \\The build steps of a program share its global variables. Each global starts with its
+            \\initial value; a step may change it, and later steps see the change, but the program
+            \\itself starts with the initial value:
+    );
+    code_block(
+        59,
+        "glosso",
+        #string
+            \\// counter.glo
+            \\#import "Io";
+            \\
+            \\counter: s64 = 0;
+            \\
+            \\#comptime {
+            \\    counter += 5;
+            \\    print("[step] counter = {}\n", counter);
+            \\}
+            \\
+            \\#comptime {
+            \\    counter += 1;
+            \\    print("[step] counter = {}\n", counter);
+            \\}
+            \\
+            \\main :: () {
+            \\    print("[run time] counter = {}\n", counter);
+            \\}
+    );
+    code_block(
+        60,
+        "text",
+        #string
+            \\$ glosso compile counter.glo
+            \\glosso: compile counter.glo (target=x86_64-pc-linux-gnu)
+            \\[step] counter = 5
+            \\[step] counter = 6
+            \\glosso: link counter (target=x86_64-pc-linux-gnu, -O1)
+            \\glosso: done counter  (backend=exe, target=x86_64-pc-linux-gnu, -O1)
+            \\$ ./counter
+            \\[run time] counter = 0
+    );
+    subheading(61, "Globals in constants");
+    paragraph(
+        62,
+        #string,oneline
+            \\A global variable is a run-time variable, so a pure constant cannot read it. Under
+            \\`#comptime`, a computation reads the global's initial value, and the constant keeps
+            \\that value whatever the program later stores in the global.
+    );
+    code_block(
+        63,
+        "glosso",
+        #string
+            \\// global_pure.glo
+            \\// Does not compile
+            \\limit: s64 = 10;
+            \\
+            \\HALF :: limit / 2;
+            \\
+            \\main :: () {}
+    );
+    code_block(
+        64,
+        "text",
+        #string
+            \\error: global 'limit' is a runtime variable, so its value is not a compile-time constant
+            \\  --> global_pure.glo:5:9
+            \\note: a '#comptime' evaluation reads the global's initial value
+    );
+    code_block(
+        65,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\
+            \\limit: s64 = 10;
+            \\
+            \\HALF :: #comptime limit / 2;
+            \\
+            \\main :: () {
+            \\    limit = 100;
+            \\    print("{} {}\n", HALF, limit);
+            \\}
+    );
+    code_block(
+        66,
+        "text",
+        #string
+            \\5 100
+    );
+    paragraph(
+        67,
+        #string,oneline
+            \\Computing a constant cannot change a global:
+    );
+    code_block(
+        68,
+        "glosso",
+        #string
+            \\// global_write.glo
+            \\// Does not compile
+            \\counter: s64 = 0;
+            \\
+            \\bump :: () -> s64 {
+            \\    counter += 1;
+            \\    return counter;
+            \\}
+            \\
+            \\FIRST :: #comptime bump();
+            \\
+            \\main :: () {}
+    );
+    code_block(
+        69,
+        "text",
+        #string
+            \\error: constant evaluation cannot mutate the runtime global 'counter'
+            \\  --> global_write.glo:6:5
+            \\note: compile-time code sees the global's initial value, and its writes never reach the program
+    );
+    subheading(70, "Compile-time variables");
+    paragraph(
+        71,
+        #string,oneline
+            \\Inside a procedure, `name ::= value` declares a compile-time variable: a constant that
+            \\later statements may change while the procedure is compiled. It can stand wherever a
+            \\constant can, such as an array length or an `#if` condition, and it is what drives an
+            \\`#inline while` loop, which the compiler unrolls ("Loops"). Its type is that of its
+            \\value, `comptime_int` for an integer literal.
+    );
+    code_block(
+        72,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\
+            \\main :: () {
+            \\    n ::= 2;
+            \\    n += 1;
+            \\    grid: [n]s64;
+            \\    #if n == 3 print("n is three\n");
+            \\    i ::= 0;
+            \\    #inline while i < n {
+            \\        grid[i] = i * 10;
+            \\        i += 1;
+            \\    }
+            \\    print("{} {}\n", grid, i);
+            \\}
+    );
+    code_block(
+        73,
+        "text",
+        #string
+            \\n is three
+            \\[0, 10, 20] 3
+    );
+    paragraph(
+        74,
+        #string,oneline
+            \\A compile-time variable takes only compile-time values:
+    );
+    code_block(
+        75,
+        "glosso",
+        #string
+            \\// cvar_runtime.glo
+            \\// Does not compile
+            \\main :: () {
+            \\    k := get_cmdline_args().count;
+            \\    n ::= 2;
+            \\    n = k;
+            \\}
+    );
+    code_block(
+        76,
+        "text",
+        #string
+            \\error: assign ssize to comptime_int
+            \\  --> cvar_runtime.glo:6:9
+    );
+    paragraph(
+        77,
+        #string,oneline
+            \\At the top level of a file, `G ::= 5;` declares an ordinary global variable whose type
+            \\is inferred from the value; it is not a compile-time variable, and a module-level
+            \\`#if G == 5` is an error that says the global is a run-time variable.
+    );
+    subheading(78, "`#comptime` parameters");
+    paragraph(
+        79,
+        #string,oneline
+            \\A parameter marked `#comptime` takes an argument whose value the compiler knows, and
+            \\the procedure is compiled once for each distinct argument value, as a generic
+            \\procedure is for each type. Inside the body the parameter is a constant
+            \\("Parameter Modifiers").
+    );
+    code_block(
+        80,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\
+            \\repeat :: (#comptime times: s64, text: str) {
+            \\    #inline for 0..times print("{}", text);
+            \\    print("\n");
+            \\}
+            \\
+            \\exact :: (#comptime n: comptime_int) {
+            \\    print("{}\n", n);
+            \\}
+            \\
+            \\main :: () {
+            \\    repeat(3, "ab");
+            \\    repeat(2, "xyz");
+            \\    exact(1 << 70);
+            \\}
+    );
+    code_block(
+        81,
+        "text",
+        #string
+            \\ababab
+            \\xyzxyz
+            \\1180591620717411303424
+    );
+    paragraph(
+        82,
+        #string,oneline
+            \\A parameter typed `comptime_int` or `comptime_float`, like `n` above, keeps the exact
+            \\value of its argument. A run-time argument is an error:
+    );
+    code_block(
+        83,
+        "glosso",
+        #string
+            \\// comptime_argument.glo
+            \\// Does not compile
+            \\repeat :: (#comptime times: s64, text: str) {}
+            \\
+            \\main :: () {
+            \\    k := get_cmdline_args().count;
+            \\    repeat(k, "ab");
+            \\}
+    );
+    code_block(
+        84,
+        "text",
+        #string
+            \\error: argument for #comptime parameter 'times' must be known at compile time
+            \\  --> comptime_argument.glo:7:12
+            \\note: unknown const k
+            \\  --> comptime_argument.glo:7:12
+    );
+    subheading(85, "Procedures that run only at compile time");
+    paragraph(
+        86,
+        #string,oneline
+            \\Some values exist only while compiling: types, `Code` quotes, `Pattern` quotes and the
+            \\other kinds listed in "Types as Values and Reflection". A procedure that returns such
+            \\a value, or takes one as an ordinary parameter that the rest of its signature does not
+            \\use as a type, runs entirely at compile time at each call, and every argument of the
+            \\call must be a compile-time value.
+    );
+    code_block(
+        87,
+        "glosso",
+        #string
+            \\// bytes_for.glo
+            \\// Does not compile
+            \\#import "Meta";
+            \\
+            \\bytes_for :: (T: type, count: s64) -> s64 {
+            \\    return size_of(T) * count;
+            \\}
+            \\
+            \\main :: () {
+            \\    ten := bytes_for(s32, 10);           // runs while compiling: 40
+            \\    k := get_cmdline_args().count;
+            \\    some := bytes_for(s32, k);
+            \\}
+    );
+    code_block(
+        88,
+        "text",
+        #string
+            \\error: unknown const k
+            \\  --> bytes_for.glo:12:28
+    );
+    paragraph(
+        89,
+        #string,oneline
+            \\Mark the parameter `#comptime` to get a procedure that runs in the program, compiled
+            \\once per type. A `T: type` that the rest of the signature uses, as in `pass` below,
+            \\or a binder `$T`, makes the procedure generic instead ("Type, Value, and Constructor
+            \\Binders"). A call that returns a type may stand where a type is expected.
+    );
+    code_block(
+        90,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\#import "Meta";
+            \\
+            \\bytes_for :: (#comptime T: type, count: s64) -> s64 {
+            \\    return size_of(T) * count;
+            \\}
+            \\
+            \\pass :: (T: type, x: T) -> T {
+            \\    return x;
+            \\}
+            \\
+            \\counter_type :: (large: bool) -> type {
+            \\    if large return u64;
+            \\    return u16;
+            \\}
+            \\
+            \\main :: () {
+            \\    k := get_cmdline_args().count;
+            \\    print("{} {}\n", bytes_for(s32, k), pass(s64, k + 1));
+            \\    c: counter_type(false) = 7;
+            \\    print("{} {}\n", c, type_name(type_of(c)));
+            \\}
+    );
+    code_block(
+        91,
+        "text",
+        #string
+            \\4 2
+            \\7 u16
+    );
+    subheading(92, "What a compile-time value can be");
+    paragraph(
+        93,
+        #string,oneline
+            \\The value of a constant or of a `#comptime` expression is stored in the program. It
+            \\may be a number, a `bool`, a string (also one built while compiling, with `tprint` or
+            \\`String_Builder`), a view, a fixed array, a struct, an enum value, a union value, or a
+            \\type. A top-level constant may also hold a procedure. A `Code` or `Pattern` value may
+            \\be bound with `::`, but it never reaches the program ("Types as Values and
+            \\Reflection").
+    );
+    code_block(
+        94,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\#import "Format";
+            \\
+            \\Point :: struct #derive(Show) { x: s64; y: s64; }
+            \\Shape :: union #derive(Show) { Circle: f64; Square: f64; }
+            \\
+            \\banner :: (name: str, width: s64) -> str {
+            \\    return tprint("== {} ({} columns) ==", name, width);
+            \\}
+            \\
+            \\double :: (x: s64) -> s64 { return 2 * x; }
+            \\triple :: (x: s64) -> s64 { return 3 * x; }
+            \\
+            \\choose :: (fast: bool) -> (s64) -> s64 {
+            \\    if fast return double;
+            \\    return triple;
+            \\}
+            \\
+            \\BANNER :: #comptime banner("report", 80);
+            \\CORNER :: #comptime -> Point { return .{ .x = 3, .y = 4 }; };
+            \\SHAPE  :: #comptime -> Shape { return .Circle(1.5); };
+            \\SCALE  :: #comptime choose(false);
+            \\
+            \\main :: () {
+            \\    print("{}\n{}\n{}\n{}\n", BANNER, CORNER, SHAPE, SCALE(5));
+            \\}
+    );
+    code_block(
+        95,
+        "text",
+        #string
+            \\== report (80 columns) ==
+            \\{3, 4}
+            \\Circle(1.5)
+            \\15
+    );
+    paragraph(
+        96,
+        #string,oneline
+            \\Values that own memory cannot leave the computation, because nothing would free
+            \\them. A constant cannot hold an owner such as a dynamic array, and a `#comptime`
+            \\expression cannot give one to a variable:
+    );
+    code_block(
+        97,
+        "glosso",
+        #string
+            \\// owner_constant.glo
+            \\// Does not compile
+            \\squares :: (n: s64) -> [..]s64 {
+            \\    result: [..]s64;
+            \\    for i: 0..n result.push(i * i);
+            \\    return result;
+            \\}
+            \\
+            \\SQUARES :: #comptime squares(5);
+            \\
+            \\main :: () {}
+    );
+    code_block(
+        98,
+        "text",
+        #string
+            \\error: compile-time constants cannot hold owner values; create a scoped local and free it
+            \\  --> owner_constant.glo:9:1
+    );
+    code_block(
+        99,
+        "glosso",
+        #string
+            \\// owner_local.glo
+            \\// Does not compile
+            \\squares :: (n: s64) -> [..]s64 {
+            \\    result: [..]s64;
+            \\    for i: 0..n result.push(i * i);
+            \\    return result;
+            \\}
+            \\
+            \\main :: () {
+            \\    s := #comptime squares(5);
+            \\}
+    );
+    code_block(
+        100,
+        "text",
+        #string
+            \\error: a managed owner cannot leave VM constant evaluation; return a plain value instead
+            \\  --> owner_local.glo:10:20
+    );
+    paragraph(
+        101,
+        #string,oneline
+            \\A view of the elements, `result[..]`, can be returned instead: the elements are
+            \\copied into the program, as the characters of a string are. A procedure value may
+            \\initialize a top-level constant, as `SCALE` above shows, but not a variable, and a
+            \\pointer into memory that the computation allocated cannot leave it:
+    );
+    code_block(
+        102,
+        "glosso",
+        #string
+            \\// function_local.glo
+            \\// Does not compile
+            \\double :: (x: s64) -> s64 { return 2 * x; }
+            \\triple :: (x: s64) -> s64 { return 3 * x; }
+            \\
+            \\choose :: (fast: bool) -> (s64) -> s64 {
+            \\    if fast return double;
+            \\    return triple;
+            \\}
+            \\
+            \\main :: () {
+            \\    f := #comptime choose(true);
+            \\}
+    );
+    code_block(
+        103,
+        "text",
+        #string
+            \\error: a function value cannot be the result of compile-time evaluation
+            \\  --> function_local.glo:12:20
+    );
+    code_block(
+        104,
+        "glosso",
+        #string
+            \\// pointer_result.glo
+            \\// Does not compile
+            \\#import "Io";
+            \\#import "Memory/Object";
+            \\
+            \\Node :: struct { value: s64; next: ?*Node; }
+            \\
+            \\make_list :: () -> Node {
+            \\    head: Node = .{ .value = 1, .next = null };
+            \\    if #pattern ?second = new(Node) {
+            \\        second.value = 2;
+            \\        head.next = second;
+            \\    }
+            \\    return head;
+            \\}
+            \\
+            \\LIST :: #comptime make_list();
+            \\
+            \\main :: () {
+            \\    print("{}\n", LIST.value);
+            \\}
+    );
+    code_block(
+        105,
+        "text",
+        #string
+            \\error: VM constant evaluation: a pointer into compile-time memory cannot leave compile-time evaluation; return the value it points at instead
+            \\  --> pointer_result.glo:17:19
+    );
+    subheading(106, "Working on the build machine");
+    paragraph(
+        107,
+        #string,oneline
+            \\Code under `#comptime`, and every build step, runs on the build machine with the same
+            \\standard library as a program, whatever the target of the build. It may read and
+            \\write files (`File_System`), run other programs (`Process/Run`), read the environment
+            \\(`Process/Environment`), read clocks and sleep (`Time`), draw random numbers, use
+            \\sockets, pipes, threads and terminals, and call the services of the `Compiler` module.
+            \\What it reads is fixed in the program when the program is compiled.
+    );
+    code_block(
+        108,
+        "glosso",
+        #string
+            \\// level.glo
+            \\#import "Io";
+            \\#import "Process/Environment";
+            \\
+            \\// The log level comes from the environment of the build, not of the program.
+            \\build_log_level :: () -> str {
+            \\    if environment_get_or("APP_LOG_LEVEL", "info") == {
+            \\    case .Ok(level);
+            \\        return level;
+            \\    case .Err;
+            \\        return "info";
+            \\    }
+            \\}
+            \\
+            \\LOG_LEVEL :: #comptime build_log_level();
+            \\
+            \\main :: () {
+            \\    print("log level: {}\n", LOG_LEVEL);
+            \\}
+    );
+    code_block(
+        109,
+        "text",
+        #string
+            \\$ glosso compile level.glo
+            \\glosso: compile level.glo (target=x86_64-pc-linux-gnu)
+            \\glosso: link level (target=x86_64-pc-linux-gnu, -O1)
+            \\glosso: done level  (backend=exe, target=x86_64-pc-linux-gnu, -O1)
+            \\$ ./level
+            \\log level: info
+            \\$ APP_LOG_LEVEL=debug glosso compile level.glo
+            \\glosso: compile level.glo (target=x86_64-pc-linux-gnu)
+            \\glosso: link level (target=x86_64-pc-linux-gnu, -O1)
+            \\glosso: done level  (backend=exe, target=x86_64-pc-linux-gnu, -O1)
+            \\$ APP_LOG_LEVEL=trace ./level
+            \\log level: debug
+    );
+    paragraph(
+        110,
+        #string,oneline
+            \\The second build read `debug` from its environment; the program prints that value
+            \\whatever its own environment holds. A program whose compile-time code reads files or
+            \\the environment, or runs commands, is compiled again on every build, so a change on
+            \\the build machine always reaches it. The next example reads the source file it is
+            \\written in; `#source_location` is described in "Conditional Compilation: `#if`,
+            \\`#assert`, and `#compile_error`".
+    );
+    code_block(
+        111,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\#import "File_System/File";
+            \\
+            \\count_lines :: (path: str) -> s64 {
+            \\    if read_file(path) == {
+            \\    case .Ok(text);
+            \\        lines := 0;
+            \\        for i: 0..text.count {
+            \\            if text[i] == #char "\n" lines += 1;
+            \\        }
+            \\        text.free();
+            \\        return lines;
+            \\    case .Err;
+            \\        return -1;
+            \\    }
+            \\}
+            \\
+            \\OWN_LINES :: #comptime count_lines(#source_location.filename);
+            \\
+            \\main :: () {
+            \\    print("this source file has {} lines\n", OWN_LINES);
+            \\}
+    );
+    code_block(
+        112,
+        "text",
+        #string
+            \\this source file has 22 lines
+    );
+    paragraph(
+        113,
+        #string,oneline
+            \\In compile-time code, `get_cmdline_args()` returns the arguments written after `--` on
+            \\the compiler's command line ("Build Scripts and the `Compiler` Module"), and the
+            \\constant `EXEC` describes the build machine while `OUT` describes the target
+            \\("Conditional Compilation: `#if`, `#assert`, and `#compile_error`"). Sizes and layouts
+            \\are always the target's: `size_of(ssize)` is 4 in compile-time code that builds a
+            \\32-bit program.
+    );
+    subheading(114, "What compile-time code cannot do");
+    paragraph(
+        115,
+        #string,oneline
+            \\Besides run-time values of the procedure being compiled (`unknown const`), two kinds
+            \\of operations are refused while a constant is computed. A foreign procedure cannot be
+            \\called ("Foreign Procedures and Libraries"):
+    );
+    code_block(
+        116,
+        "glosso",
+        #string
+            \\// foreign_constant.glo
+            \\// Does not compile
+            \\libc :: #library,system "c";
+            \\c_rand :: () -> s32 #foreign libc "rand";
+            \\
+            \\SEED :: #comptime c_rand();
+            \\
+            \\main :: () {}
+    );
+    code_block(
+        117,
+        "text",
+        #string
+            \\error: 'c_rand' is foreign, so its result is not compile-time known
+            \\  --> foreign_constant.glo:6:19
+    );
+    paragraph(
+        118,
+        #string,oneline
+            \\Labels and `goto` ("Labels, `goto`, and Non-Local Transfers") cannot run while a
+            \\constant is computed. A build step may run the same procedure.
+    );
+    code_block(
+        119,
+        "glosso",
+        #string
+            \\// goto_constant.glo
+            \\// Does not compile
+            \\#import "Jump";
+            \\
+            \\count_to_three :: () -> s64 {
+            \\    n := 0;
+            \\    'again;
+            \\    n += 1;
+            \\    if n < 3 goto('again);
+            \\    return n;
+            \\}
+            \\
+            \\COUNT :: #comptime count_to_three();
+            \\
+            \\main :: () {}
+    );
+    code_block(
+        120,
+        "text",
+        #string
+            \\error: statement is not available at compile time
+            \\  --> goto_constant.glo:7:5
+    );
+    subheading(121, "Stopping the build");
+    paragraph(
+        122,
+        #string,oneline
+            \\`exit(status)` in compile-time code stops the compiler at once. The compiler prints
+            \\`glosso: #comptime exited with status N`, writes no output file, runs no further
+            \\compile-time code, and exits with that status; with status 0 the message adds `no
+            \\output was written`. `exit` works in build steps and in constants, pure ones
+            \\included, which makes it the way to refuse a build:
+    );
+    code_block(
+        123,
+        "glosso",
+        #string
+            \\// release.glo
+            \\#import "Io";
+            \\
+            \\is_version :: (text: str) -> bool {
+            \\    if text.count == 0 return false;
+            \\    for i: 0..text.count {
+            \\        c := text[i];
+            \\        if c != #char "." && (c < #char "0" || c > #char "9") return false;
+            \\    }
+            \\    return true;
+            \\}
+            \\
+            \\// The version comes from the arguments after `--`; "dev" when there are none.
+            \\pick_version :: () -> str {
+            \\    args := get_cmdline_args();
+            \\    if args.count == 0 return "dev";
+            \\    if !is_version(args[0]) {
+            \\        print("release.glo: '{}' is not a version number\n", args[0]);
+            \\        exit(2);
+            \\    }
+            \\    return args[0];
+            \\}
+            \\
+            \\VERSION :: #comptime pick_version();
+            \\
+            \\main :: () {
+            \\    print("version {}\n", VERSION);
+            \\}
+    );
+    code_block(
+        124,
+        "text",
+        #string
+            \\version dev
+    );
+    paragraph(
+        125,
+        #string,oneline
+            \\With arguments after `--`:
+    );
+    code_block(
+        126,
+        "text",
+        #string
+            \\$ glosso compile release.glo -- banana
+            \\glosso: compile release.glo (target=x86_64-pc-linux-gnu)
+            \\release.glo: 'banana' is not a version number
+            \\glosso: #comptime exited with status 2
+            \\$ echo $?
+            \\2
+            \\$ glosso compile release.glo -- 1.4
+            \\glosso: compile release.glo (target=x86_64-pc-linux-gnu)
+            \\glosso: link release (target=x86_64-pc-linux-gnu, -O1)
+            \\glosso: done release  (backend=exe, target=x86_64-pc-linux-gnu, -O1)
+            \\$ ./release
+            \\version 1.4
+    );
+    subheading(127, "Memory errors in compile-time code");
+    paragraph(
+        128,
+        #string,oneline
+            \\While it computes a constant or a `#comptime` value, the compiler watches the memory
+            \\the code uses, and a mistake that a program might survive by chance is a compile
+            \\error instead:
+    );
+    code_block(
+        129,
+        "glosso",
+        #string
+            \\// after_delete.glo
+            \\// Does not compile
+            \\#import "Memory/Object";
+            \\
+            \\read_after_delete :: () -> s64 {
+            \\    if #pattern ?cell = new(s64) {
+            \\        cell.* = 7;
+            \\        delete(cell);
+            \\        return cell.*;
+            \\    }
+            \\    return -1;
+            \\}
+            \\
+            \\VALUE :: #comptime read_after_delete();
+            \\
+            \\main :: () {}
+    );
+    code_block(
+        130,
+        "text",
+        #string
+            \\error: VM constant evaluation: VM memory was used after `free` released it
+            \\  in read_after_delete at after_delete.glo:9:20
+            \\  called from constant expression at after_delete.glo:14:20
+            \\  --> after_delete.glo:14:20
+    );
+    paragraph(
+        131,
+        #string,oneline
+            \\Three mistakes are caught this way: using memory after it was released, as above;
+            \\using the address of a local after its procedure returned; and reading a value that
+            \\was never set (`#undefined`). Their messages, in that order (the last names the
+            \\operator that read the value):
+    );
+    code_block(
+        132,
+        "text",
+        #string
+            \\error: VM constant evaluation: VM memory was used after `free` released it
+            \\error: VM constant evaluation: VM memory was used through the address of a local of a function that has returned
+            \\error: '+' reads a value that was never initialized (`#undefined`) at compile time
+    );
+    subheading(133, "Limits");
+    paragraph(
+        134,
+        #string,oneline
+            \\Compile-time code runs under fixed limits, so that a mistake cannot hang or exhaust
+            \\the compiler.
+    );
+    table_header(135, "Limit   —   Value   —   When it is exceeded");
+    table_row(
+        136,
+        "Steps of one computation   |   268,435,456; set with `GLOSSO_COMPTIME_STEP_LIMIT`, where 0 removes the limit   |   `compile-time evaluation did not finish within N VM instructions and may never terminate`"
+    );
+    table_row(
+        137,
+        "Nested calls   |   65,536   |   `VM constant evaluation: call stack exhausted: more than 65536 nested calls`"
+    );
+    table_row(
+        138,
+        "Nested calls that pass a procedure value   |   1,500   |   `compile-time calls that pass a function value are nested more than 1500 deep`"
+    );
+    table_row(
+        139,
+        "Nested `#insert`s, and `#insert`s in one build   |   16, and 16,384   |   `#insert expansion limit exceeded` (\"Quoting and Inserting Code: `#code` and `#insert`\")"
+    );
+    table_row(
+        140,
+        "Nested macro expansions   |   128   |   `macro expansion depth exceeded` (\"Macros: `#expand`\")"
+    );
+    paragraph(
+        141,
+        #string,oneline
+            \\The step limit stops a computation that would never end. Ordinary work stays far
+            \\below it:
+    );
+    code_block(
+        142,
+        "glosso",
+        #string
+            \\// count.glo
+            \\#import "Io";
+            \\
+            \\count_up :: (limit: s64) -> s64 {
+            \\    n := 0;
+            \\    while n < limit n += 1;
+            \\    return n;
+            \\}
+            \\
+            \\MILLION :: count_up(1000000);
+            \\
+            \\main :: () {
+            \\    print("{}\n", MILLION);
+            \\}
+    );
+    code_block(
+        143,
+        "text",
+        #string
+            \\1000000
+    );
+    paragraph(
+        144,
+        #string,oneline
+            \\The same program with a lower limit, and with a limit that is not a whole number:
+    );
+    code_block(
+        145,
+        "text",
+        #string
+            \\$ GLOSSO_COMPTIME_STEP_LIMIT=100000 glosso compile count.glo
+            \\glosso: compile count.glo (target=x86_64-pc-linux-gnu)
+            \\error: VM constant evaluation: compile-time evaluation did not finish within 100000 VM instructions and may never terminate; set GLOSSO_COMPTIME_STEP_LIMIT to change the limit, or to 0 to remove it
+            \\  in constant expression at count.glo:6:21
+            \\  --> count.glo:10:12
+            \\$ GLOSSO_COMPTIME_STEP_LIMIT=abc glosso compile count.glo
+            \\glosso: compile count.glo (target=x86_64-pc-linux-gnu)
+            \\error: GLOSSO_COMPTIME_STEP_LIMIT must be a whole number of instructions, or 0 for no limit; found 'abc'
+    );
+}
+
+render_section_100 :: () {
+    paragraph(
+        0,
+        #string,oneline
+            \\This chapter describes how a program chooses code while it is compiled: the constants
+            \\`OUT` and `EXEC` that describe the target and the machine the code runs on, `#if` in
+            \\procedure bodies and at the top level of a file, static switches, the rule for `#if`
+            \\in generic code, tests for typeclass instances, `#assert`, `#compile_error`, and
+            \\source locations. It assumes "Compile-Time Evaluation". "Targets and Cross Builds"
+            \\explains the `--target` option that the examples use.
+    );
+    subheading(1, "The target and the running machine: `OUT` and `EXEC`");
+    paragraph(
+        2,
+        #string,oneline
+            \\The compiler declares two constants in every module, with no import. `OUT`, of type
+            \\`Output_Target`, describes the target being built: its fields are `os`, `cpu`, `abi`
+            \\and `android_api`. `EXEC`, of type `Exec_Target`, describes the machine that runs the
+            \\code reading it, with the fields `os`, `cpu` and `abi`: in code compiled into the
+            \\program it is the target, the same as `OUT`; in compile-time code it is the build
+            \\machine. Compiled code reads the build machine as `#comptime EXEC`.
+    );
+    code_block(
+        3,
+        "glosso",
+        #string
+            \\// machines.glo
+            \\#import "Io";
+            \\
+            \\main :: () {
+            \\    print("target: {} {} {}\n", OUT.os, OUT.cpu, OUT.abi);
+            \\    print("running on: {} {} {}\n", EXEC.os, EXEC.cpu, EXEC.abi);
+            \\    build := #comptime EXEC;
+            \\    print("built on: {} {} {}\n", build.os, build.cpu, build.abi);
+            \\}
+    );
+    code_block(
+        4,
+        "text",
+        #string
+            \\target: Linux X86_64 Gnu
+            \\running on: Linux X86_64 Gnu
+            \\built on: Linux X86_64 Gnu
+    );
+    paragraph(
+        5,
+        #string,oneline
+            \\On a Linux x86-64 build machine, the three lines agree. Built for the musl C library,
+            \\the first two lines name the target, and only the last one names the build machine:
+    );
+    code_block(
+        6,
+        "text",
+        #string
+            \\$ glosso compile --target x86_64-linux-musl machines.glo
+            \\glosso: compile machines.glo (target=x86_64-pc-linux-musl)
+            \\glosso: link machines (target=x86_64-pc-linux-musl, -O1)
+            \\glosso: done machines  (backend=exe, target=x86_64-pc-linux-musl, -O1)
+            \\$ ./machines
+            \\target: Linux X86_64 Musl
+            \\running on: Linux X86_64 Musl
+            \\built on: Linux X86_64 Gnu
+    );
+    paragraph(
+        7,
+        #string,oneline
+            \\The values of `OUT` for the targets of "Targets and Cross Builds" are below;
+            \\`android_api` is the API level for `aarch64-linux-android31` (31) and 0 for every
+            \\other target.
+    );
+    table_header(8, "`--target`   —   `OUT.os`   —   `OUT.cpu`   —   `OUT.abi`");
+    table_row(9, "`x86_64-linux-gnu`   |   `Linux`   |   `X86_64`   |   `Gnu`");
+    table_row(10, "`x86_64-linux-musl`   |   `Linux`   |   `X86_64`   |   `Musl`");
+    table_row(11, "`aarch64-linux-musl`   |   `Linux`   |   `Aarch64`   |   `Musl`");
+    table_row(12, "`riscv64-linux-musl`   |   `Linux`   |   `Riscv64`   |   `Musl`");
+    table_row(13, "`aarch64-linux-android31`   |   `Linux`   |   `Aarch64`   |   `Android`");
+    table_row(14, "`x86_64-windows-msvc`   |   `Windows`   |   `X86_64`   |   `Msvc`");
+    table_row(15, "`x86_64-windows-gnu`   |   `Windows`   |   `X86_64`   |   `Gnu`");
+    table_row(16, "`x86_64-freebsd`   |   `Freebsd`   |   `X86_64`   |   `None`");
+    table_row(17, "`wasm32-wasi`   |   `Wasm`   |   `Wasm32`   |   `Wasi`");
+    table_row(18, "`wasm32-freestanding`   |   `Wasm`   |   `Wasm32`   |   `Freestanding`");
+    table_row(19, "`x86_64-freestanding`   |   `Freestanding`   |   `X86_64`   |   `Freestanding`");
+    table_row(20, "`x86_64-freestanding-uefi`   |   `Freestanding`   |   `X86_64`   |   `Uefi`");
+    table_row(21, "`x86-freestanding`   |   `Freestanding`   |   `X86`   |   `Freestanding`");
+    paragraph(
+        22,
+        #string,oneline
+            \\The field types are Prelude enums. `Target_OS` has the members `Unknown`, `Linux`,
+            \\`Windows`, `Freebsd`, `Wasm` and `Freestanding`. `Target_CPU` has `Unknown`,
+            \\`X86_64`, `Aarch64`, `Riscv64`, `Wasm32` and `X86` (32-bit x86). `Target_ABI` has
+            \\`None` (the target names no ABI), `Unknown` (it names one the compiler does not
+            \\know), `Gnu`, `Musl`, `Msvc`, `Mingw`, `Wasi`, `Freestanding`, `Emscripten`, `Uefi`
+            \\and `Android`. Two Prelude procedures answer for the target as well:
+            \\`target_endian()` returns its byte order as a `Target_Endian` (`Little` or `Big`),
+            \\and `ssize_max()` the largest `ssize`. Both are compile-time values, usable in `#if`.
+    );
+    code_block(
+        23,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\
+            \\main :: () {
+            \\    #if target_endian() == .Little print("little-endian target\n");
+            \\    print("{} {}\n", target_endian(), ssize_max());
+            \\}
+    );
+    code_block(
+        24,
+        "text",
+        #string
+            \\little-endian target
+            \\Little 9223372036854775807
+    );
+    paragraph(
+        25,
+        #string,oneline
+            \\On the 32-bit targets (`wasm32-wasi`, `wasm32-freestanding`, `x86-freestanding`),
+            \\`ssize_max()` is 2147483647. Every target the compiler supports is little-endian.
+            \\The names `OUT` and `EXEC` are reserved in every module:
+    );
+    code_block(
+        26,
+        "glosso",
+        #string
+            \\// reserved.glo
+            \\// Does not compile
+            \\OUT :: "build/out";
+            \\
+            \\main :: () {}
+    );
+    code_block(
+        27,
+        "text",
+        #string
+            \\error: 'OUT' is reserved: the compiler defines 'OUT', the build's target, for every module
+            \\  --> reserved.glo:3:1
+            \\help: rename the declaration
+    );
+    subheading(28, "`#if` in a procedure body");
+    paragraph(
+        29,
+        #string,oneline
+            \\In a procedure body, `#if condition` followed by a statement or a block keeps that
+            \\code when the condition is true and drops it otherwise. An `else` part may follow, and
+            \\`else #if` continues the chain with another compile-time condition. `else if`,
+            \\without `#`, is an ordinary run-time `if` that the chain selects like any other
+            \\statement.
+    );
+    code_block(
+        30,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\
+            \\VERBOSE :: true;
+            \\
+            \\main :: () {
+            \\    #if VERBOSE print("verbose build\n");
+            \\    #if OUT.os == .Windows {
+            \\        separator := "\\";
+            \\    } else #if OUT.os == .Linux {
+            \\        separator := "/";
+            \\    } else {
+            \\        separator := ":";
+            \\    }
+            \\    defer print("separator {}\n", separator);
+            \\    n := get_cmdline_args().count;
+            \\    #if OUT.cpu == .Wasm32 {
+            \\        print("wasm\n");
+            \\    } else if n > 1 {
+            \\        print("arguments\n");
+            \\    } else {
+            \\        print("no arguments\n");
+            \\    }
+            \\}
+    );
+    code_block(
+        31,
+        "text",
+        #string
+            \\verbose build
+            \\no arguments
+            \\separator /
+    );
+    paragraph(
+        32,
+        #string,oneline
+            \\An `#if` opens no scope (an `#if` on `EXEC` is the exception, below). The
+            \\declarations of the selected branch belong to the enclosing block, which is why
+            \\`separator` can be used after the `#if`, and a `defer` in a branch runs when the
+            \\enclosing block ends. For the same reason a branch cannot declare a name that the
+            \\enclosing block already has:
+    );
+    code_block(
+        33,
+        "glosso",
+        #string
+            \\// redeclared.glo
+            \\// Does not compile
+            \\main :: () {
+            \\    x := 1;
+            \\    #if true {
+            \\        x := 2;
+            \\    }
+            \\}
+    );
+    code_block(
+        34,
+        "text",
+        #string
+            \\error: 'x' is already declared in this scope
+            \\  --> redeclared.glo:5:5
+            \\note: first declared here
+            \\  --> redeclared.glo:4:5
+            \\note: a `#if` branch, an `#insert` and a statement macro declare into the enclosing scope
+    );
+    paragraph(
+        35,
+        #string,oneline
+            \\The condition must be a `bool` that the compiler knows. It may use constants,
+            \\`#comptime` parameters, compile-time variables, `OUT`, `EXEC`, calls of procedures,
+            \\reflection queries such as `size_of(T)`, and `#comptime expr`. Anything else is an
+            \\error:
+    );
+    code_block(
+        36,
+        "glosso",
+        #string
+            \\// not_bool.glo
+            \\// Does not compile
+            \\main :: () {
+            \\    #if 1 { }
+            \\}
+    );
+    code_block(
+        37,
+        "text",
+        #string
+            \\error: #if condition must be bool, got comptime_int
+            \\  --> not_bool.glo:4:9
+    );
+    code_block(
+        38,
+        "glosso",
+        #string
+            \\// runtime_condition.glo
+            \\// Does not compile
+            \\main :: () {
+            \\    n := get_cmdline_args().count;
+            \\    #if n > 1 { }
+            \\}
+    );
+    code_block(
+        39,
+        "text",
+        #string
+            \\error: unknown const n
+            \\  --> runtime_condition.glo:5:9
+    );
+    paragraph(
+        40,
+        #string,oneline
+            \\Only the selected branch is checked. A branch that is dropped may name procedures
+            \\and types that do not exist on this target, but it must still parse:
+    );
+    code_block(
+        41,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\
+            \\main :: () {
+            \\    #if OUT.os == .Windows {
+            \\        handle := windows_only_procedure(42);
+            \\    }
+            \\    print("compiled\n");
+            \\}
+    );
+    code_block(
+        42,
+        "text",
+        #string
+            \\compiled
+    );
+    code_block(
+        43,
+        "glosso",
+        #string
+            \\// parse_error.glo
+            \\// Does not compile
+            \\main :: () {
+            \\    #if false {
+            \\        x := ;
+            \\    }
+            \\}
+    );
+    code_block(
+        44,
+        "text",
+        #string
+            \\error: unexpected token ';'
+            \\  --> parse_error.glo:5:14
+    );
+    paragraph(
+        45,
+        #string,oneline
+            \\`#if` is a statement, not an expression, and it cannot stand among the fields of a
+            \\struct; choose a whole declaration with a module-level `#if` (below) instead.
+    );
+    code_block(
+        46,
+        "glosso",
+        #string
+            \\// if_expression.glo
+            \\// Does not compile
+            \\main :: () {
+            \\    x := #if OUT.os == .Linux 1 else 2;
+            \\}
+    );
+    code_block(
+        47,
+        "text",
+        #string
+            \\error: unexpected directive 'if'
+            \\  --> if_expression.glo:4:10
+    );
+    code_block(
+        48,
+        "glosso",
+        #string
+            \\// if_in_struct.glo
+            \\// Does not compile
+            \\Header :: struct {
+            \\    size: u32;
+            \\    #if OUT.os == .Windows {
+            \\        handle: u64;
+            \\    }
+            \\}
+            \\
+            \\main :: () {}
+    );
+    code_block(
+        49,
+        "text",
+        #string
+            \\error: unexpected token '#if'
+            \\  --> if_in_struct.glo:5:5
+    );
+    subheading(50, "`#if` on `EXEC`");
+    paragraph(
+        51,
+        #string,oneline
+            \\An `#if` whose condition reads `EXEC`, directly or through the constants and
+            \\procedures it uses, differs in two ways. First, each of its branches is a block of
+            \\its own, so declarations and `defer`s in a branch end with it:
+    );
+    code_block(
+        52,
+        "glosso",
+        #string
+            \\// exec_scope.glo
+            \\// Does not compile
+            \\#import "Io";
+            \\
+            \\main :: () {
+            \\    #if EXEC.os == .Linux {
+            \\        name := "Linux";
+            \\    } else {
+            \\        name := "another system";
+            \\    }
+            \\    print("{}\n", name);
+            \\}
+    );
+    code_block(
+        53,
+        "text",
+        #string
+            \\error: unbound 'name'
+            \\  --> exec_scope.glo:11:19
+    );
+    paragraph(
+        54,
+        #string,oneline
+            \\Second, when the build machine and the target differ, the procedure is checked for
+            \\both machines, so the branch that each of them selects must compile: one is compiled
+            \\into the program, the other runs in compile-time code.
+    );
+    code_block(
+        55,
+        "glosso",
+        #string
+            \\// separator.glo
+            \\#import "Io";
+            \\
+            \\path_separator :: () -> str {
+            \\    #if EXEC.os == .Windows {
+            \\        return windows_separator;
+            \\    } else {
+            \\        return "/";
+            \\    }
+            \\}
+            \\
+            \\main :: () {
+            \\    print("{}\n", path_separator());
+            \\}
+    );
+    code_block(
+        56,
+        "text",
+        #string
+            \\/
+    );
+    paragraph(
+        57,
+        #string,oneline
+            \\Built on Linux for Linux, only the second branch is checked. Built for Windows, the
+            \\program needs the first branch and compile-time code the second, and the missing
+            \\name is reported:
+    );
+    code_block(
+        58,
+        "text",
+        #string
+            \\$ glosso compile --target x86_64-windows-gnu separator.glo
+            \\glosso: compile separator.glo (target=x86_64-w64-windows-gnu)
+            \\error: unbound 'windows_separator'
+            \\  --> separator.glo:6:16
+    );
+    paragraph(
+        59,
+        #string,oneline
+            \\The standard library uses this form for code that must work both in programs and at
+            \\compile time. `run_command` in `Process/Run` refuses to start a process with
+            \\`#if EXEC.os == Target_OS.Wasm`: a WebAssembly program cannot start one, while
+            \\compile-time code that builds such a program runs on the build machine and can.
+    );
+    subheading(60, "Static switches");
+    paragraph(
+        61,
+        #string,oneline
+            \\`#if subject == { case ...; }` is a static switch: the compiler keeps the first arm
+            \\whose label equals the subject and drops the others. Labels are compile-time values
+            \\compared with `==`, such as types, numbers and enum members; patterns, ranges and
+            \\captures are not allowed. `case A, B;` matches either value, `else;` matches when no
+            \\label does, and `#falling;` at the end of an arm continues into the next arm. Without
+            \\a match and without `else`, nothing is kept; the compiler does not require the arms
+            \\to cover every value. A static switch on a type parameter, like `describe` below,
+            \\needs `Reflect(T)` as any `#if` on it does (see the section "`#if` in generic code"
+            \\of "Conditional Compilation: `#if`, `#assert`, and `#compile_error`", below).
+    );
+    code_block(
+        62,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\
+            \\describe :: (value: $T) where Reflect(T) {
+            \\    #if T == {
+            \\    case s8, s16, s32, s64;
+            \\        print("signed integer {}\n", value);
+            \\    case str;
+            \\        print("text \"{}\"\n", value);
+            \\    else;
+            \\        print("something else\n");
+            \\    }
+            \\}
+            \\
+            \\LEVEL :: 2;
+            \\
+            \\main :: () {
+            \\    describe(cast(s16) -4);
+            \\    describe("hi");
+            \\    describe(true);
+            \\    #if LEVEL == {
+            \\    case 1;
+            \\        print("one ");
+            \\        #falling;
+            \\    case 2;
+            \\        print("two ");
+            \\        #falling;
+            \\    case 3;
+            \\        print("three\n");
+            \\    }
+            \\    #if LEVEL == {
+            \\    case 7; print("seven\n");
+            \\    }
+            \\}
+    );
+    code_block(
+        63,
+        "text",
+        #string
+            \\signed integer -4
+            \\text "hi"
+            \\something else
+            \\two three
+    );
+    code_block(
+        64,
+        "glosso",
+        #string
+            \\// range_label.glo
+            \\// Does not compile
+            \\LEVEL :: 2;
+            \\
+            \\main :: () {
+            \\    #if LEVEL == {
+            \\    case 1..3;
+            \\    }
+            \\}
+    );
+    code_block(
+        65,
+        "text",
+        #string
+            \\error: got Range(ssize), expected comptime_int
+            \\  --> range_label.glo:7:11
+    );
+    paragraph(
+        66,
+        #string,oneline
+            \\A static switch is a statement of a procedure body; at the top level of a file it is
+            \\a syntax error (`unexpected token '=='`).
+    );
+    subheading(67, "`#if` at the top level");
+    paragraph(
+        68,
+        #string,oneline
+            \\At the top level of a file, `#if` chooses declarations. Every branch is a block in
+            \\braces, and `else` and `else #if` work as in a body. A branch may hold any top-level
+            \\declaration: procedures, types, constants, globals, `#import` and `#export`,
+            \\`#insert`, build steps, and visibility regions, which end at the branch's closing
+            \\brace ("Visibility and Units"). The condition may use constants declared anywhere in
+            \\the module, before or after the `#if`, even inside another `#if`.
+    );
+    code_block(
+        69,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\
+            \\#if OUT.os == .Windows {
+            \\    Handle :: struct { raw: u64; }
+            \\    describe_handle :: (h: Handle) -> str { return "a Windows HANDLE"; }
+            \\} else {
+            \\    Handle :: struct { fd: s32; }
+            \\    describe_handle :: (h: Handle) -> str { return "a file descriptor"; }
+            \\}
+            \\
+            \\#if USE_COLOR {
+            \\    #import "Terminal";
+            \\}
+            \\
+            \\USE_COLOR :: false;
+            \\
+            \\main :: () {
+            \\    h: Handle;
+            \\    print("{} {}\n", describe_handle(h), h.fd);
+            \\}
+    );
+    code_block(
+        70,
+        "text",
+        #string
+            \\a file descriptor 0
+    );
+    paragraph(
+        71,
+        #string,oneline
+            \\Only the declarations of the selected branches exist: `h.fd` compiles on Linux
+            \\because that `Handle` has an `fd` field. A dropped branch may import a module that
+            \\does not exist. The braces are required, and the condition must be a compile-time
+            \\`bool`:
+    );
+    code_block(
+        72,
+        "glosso",
+        #string
+            \\// no_braces.glo
+            \\// Does not compile
+            \\#if OUT.os == .Linux X :: 1;
+            \\
+            \\main :: () {}
+    );
+    code_block(
+        73,
+        "text",
+        #string
+            \\error: unexpected token 'X'
+            \\  --> no_braces.glo:3:22
+    );
+    code_block(
+        74,
+        "glosso",
+        #string
+            \\// module_not_bool.glo
+            \\// Does not compile
+            \\#if 1 {
+            \\    X :: 1;
+            \\}
+            \\
+            \\main :: () {}
+    );
+    code_block(
+        75,
+        "text",
+        #string
+            \\error: module #if condition must be a compile-time bool
+            \\  --> module_not_bool.glo:3:5
+    );
+    subheading(76, "`#if` in generic code");
+    paragraph(
+        77,
+        #string,oneline
+            \\A generic procedure is checked once, at its definition, against what its `where`
+            \\clause promises ("Checking Generic Bodies"). An `#if` in its body whose condition
+            \\names a type parameter `T` asks a question about `T` that the clause must allow: the
+            \\procedure needs `Reflect(T)` in its `where` clause. `size_of(T)` and `type_name(T)`
+            \\answer for every type and need no `Reflect(T)`.
+    );
+    code_block(
+        78,
+        "glosso",
+        #string
+            \\// no_reflect.glo
+            \\// Does not compile
+            \\#import "Meta";
+            \\
+            \\kind :: (value: $T) -> str {
+            \\    #if Is_Integer(T) return "integer";
+            \\    else return "other";
+            \\}
+            \\
+            \\main :: () {}
+    );
+    code_block(
+        79,
+        "text",
+        #string
+            \\error: this '#if' reflects on T: add Reflect(T) to the 'where' clause
+            \\  --> no_reflect.glo:6:9
+            \\note: this generic body is checked once, at its definition, against what its 'where' clause promises
+            \\  --> no_reflect.glo:5:1
+    );
+    paragraph(
+        80,
+        #string,oneline
+            \\In a branch of `#if T == X`, the body sees `T` as `X`, so the branch may use what `X`
+            \\offers; `#if T != X` gives the same knowledge to its `else` branch.
+    );
+    code_block(
+        81,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\#import "Meta";
+            \\
+            \\doubled_or_zero :: (value: $T) -> s64 where Reflect(T) {
+            \\    #if T == s64 return value * 2;     // value is an s64 here
+            \\    else return 0;
+            \\}
+            \\
+            \\width :: (value: $T) -> str {
+            \\    #if size_of(T) == 8 return "eight bytes";
+            \\    else return "not eight bytes";
+            \\}
+            \\
+            \\main :: () {
+            \\    print("{} {}\n", doubled_or_zero(cast(s64) 21), doubled_or_zero("x"));
+            \\    print("{} {}\n", width(cast(s64) 1), width(true));
+            \\}
+    );
+    code_block(
+        82,
+        "text",
+        #string
+            \\42 0
+            \\eight bytes not eight bytes
+    );
+    subheading(83, "Testing for an instance");
+    paragraph(
+        84,
+        #string,oneline
+            \\A typeclass applied to types, `Show(T)` or `Eq(s64)`, is a compile-time `bool` that
+            \\says whether an instance exists ("Instance Resolution"). It is how code asks whether
+            \\a type has a capability. In a generic body, such a test on a type parameter needs
+            \\`Reflect(T)` like any other `#if` on it.
+    );
+    code_block(
+        85,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\
+            \\Point :: struct { x: s64; y: s64; }
+            \\Named :: struct #derive(Show) { name: str; }
+            \\
+            \\show_or_note :: (value: $T) where Reflect(T) {
+            \\    #if Show(T) print("{}\n", value);
+            \\    else print("(a value without Show)\n");
+            \\}
+            \\
+            \\main :: () {
+            \\    #if Show(Named) print("Named has Show\n");
+            \\    #if !Show(Point) print("Point has no Show\n");
+            \\    show_or_note(Named.{ "box" });
+            \\    show_or_note(Point.{ 1, 2 });
+            \\    print("{} {}\n", Eq(s64), Eq(f64));
+            \\}
+    );
+    code_block(
+        86,
+        "text",
+        #string
+            \\Named has Show
+            \\Point has no Show
+            \\{box}
+            \\(a value without Show)
+            \\true false
+    );
+    paragraph(
+        87,
+        #string,oneline
+            \\An anonymous requirement cannot be such a test; it has to be put in a class
+            \\("Requirements and Structural Classes"):
+    );
+    code_block(
+        88,
+        "glosso",
+        #string
+            \\// require_test.glo
+            \\// Does not compile
+            \\Point :: struct { x: s64; }
+            \\
+            \\main :: () {
+            \\    #if #require(p: Point) { p.x; } { }
+            \\}
+    );
+    code_block(
+        89,
+        "text",
+        #string
+            \\error: an anonymous '#require' cannot be a constraint or a query: a requirement is met only through an instance, and this one has no class to give an instance of; put it in a class (`C :: typeclass (T: type) { #require(x: T) { ... } }`) and give the types instances
+            \\  --> require_test.glo:6:9
+    );
+    subheading(90, "`#assert`");
+    paragraph(
+        91,
+        #string,oneline
+            \\`#assert condition;` and `#assert condition, message;` state that a `bool` is true.
+            \\When the compiler knows the condition, it decides the assertion while compiling and
+            \\leaves no code behind: a false one is a compile error. Otherwise the assertion is a
+            \\run-time check, kept at every optimization level, that prints its location and
+            \\message on standard error and stops the program with status 134.
+    );
+    code_block(
+        92,
+        "glosso",
+        #string
+            \\// halve.glo
+            \\// Exit: 134
+            \\#import "Io";
+            \\#import "Meta";
+            \\
+            \\Header :: struct { tag: u32; length: u32; }
+            \\
+            \\halve :: (count: s64) -> s64 {
+            \\    #assert size_of(Header) == 8, "Header must stay 8 bytes";   // while compiling
+            \\    #assert count >= 0, "count must not be negative";             // at run time
+            \\    return count / 2;
+            \\}
+            \\
+            \\main :: () {
+            \\    print("{}\n", halve(10));
+            \\    print("{}\n", halve(-4));
+            \\}
+    );
+    code_block(
+        93,
+        "text",
+        #string
+            \\5
+    );
+    code_block(
+        94,
+        "text",
+        #string
+            \\$ glosso compile halve.glo
+            \\glosso: compile halve.glo (target=x86_64-pc-linux-gnu)
+            \\glosso: link halve (target=x86_64-pc-linux-gnu, -O1)
+            \\glosso: done halve  (backend=exe, target=x86_64-pc-linux-gnu, -O1)
+            \\$ ./halve
+            \\5
+            \\project/halve.glo:10:5: assertion failed: count must not be negative
+            \\$ echo $?
+            \\134
+    );
+    paragraph(
+        95,
+        #string,oneline
+            \\A failure while compiling shows the message as the error; without a message the
+            \\error is `assertion failed`. The condition must be a `bool`:
+    );
+    code_block(
+        96,
+        "glosso",
+        #string
+            \\// layout.glo
+            \\// Does not compile
+            \\#import "Meta";
+            \\
+            \\Header :: struct { tag: u32; length: u64; }
+            \\
+            \\main :: () {
+            \\    #assert size_of(Header) == 8, "Header must stay 8 bytes";
+            \\    #assert OUT.os == .Windows;
+            \\    #assert 5;
+            \\}
+    );
+    code_block(
+        97,
+        "text",
+        #string
+            \\error: assertion failed: Header must stay 8 bytes
+            \\  --> layout.glo:8:5
+    );
+    paragraph(
+        98,
+        #string,oneline
+            \\The compiler stops at the first failed assertion. Alone, the other two lines would
+            \\give `error: assertion failed` and `error: got ssize, expected bool`.
+    );
+    paragraph(
+        99,
+        #string,oneline
+            \\`#assert #comptime condition` requires the condition to be decided while compiling,
+            \\so it can never become a run-time check. In a generic procedure it is decided for
+            \\each instance, and a failure names the call that created the instance:
+    );
+    code_block(
+        100,
+        "glosso",
+        #string
+            \\// must_be_known.glo
+            \\// Does not compile
+            \\halve :: (count: s64) -> s64 {
+            \\    #assert #comptime count >= 0;
+            \\    return count / 2;
+            \\}
+            \\
+            \\main :: () {}
+    );
+    code_block(
+        101,
+        "text",
+        #string
+            \\error: #assert #comptime condition is not compile-time evaluable
+            \\  --> must_be_known.glo:4:5
+            \\note: unknown const count
+            \\  --> must_be_known.glo:4:23
+    );
+    code_block(
+        102,
+        "glosso",
+        #string
+            \\// small_values.glo
+            \\// Does not compile
+            \\#import "Meta";
+            \\
+            \\store_inline :: (value: $T) -> T {
+            \\    #assert #comptime size_of(T) <= 8, "store_inline takes values of at most 8 bytes";
+            \\    return value;
+            \\}
+            \\
+            \\Big :: struct { a: s64; b: s64; }
+            \\
+            \\main :: () {
+            \\    x := store_inline(cast(s32) 5);
+            \\    y := store_inline(Big.{ 1, 2 });
+            \\}
+    );
+    code_block(
+        103,
+        "text",
+        #string
+            \\error: assertion failed: store_inline takes values of at most 8 bytes
+            \\  --> small_values.glo:6:5
+            \\note: in instantiation of 'store_inline'
+            \\  --> small_values.glo:14:10
+    );
+    paragraph(
+        104,
+        #string,oneline
+            \\The message is a compile-time `str`. It may be computed, with `tprint` for example,
+            \\but only from compile-time values, because it is computed while compiling even for a
+            \\run-time check:
+    );
+    code_block(
+        105,
+        "glosso",
+        #string
+            \\// computed_message.glo
+            \\// Does not compile
+            \\#import "Format";
+            \\
+            \\LIMIT :: 10;
+            \\SIZE :: 12;
+            \\
+            \\main :: () {
+            \\    #assert SIZE <= LIMIT, tprint("SIZE is {}, more than LIMIT ({})", SIZE, LIMIT);
+            \\}
+    );
+    code_block(
+        106,
+        "text",
+        #string
+            \\error: assertion failed: SIZE is 12, more than LIMIT (10)
+            \\  --> computed_message.glo:9:5
+    );
+    code_block(
+        107,
+        "glosso",
+        #string
+            \\// runtime_message.glo
+            \\// Does not compile
+            \\#import "Format";
+            \\
+            \\check :: (count: s64) {
+            \\    #assert count >= 0, tprint("count is {}", count);
+            \\}
+            \\
+            \\main :: () {}
+    );
+    code_block(
+        108,
+        "text",
+        #string
+            \\error: #assert message must be a compile-time string
+            \\  --> runtime_message.glo:6:25
+            \\note: it is evaluated at compile time, so it cannot read the run-time value 'count'
+            \\note: compile-time evaluation stopped here: unbound 'count'
+            \\  --> runtime_message.glo:6:47
+    );
+    paragraph(
+        109,
+        #string,oneline
+            \\In compile-time code, an assertion whose condition depends on values computed there
+            \\is checked when that code runs. A failure in a build step stops the build with the
+            \\same message and status as in a program:
+    );
+    code_block(
+        110,
+        "glosso",
+        #string
+            \\// mode.glo
+            \\#import "Io";
+            \\
+            \\#comptime {
+            \\    args := get_cmdline_args();
+            \\    mode := "debug";
+            \\    if args.count > 0 mode = args[0];
+            \\    #assert mode == "debug" || mode == "release", "the build mode is debug or release";
+            \\    print("building in {} mode\n", mode);
+            \\}
+            \\
+            \\main :: () {}
+    );
+    code_block(
+        111,
+        "text",
+        #string
+            \\$ glosso compile mode.glo -- fast
+            \\glosso: compile mode.glo (target=x86_64-pc-linux-gnu)
+            \\project/mode.glo:8:5: assertion failed: the build mode is debug or release
+            \\glosso: #comptime exited with status 134
+            \\$ glosso compile mode.glo -- release
+            \\glosso: compile mode.glo (target=x86_64-pc-linux-gnu)
+            \\building in release mode
+            \\glosso: link mode (target=x86_64-pc-linux-gnu, -O1)
+            \\glosso: done mode  (backend=exe, target=x86_64-pc-linux-gnu, -O1)
+    );
+    subheading(112, "`#compile_error`");
+    paragraph(
+        113,
+        #string,oneline
+            \\`#compile_error message;` is an error whenever the compiler checks the statement. The
+            \\message is a compile-time `str`, which may be computed. A run-time `if` around it does
+            \\not hide it, because both branches of an `if` are checked; only an `#if` can drop it.
+            \\In a generic procedure, it is reported for each instance whose body keeps it, with a
+            \\note at the call that created the instance:
+    );
+    code_block(
+        114,
+        "glosso",
+        #string
+            \\// half.glo
+            \\// Does not compile
+            \\#import "Io";
+            \\#import "Format";
+            \\#import "Meta";
+            \\
+            \\checked_half :: (value: $T) -> T where Reflect(T) {
+            \\    #if !Is_Integer(T) {
+            \\        #compile_error tprint("checked_half needs an integer type, not {}", type_name(T));
+            \\    } else {
+            \\        return value / 2;
+            \\    }
+            \\}
+            \\
+            \\main :: () {
+            \\    print("{}\n", checked_half(9));
+            \\    print("{}\n", checked_half(2.5));
+            \\}
+    );
+    code_block(
+        115,
+        "text",
+        #string
+            \\error: checked_half needs an integer type, not f64
+            \\  --> half.glo:9:9
+            \\note: in instantiation of 'checked_half'
+            \\  --> half.glo:17:19
+    );
+    paragraph(
+        116,
+        #string,oneline
+            \\A procedure that is not generic is checked whether or not anything calls it, so a
+            \\`#compile_error` in its body always stops the build. A generic procedure that is
+            \\never instantiated reports nothing. The message must be a string:
+    );
+    code_block(
+        117,
+        "glosso",
+        #string
+            \\// not_text.glo
+            \\// Does not compile
+            \\main :: () {
+            \\    #compile_error 42;
+            \\}
+    );
+    code_block(
+        118,
+        "text",
+        #string
+            \\error: #compile_error expects a compile-time string, got 42
+            \\  --> not_text.glo:4:5
+    );
+    paragraph(
+        119,
+        #string,oneline
+            \\The standard library uses `#compile_error` to report mistakes in calls that only the
+            \\library can recognize. A wrong format string is one; the note says where the library
+            \\raised the error:
+    );
+    code_block(
+        120,
+        "glosso",
+        #string
+            \\// brace.glo
+            \\// Does not compile
+            \\#import "Io";
+            \\
+            \\main :: () {
+            \\    print("}\n");
+            \\}
+    );
+    code_block(
+        121,
+        "text",
+        #string
+            \\error: unmatched '}' in format string; use '}}' for a literal brace
+            \\  --> brace.glo:6:5
+            \\note: raised here, in standard library code, during instantiation of 'print'
+            \\  --> std/Format.glo:485:13
+    );
+    subheading(122, "Where `#assert` and `#compile_error` can stand");
+    paragraph(
+        123,
+        #string,oneline
+            \\Both are statements. They stand in procedure and macro bodies, in `#if` branches
+            \\inside those bodies, and in `#comptime` blocks, a top-level build step included. To
+            \\refuse a target, put the test in a build step:
+    );
+    code_block(
+        124,
+        "glosso",
+        #string
+            \\// unix_only.glo
+            \\#comptime {
+            \\    #if OUT.os == .Windows {
+            \\        #compile_error "unix_only.glo does not support Windows";
+            \\    }
+            \\}
+            \\
+            \\main :: () {}
+    );
+    code_block(
+        125,
+        "text",
+        #string
+            \\$ glosso compile --target x86_64-windows-gnu unix_only.glo
+            \\glosso: compile unix_only.glo (target=x86_64-w64-windows-gnu)
+            \\error: unix_only.glo does not support Windows
+            \\  --> unix_only.glo:4:9
+    );
+    subheading(126, "Source locations");
+    paragraph(
+        127,
+        #string,oneline
+            \\`#source_location` is a compile-time value of the Prelude type `Source_Location`,
+            \\a struct with the fields `filename: str`, `line: ssize` and `column: ssize`, that
+            \\describes where the directive itself is written. As the default value of a
+            \\parameter, `#caller_location` instead describes the call that left the argument out
+            \\("Parameter Modifiers"); anywhere else it is an error. `Source_Location` has `Show`
+            \\(printing `filename:line:column`), `Clone`, `PartialEq` and `Eq` instances.
+    );
+    code_block(
+        128,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\
+            \\expect :: (ok: bool, what: str, at: Source_Location = #caller_location) {
+            \\    if !ok print("line {}, column {}: expected {}\n", at.line, at.column, what);
+            \\}
+            \\
+            \\here :: () -> Source_Location {
+            \\    return #source_location;
+            \\}
+            \\
+            \\main :: () {
+            \\    expect(1 + 1 == 2, "arithmetic");
+            \\    expect(3 > 4, "ordering");
+            \\    spot := #source_location;
+            \\    print("line {} column {}\n", spot.line, spot.column);
+            \\    print("{}\n", here().line);
+            \\}
+    );
+    code_block(
+        129,
+        "text",
+        #string
+            \\line 13, column 5: expected ordering
+            \\line 14 column 13
+            \\8
+    );
+    code_block(
+        130,
+        "glosso",
+        #string
+            \\// misplaced.glo
+            \\// Does not compile
+            \\main :: () {
+            \\    at := #caller_location;
+            \\}
+    );
+    code_block(
+        131,
+        "text",
+        #string
+            \\error: #caller_location must be a complete parameter default
+            \\  --> misplaced.glo:4:11
+    );
+}
+
+render_section_101 :: () {
+    paragraph(
+        0,
+        #string,oneline
+            \\This chapter describes types as compile-time values and the reflection procedures of
+            \\the `Meta` module: the values that exist only while compiling, questions about a
+            \\whole type, the classification predicates `Is_*`, the fields, enum members and union
+            \\variants of a type, reaching a field from its name, generating declarations, and the
+            \\type information that `any` carries at run time. It assumes "Compile-Time
+            \\Evaluation"; `#inline for`, which most examples use to walk the parts of a type, is
+            \\described in "Loops".
+    );
+    subheading(1, "The `Meta` module");
+    paragraph(
+        2,
+        #string,oneline
+            \\The reflection procedures live in the standard module `Meta`, which a file has to
+            \\import; the typeclass `Reflect` is in the Prelude. An import list may name only the
+            \\procedures a file uses ("Modules, Imports, and the Prelude").
+    );
+    code_block(
+        3,
+        "glosso",
+        #string
+            \\// no_meta.glo
+            \\// Does not compile
+            \\#import "Io";
+            \\
+            \\main :: () {
+            \\    print("{}\n", size_of(s64));
+            \\}
+    );
+    code_block(
+        4,
+        "text",
+        #string
+            \\error: unknown function size_of
+            \\  --> no_meta.glo:6:19
+            \\note: 'size_of' is not available through this module's imports; import its module directly, or include it in the import selector
+    );
+    code_block(
+        5,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\#import "Meta" { size_of, type_name };
+            \\
+            \\main :: () {
+            \\    print("{} {}\n", size_of(s64), type_name(?*s64));
+            \\}
+    );
+    code_block(
+        6,
+        "text",
+        #string
+            \\8 ?*s64
+    );
+    subheading(7, "Types are values");
+    paragraph(
+        8,
+        #string,oneline
+            \\A type is a value of type `type`, and it exists only while compiling. A program binds
+            \\a type to a name with `::`, receives one in a parameter `T: type`,
+            \\`#comptime T: type` or `$T`, returns one from a procedure, compares types with `==`
+            \\and `!=`, and prints a type by its name. A name bound to a type with `::` is another
+            \\name for the same type; `distinct` makes a new type ("Nominal Types with
+            \\`distinct`").
+    );
+    code_block(
+        9,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\#import "Meta";
+            \\
+            \\Vec2 :: struct { x: f32; y: f32; }
+            \\Index :: u32;               // another name for u32
+            \\Meters :: distinct f64;     // a new type
+            \\
+            \\main :: () {
+            \\    print("{} {} {}\n", Index, size_of(Index), type_kind(Index));
+            \\    print("{} {} {}\n", Index == u32, Meters == f64, ssize == s64);
+            \\    print("{} {}\n", Vec2, Meters);
+            \\    T :: type_of(Vec2.{ 1, 2 }.x * 2);
+            \\    print("{}\n", T);
+            \\}
+    );
+    code_block(
+        10,
+        "text",
+        #string
+            \\u32 4 Integer
+            \\true false false
+            \\Vec2 Meters
+            \\f32
+    );
+    paragraph(
+        11,
+        #string,oneline
+            \\`ssize` and `s64` are different types even where they have the same size. A
+            \\variable of type `type` can be declared, but nothing can read it, because every use
+            \\of a type needs a compile-time value:
+    );
+    code_block(
+        12,
+        "glosso",
+        #string
+            \\// type_variable.glo
+            \\// Does not compile
+            \\#import "Io";
+            \\
+            \\main :: () {
+            \\    t: type = s64;
+            \\    print("{}\n", t);
+            \\}
+    );
+    code_block(
+        13,
+        "text",
+        #string
+            \\error: 't' is not a compile-time constant
+            \\  --> type_variable.glo:7:19
+    );
+    paragraph(
+        14,
+        #string,oneline
+            \\Most type spellings are also expressions: `?*s64`, `[]u8`, `[4]s32`, `str!s64`. A
+            \\tuple type and a procedure type are not; name the first with `type_of` of a value
+            \\and the second with a `#fn_ptr` declaration ("Function Types, `#fn_ptr`, and
+            \\Lambdas").
+    );
+    code_block(
+        15,
+        "glosso",
+        #string
+            \\// tuple_type.glo
+            \\// Does not compile
+            \\#import "Meta";
+            \\
+            \\main :: () {
+            \\    name := type_name((s64, str));
+            \\}
+    );
+    code_block(
+        16,
+        "text",
+        #string
+            \\error: unexpected token ','
+            \\  --> tuple_type.glo:6:27
+    );
+    paragraph(
+        17,
+        #string,oneline
+            \\In a procedure that runs at compile time, an ordinary switch can compare a `type`
+            \\with types. No list of cases covers every type, so the switch needs `else` or
+            \\`#partial` ("Switches"):
+    );
+    code_block(
+        18,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\
+            \\signedness :: (T: type) -> str {
+            \\    if #partial T == {
+            \\    case s8, s16, s32, s64; return "signed";
+            \\    case u8, u16, u32, u64; return "unsigned";
+            \\    }
+            \\    return "not an integer";
+            \\}
+            \\
+            \\main :: () {
+            \\    print("{} {} {}\n", signedness(s16), signedness(u64), signedness(f32));
+            \\}
+    );
+    code_block(
+        19,
+        "text",
+        #string
+            \\signed unsigned not an integer
+    );
+    subheading(20, "Values that exist only while compiling");
+    paragraph(
+        21,
+        #string,oneline
+            \\`type` is one of several types whose values the compiler uses but no program can
+            \\store. A declaration of such a value is written with `::`, and its type may be stated
+            \\between two colons, `Name : Type : value`, like the type of any constant.
+    );
+    table_header(22, "Type   —   Its values   —   Declared as");
+    table_row(23, "`type`   |   types   |   `Pair : type : struct { first: s64; second: s64; };`");
+    table_row(24, "`Code`   |   quotes made with `#code`   |   `BUMP : Code : #code count += 1;`");
+    table_row(25, "`Pattern`   |   patterns made with `#pattern`   |   `ROUND : Pattern : #pattern .Circle(r);`");
+    table_row(26, "`Namespace`   |   module aliases   |   `IO : Namespace : #import \"Io\";`");
+    table_row(27, "`Library`   |   libraries named with `#library`   |   `libc : Library : #library,system \"c\";`");
+    table_row(
+        28,
+        "`Typeclass(type, ...)`, one `type` per class parameter   |   typeclasses   |   `Sized : Typeclass(type) : typeclass(T: type) { ... }`"
+    );
+    table_row(29, "`Macro(signature)`   |   macros   |   `twice : Macro((s64) -> void) : (n: s64) #expand { ... }`");
+    table_row(
+        30,
+        "`comptime_int`, `comptime_float`   |   the exact numbers of untyped literals and constants   |   `#comptime n: comptime_int` (a parameter)"
+    );
+    code_block(
+        31,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\
+            \\Pair : type : struct { first: s64; second: s64; }
+            \\BUMP : Code : #code count += 1;
+            \\ROUND : Pattern : #pattern .Circle(r);
+            \\IO : Namespace : #import "Io";
+            \\libc : Library : #library,system "c";
+            \\Sized : Typeclass(type) : typeclass(T: type) {
+            \\    bytes :: (x: T) -> s64;
+            \\}
+            \\twice : Macro((s64) -> void) : (n: s64) #expand {
+            \\    print("{} {}\n", n, n);
+            \\}
+            \\Shape :: union { Circle: f64; Square: f64; }
+            \\
+            \\main :: () {
+            \\    count := 0;
+            \\    #insert BUMP;
+            \\    s: Shape = .Circle(0.5);
+            \\    if #pattern #insert ROUND = s IO.print("{} {}\n", count, r);
+            \\    twice(7);
+            \\    p: Pair = .{ 1, 2 };
+            \\    print("{}\n", p.first + p.second);
+            \\}
+    );
+    code_block(
+        32,
+        "text",
+        #string
+            \\1 0.5
+            \\7 7
+            \\3
+    );
+    paragraph(
+        33,
+        #string,oneline
+            \\A `Code` or `Pattern` value cannot be put in a variable or a field:
+    );
+    code_block(
+        34,
+        "glosso",
+        #string
+            \\// code_local.glo
+            \\// Does not compile
+            \\main :: () {
+            \\    count := 0;
+            \\    step := #code count += 1;
+            \\}
+    );
+    code_block(
+        35,
+        "text",
+        #string
+            \\error: a 'Code' value is compile-time only; bind it with '::' rather than ':='
+            \\  --> code_local.glo:5:5
+    );
+    code_block(
+        36,
+        "glosso",
+        #string
+            \\// code_field.glo
+            \\// Does not compile
+            \\Job :: struct {
+            \\    name: str;
+            \\    body: Code;
+            \\}
+            \\
+            \\main :: () {}
+    );
+    code_block(
+        37,
+        "text",
+        #string
+            \\error: field 'body' has the compile-time-only type 'Code', which has no storage
+            \\  --> code_field.glo:3:1
+    );
+    paragraph(
+        38,
+        #string,oneline
+            \\A `#comptime` parameter of type `Typeclass(type)` receives a class. Applied to a type
+            \\it answers whether an instance exists, and it may bound a variadic parameter
+            \\(`...C`), as a class name does ("Classes over Constructors and Classes as Values").
+    );
+    code_block(
+        39,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\
+            \\has :: (#comptime C: Typeclass(type), T: type) -> bool {
+            \\    return C(T);
+            \\}
+            \\
+            \\count_all :: (#comptime C: Typeclass(type), values: ...C) -> s64 {
+            \\    return values.count;
+            \\}
+            \\
+            \\main :: () {
+            \\    print("{} {}\n", has(Show, s64), has(Eq, f64));
+            \\    print("{}\n", count_all(Show, 1, "a", 2.5));
+            \\}
+    );
+    code_block(
+        40,
+        "text",
+        #string
+            \\true false
+            \\3
+    );
+    paragraph(
+        41,
+        #string,oneline
+            \\The names of the built-in types, these among them, cannot be reused by a public
+            \\declaration, which every importing module would see. A private declaration may reuse
+            \\one inside its own module.
+    );
+    code_block(
+        42,
+        "glosso",
+        #string
+            \\// public_builtin_name.glo
+            \\// Does not compile
+            \\#enable(public);
+            \\Code :: struct { text: str; }
+            \\
+            \\main :: () {}
+    );
+    code_block(
+        43,
+        "text",
+        #string
+            \\error: 'Code' is a builtin type name; a public declaration cannot reuse it
+            \\  --> public_builtin_name.glo:4:1
+            \\help: a public name is shared with every module, where it would hide the builtin type; declare it in a private or #enable(public,unit) region to keep it out of other modules, or rename it
+    );
+    subheading(44, "Questions about a whole type");
+    table_header(45, "Procedure   —   Answer");
+    table_row(
+        46,
+        "`type_of(expr)`   |   The static type of `expr`. The expression is checked but never evaluated; for an `any` the answer is `any`, not the type inside it."
+    );
+    table_row(
+        47,
+        "`type_name(T)`   |   The source spelling of `T` as a `str`: `?*const s64`, `str!s64`, `(s64, str)`, `[]const Vec2`, `Box(s32)`. A `distinct` type has its own name."
+    );
+    table_row(
+        48,
+        "`size_of(T)`   |   The size in bytes, tail padding included, as an `ssize`, for the target being built."
+    );
+    table_row(49, "`type_kind(T)`   |   The `Type_Info_Tag` that classifies `T` (table below).");
+    table_row(
+        50,
+        "`type_info(T)`   |   A `Type_Info` record: `tag`, `name`, `size`, `alignment`, and `shower`, the procedure that formats a value of `T`."
+    );
+    table_row(51, "`array_element_type(T)`   |   The element type of `[N]E`, `[]E` or `[..]E`.");
+    code_block(
+        52,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\#import "Meta";
+            \\
+            \\Box :: struct(T: type) { value: T; }
+            \\Vec2 :: struct { x: f32; y: f32; }
+            \\
+            \\calls := 0;
+            \\next :: () -> s64 {
+            \\    calls += 1;
+            \\    return calls;
+            \\}
+            \\
+            \\pair :: () -> (s64, str) { return .(1, "one"); }
+            \\Pair_Of :: type_of(pair());
+            \\
+            \\main :: () {
+            \\    N :: type_of(next() + 1);
+            \\    print("{} calls={}\n", type_name(N), calls);
+            \\    print("{} | {} | {}\n", type_name(?*const s64), type_name(str!s64), type_name([]const Vec2));
+            \\    print("{} | {} | {}\n", type_name(Box(s32)), type_name(Simd(f32, 4)), type_name(Pair_Of));
+            \\    info := type_info(Vec2);
+            \\    print("{} {} {} {}\n", info.name, info.size, info.alignment, info.tag);
+            \\    print("{} {}\n", type_kind(type), type_kind(any));
+            \\    E :: array_element_type([..]Vec2);
+            \\    print("{}\n", type_name(E));
+            \\}
+    );
+    code_block(
+        53,
+        "text",
+        #string
+            \\s64 calls=0
+            \\?*const s64 | str!s64 | []const Vec2
+            \\Box(s32) | Simd(f32, 4) | (s64, str)
+            \\Vec2 8 4 Struct
+            \\Type Any
+            \\Vec2
+    );
+    paragraph(
+        54,
+        #string,oneline
+            \\`next` was never called: `calls` is still 0. There is no `align_of`; the alignment is
+            \\`type_info(T).alignment`. A `Type_Info` is an ordinary value that the program may
+            \\keep:
+    );
+    code_block(
+        55,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\#import "Meta";
+            \\
+            \\main :: () {
+            \\    for t: .[type_info(u8), type_info(f80), type_info(s128), type_info(Simd(f32, 4))] {
+            \\        print("{} size {} alignment {}\n", t.name, t.size, t.alignment);
+            \\    }
+            \\}
+    );
+    code_block(
+        56,
+        "text",
+        #string
+            \\u8 size 1 alignment 1
+            \\f80 size 16 alignment 16
+            \\s128 size 16 alignment 16
+            \\Simd(f32, 4) size 16 alignment 16
+    );
+    paragraph(
+        57,
+        #string,oneline
+            \\Sizes and alignments are those of the target, also in compile-time code, which runs
+            \\on the build machine. This build step reports the size of a pointer:
+    );
+    code_block(
+        58,
+        "glosso",
+        #string
+            \\// sizes.glo
+            \\#import "Io";
+            \\#import "Meta";
+            \\
+            \\#comptime {
+            \\    print("{}: pointer {} bytes, ssize {} bytes\n", OUT.cpu, size_of(*u8), size_of(ssize));
+            \\}
+            \\
+            \\main :: () {}
+    );
+    code_block(
+        59,
+        "text",
+        #string
+            \\$ glosso compile sizes.glo
+            \\glosso: compile sizes.glo (target=x86_64-pc-linux-gnu)
+            \\X86_64: pointer 8 bytes, ssize 8 bytes
+            \\glosso: link sizes (target=x86_64-pc-linux-gnu, -O1)
+            \\glosso: done sizes  (backend=exe, target=x86_64-pc-linux-gnu, -O1)
+            \\$ glosso compile --target wasm32-wasi sizes.glo
+            \\glosso: compile sizes.glo (target=wasm32-unknown-wasi)
+            \\Wasm32: pointer 4 bytes, ssize 4 bytes
+            \\glosso: link sizes.wasm (target=wasm32-unknown-wasi, -O1)
+            \\glosso: done sizes.wasm  (backend=exe, target=wasm32-unknown-wasi, -O1)
+    );
+    paragraph(
+        60,
+        #string,oneline
+            \\A generic struct has no size until it has arguments:
+    );
+    code_block(
+        61,
+        "glosso",
+        #string
+            \\// generic_box.glo
+            \\// Does not compile
+            \\#import "Meta";
+            \\
+            \\Box :: struct(T: type) { value: T; }
+            \\
+            \\main :: () {
+            \\    info := type_info(Box);
+            \\}
+    );
+    code_block(
+        62,
+        "text",
+        #string
+            \\error: generic struct Box needs type arguments
+            \\  --> generic_box.glo:8:5
+    );
+    paragraph(
+        63,
+        #string,oneline
+            \\The members of `Type_Info_Tag` and their values, which are fixed because compiled
+            \\code stores them:
+    );
+    table_header(64, "Member   —   Value   —   Types");
+    table_row(65, "`Void`   |   0   |   `void`, and any type without a tag of its own");
+    table_row(66, "`Integer`   |   1   |   `s8` to `s128`, `u8` to `u128`, `ssize`, `usize`, integer literals");
+    table_row(67, "`Float`   |   2   |   `f16` to `f128`, float literals");
+    table_row(68, "`Bool`   |   3   |   `bool`");
+    table_row(69, "`String`   |   4   |   `str`");
+    table_row(70, "`Pointer`   |   5   |   `*T`, `[*]T`");
+    table_row(71, "`Array`   |   6   |   `[N]T`, `[]T`, `[..]T`");
+    table_row(72, "`Struct`   |   7   |   structs");
+    table_row(73, "`Enum`   |   8   |   enums");
+    table_row(74, "`Union`   |   9   |   unions, `?T` and `E!T` among them");
+    table_row(75, "`Procedure`   |   10   |   procedure and `#fn_ptr` types");
+    table_row(76, "`Tuple`   |   11   |   tuple types");
+    table_row(77, "`Type`   |   12   |   `type`");
+    table_row(78, "`Any`   |   13   |   `any`");
+    table_row(79, "`Label`   |   14   |   `label`");
+    table_row(80, "`Complex`   |   15   |   `c32` to `c256`");
+    table_row(81, "`Simd`   |   16   |   `Simd(T, N)`");
+    table_row(82, "`Matrix`   |   17   |   `Matrix(T, R, C)`");
+    table_row(83, "`Rune`   |   19   |   `rune`");
+    subheading(84, "Classifying a type: `Is_*`");
+    paragraph(
+        85,
+        #string,oneline
+            \\Each of these procedures takes a type and returns a `bool`. They are ordinary
+            \\procedures of `Meta`, computed while compiling, and they appear in `where` clauses
+            \\and `#if` conditions; the Prelude's operator instances are declared over them.
+    );
+    table_header(86, "Predicate   —   True for");
+    table_row(87, "`Is_Integer(T)`   |   the integer types and integer literals (not `rune`)");
+    table_row(88, "`Is_Float(T)`   |   the floating-point types and float literals");
+    table_row(89, "`Is_Numeric(T)`   |   integers and floating-point types; not complex types");
+    table_row(90, "`Is_Complex(T)`   |   `c32` to `c256`");
+    table_row(91, "`Is_Rune(T)`, `Is_Character(T)`   |   `rune`");
+    table_row(92, "`Is_Bool(T)`   |   `bool`");
+    table_row(93, "`Is_String(T)`   |   `str` (not `[]u8`)");
+    table_row(94, "`Is_Pointer(T)`   |   `*T` and `[*]T`");
+    table_row(95, "`Is_Procedure(T)`   |   procedure and `#fn_ptr` types");
+    table_row(96, "`Is_Addressable(T)`   |   pointers and procedure types");
+    table_row(97, "`Is_Enum(T)`, `Is_Struct(T)`, `Is_Union(T)`, `Is_Tuple(T)`   |   enums, structs, unions (`?T` and `E!T` included), tuples");
+    table_row(98, "`Is_Array(T)`   |   `[N]T`, `[]T` and `[..]T`; not `Simd` or `Matrix`");
+    table_row(99, "`Is_Simd(T)`, `Is_Matrix(T)`, `Is_Label(T)`   |   `Simd` vectors, `Matrix` values, `label`");
+    code_block(
+        100,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\#import "Meta";
+            \\
+            \\Meters :: distinct f64;
+            \\Color :: enum { Red; Green; }
+            \\Callback :: #fn_ptr(x: s64) -> s64;
+            \\
+            \\main :: () {
+            \\    print("{} {} {}\n", Is_Numeric(u8), Is_Numeric(rune), Is_Numeric(c64));
+            \\    print("{} {} {}\n", Is_Integer(rune), Is_Rune(rune), Is_Character(rune));
+            \\    print("{} {} {}\n", Is_Float(Meters), Is_Union(?s64), Is_Union(str!s64));
+            \\    print("{} {} {}\n", Is_String(str), Is_Array([]u8), Is_Array(Simd(f32, 4)));
+            \\    print("{} {} {}\n", Is_Pointer([*]u8), Is_Procedure(Callback), Is_Addressable(*s64));
+            \\    print("{} {} {}\n", Is_Enum(Color), Is_Struct(Color), Is_Tuple(type_of(.(1, 2))));
+            \\    print("{} {} {}\n", Is_Bool(bool), Is_Complex(c64), Is_Simd(Simd(f32, 4)));
+            \\    print("{} {}\n", Is_Matrix(Matrix(f32, 2, 2)), Is_Label(label));
+            \\}
+    );
+    code_block(
+        101,
+        "text",
+        #string
+            \\true false false
+            \\false true true
+            \\true true true
+            \\true true false
+            \\true true true
+            \\true false true
+            \\true true true
+            \\true true
+    );
+    subheading(102, "Fields, enum members, and union variants");
+    paragraph(
+        103,
+        #string,oneline
+            \\Three families of procedures walk the parts of a type by index, in declaration order.
+            \\A count is 0 for a type of the wrong kind; the indexed procedures need a type of the
+            \\right kind and an index below the count, both known while compiling. In a generic
+            \\procedure, these procedures, `type_info` and the `Is_*` predicates ask about a type
+            \\parameter `T` only under `Reflect(T)` in its `where` clause, as `#if` does (the
+            \\section "`#if` in generic code" of "Conditional Compilation: `#if`, `#assert`, and
+            \\`#compile_error`"); `size_of` and `type_name` need nothing.
+    );
+    table_header(104, "Procedure   —   Answer");
+    table_row(
+        105,
+        "`field_count(T)`, `field_name(T, i)`, `field_type(T, i)`   |   The number of fields of struct `T`, and the name (`str`) and type of field `i`. `#empty` fields are not counted."
+    );
+    table_row(
+        106,
+        "`enum_count(T)`, `enum_name(T, i)`, `enum_value(T, i)`, `enum_value_wide(T, i)`   |   The number of members of enum `T`, and the name of member `i` and its value, as an `s64` or exactly as an `s128`."
+    );
+    table_row(
+        107,
+        "`variant_count(T)`, `variant_name(T, i)`, `variant_type(T, i)`, `variant_tag(T, i)`   |   The number of variants of union `T`, and the name, payload type (`void` for none) and tag value of variant `i`."
+    );
+    paragraph(
+        108,
+        #string,oneline
+            \\An `#inline for` over `0..#comptime field_count(T)` repeats its body once per field
+            \\with a constant index ("Loops"):
+    );
+    code_block(
+        109,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\#import "Meta";
+            \\
+            \\Vec3 :: struct { x: f32; y: f32; z: f32; }
+            \\Level :: enum { Debug; Info :: 10; Warning; }
+            \\Token :: union { Number: f64; Name: str; Eof :: 100; }
+            \\
+            \\main :: () {
+            \\    #inline for i: 0..#comptime field_count(Vec3) {
+            \\        print("field {}: {} {}\n", i, field_name(Vec3, i), type_name(field_type(Vec3, i)));
+            \\    }
+            \\    #inline for i: 0..#comptime enum_count(Level) {
+            \\        print("{} = {}\n", enum_name(Level, i), enum_value(Level, i));
+            \\    }
+            \\    #inline for i: 0..#comptime variant_count(Token) {
+            \\        print("{}: {} tag {}\n", variant_name(Token, i),
+            \\            type_name(variant_type(Token, i)), variant_tag(Token, i));
+            \\    }
+            \\}
+    );
+    code_block(
+        110,
+        "text",
+        #string
+            \\field 0: x f32
+            \\field 1: y f32
+            \\field 2: z f32
+            \\Debug = 0
+            \\Info = 10
+            \\Warning = 11
+            \\Number: f64 tag 0
+            \\Name: str tag 1
+            \\Eof: void tag 100
+    );
+    paragraph(
+        111,
+        #string,oneline
+            \\`enum_value` reports a member above the `s64` range by its bit pattern, and
+            \\`enum_value_wide` by its value. `variant_tag` follows the union's tag type when it
+            \\has one ("Tagged and Untagged Unions"). The bound of the loop needs `#comptime`, or a
+            \\constant that holds the count: a call in the bounds of an `#inline for` is otherwise
+            \\made at run time, and the loop stays an ordinary loop.
+    );
+    code_block(
+        112,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\#import "Meta";
+            \\
+            \\Pair :: struct { a: s64; b: s64; }
+            \\Big :: enum u64 { Small :: 1; Huge :: 18446744073709551615; }
+            \\Kind :: enum u8 { Small :: 3; Large :: 7; }
+            \\Item :: union Kind { Small: u8; Large: u64; }
+            \\Metric :: struct {}
+            \\Length :: struct { #empty: $System; value: f64; }
+            \\
+            \\main :: () {
+            \\    print("{} {} {}\n", field_count(s64), enum_count(Pair), variant_count(Pair));
+            \\    print("{} {}\n", enum_value(Big, 1), enum_value_wide(Big, 1));
+            \\    print("{} {}\n", variant_tag(Item, 0), variant_tag(Item, 1));
+            \\    print("{} {}\n", field_count(Length(Metric)), field_name(Length(Metric), 0));
+            \\    N :: field_count(Pair);
+            \\    #inline for i: 0..N print("<{}>", field_name(Pair, i));
+            \\    print("\n");
+            \\}
+    );
+    code_block(
+        113,
+        "text",
+        #string
+            \\0 0 0
+            \\-1 18446744073709551615
+            \\3 7
+            \\1 value
+            \\<a><b>
+    );
+    paragraph(
+        114,
+        #string,oneline
+            \\The indexed procedures report a wrong index, a type of the wrong kind, and an index
+            \\that is not a compile-time value:
+    );
+    code_block(
+        115,
+        "glosso",
+        #string
+            \\// field_range.glo
+            \\// Does not compile
+            \\#import "Meta";
+            \\
+            \\Pair :: struct { a: s64; b: s64; }
+            \\
+            \\main :: () {
+            \\    name := field_name(Pair, 2);
+            \\}
+    );
+    code_block(
+        116,
+        "text",
+        #string
+            \\error: field index 2 is out of range
+            \\  --> field_range.glo:8:13
+    );
+    code_block(
+        117,
+        "glosso",
+        #string
+            \\// not_struct.glo
+            \\// Does not compile
+            \\#import "Meta";
+            \\
+            \\main :: () {
+            \\    name := field_name(s64, 0);
+            \\}
+    );
+    code_block(
+        118,
+        "text",
+        #string
+            \\error: s64 is not a struct
+            \\  --> not_struct.glo:6:13
+    );
+    code_block(
+        119,
+        "glosso",
+        #string
+            \\// runtime_bound.glo
+            \\// Does not compile
+            \\#import "Io";
+            \\#import "Meta";
+            \\
+            \\Pair :: struct { a: s64; b: s64; }
+            \\
+            \\main :: () {
+            \\    #inline for i: 0..field_count(Pair) {
+            \\        print("{}\n", field_name(Pair, i));
+            \\    }
+            \\}
+    );
+    code_block(
+        120,
+        "text",
+        #string
+            \\error: unknown const i
+            \\  --> runtime_bound.glo:10:40
+    );
+    subheading(121, "From a name back to the code");
+    paragraph(
+        122,
+        #string,oneline
+            \\A name that reflection returns is a `str`. To read the field it names, `dump` below
+            \\splices the name into a quote, writing two backticks before `NAME` inside `#code`,
+            \\and inserts the quote ("Quoting and Inserting Code: `#code` and `#insert`"). The other
+            \\direction, from text to an enum member, compares the text with each member's name:
+            \\`parse_enum` reads any enum. Its `where` clause has `Reflect(T)`, which the questions
+            \\about `T` need, and `Is_Enum(T)`, which allows the `cast` from the member's value to
+            \\`T`.
+    );
+    code_block(
+        123,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\#import "Meta";
+            \\
+            \\Server :: struct { host: str; port: u16; secure: bool; }
+            \\
+            \\dump :: (value: $T) where Reflect(T) {
+            \\    print("{} {{\n", type_name(T));
+            \\    #inline for i: 0..#comptime field_count(T) {
+            \\        NAME :: field_name(T, i);
+            \\        print("    {}: {} = {}\n", NAME, type_name(field_type(T, i)), #insert #code value.``NAME);
+            \\    }
+            \\    print("}}\n");
+            \\}
+            \\
+            \\Level :: enum { Debug; Info; Warning :: 10; Error; }
+            \\
+            \\parse_enum :: (T: type, text: str) -> ?T where Is_Enum(T) && Reflect(T) {
+            \\    #inline for i: 0..#comptime enum_count(T) {
+            \\        if text == enum_name(T, i) return ?(cast(T) enum_value(T, i));
+            \\    }
+            \\    return null;
+            \\}
+            \\
+            \\main :: () {
+            \\    dump(Server.{ .host = "example.org", .port = 443, .secure = true });
+            \\    for name: .["Info", "Error", "Fatal"] {
+            \\        if parse_enum(Level, name) == {
+            \\        case ?level; print("{} -> {} ({})\n", name, level, cast(s64) level);
+            \\        case null;   print("{} -> not a Level\n", name);
+            \\        }
+            \\    }
+            \\}
+    );
+    code_block(
+        124,
+        "text",
+        #string
+            \\Server {
+            \\    host: str = example.org
+            \\    port: u16 = 443
+            \\    secure: bool = true
+            \\}
+            \\Info -> Info (1)
+            \\Error -> Error (11)
+            \\Fatal -> not a Level
+    );
+    subheading(125, "Generating declarations");
+    paragraph(
+        126,
+        #string,oneline
+            \\Reflection and source text together generate declarations. `patch_source` below
+            \\builds the text of a struct with one optional field for each field of another
+            \\struct, using the compile-time `String_Builder` operations (`new_comptime`, `append`,
+            \\`finish_source`), and the top-level `#insert` makes the text part of the module.
+            \\`apply` then copies every field that a patch sets.
+    );
+    code_block(
+        127,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\#import "Meta";
+            \\#import "String_Builder";
+            \\
+            \\Settings :: struct { width: s64; height: s64; title: str; }
+            \\
+            \\// Source text of a struct with one optional field for each field of T.
+            \\patch_source :: (T: type, name: str) -> str {
+            \\    sb := String_Builder.new_comptime();
+            \\    sb.append(name, " :: struct {\n");
+            \\    #inline for i: 0..#comptime field_count(T) {
+            \\        sb.append("    ", field_name(T, i), ": ?", type_name(field_type(T, i)), ";\n");
+            \\    }
+            \\    sb.append("}\n");
+            \\    return sb.finish_source();
+            \\}
+            \\
+            \\#insert patch_source(Settings, "Settings_Patch");
+            \\
+            \\apply :: (base: $T, patch: $P) -> T where Reflect(T) {
+            \\    result := base;
+            \\    #inline for i: 0..#comptime field_count(T) {
+            \\        NAME :: field_name(T, i);
+            \\        change := #insert #code patch.``NAME;
+            \\        if #pattern ?value = change {
+            \\            #insert #code result.``NAME = value;
+            \\        }
+            \\    }
+            \\    return result;
+            \\}
+            \\
+            \\main :: () {
+            \\    base := Settings.{ .width = 640, .height = 480, .title = "demo" };
+            \\    patch: Settings_Patch;
+            \\    patch.height = ?600;
+            \\    changed := apply(base, patch);
+            \\    print("{} {} {}\n", changed.width, changed.height, changed.title);
+            \\}
+    );
+    code_block(
+        128,
+        "text",
+        #string
+            \\640 600 demo
+    );
+    subheading(129, "Types at run time: `any` and `Type_Info`");
+    paragraph(
+        130,
+        #string,oneline
+            \\An `any` value carries the type of the value inside it: its field `type` points at
+            \\the `Type_Info` of that type, and `value` is a `*void` pointing at the value. A
+            \\program can switch on `type.tag`, compare `type.name`, and format the value with
+            \\`type.shower(value)` ("Built-in Types" describes `any`). The parts of a type, its
+            \\fields, members and variants, are not recorded for run time; only the procedures
+            \\above, while compiling, reach them.
+    );
+    code_block(
+        131,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\#import "Meta";
+            \\
+            \\Point :: struct #derive(Show) { x: s64; y: s64; }
+            \\
+            \\describe :: (value: any) {
+            \\    info := value.type;
+            \\    if info.tag == {
+            \\    case .Integer; print("{}-byte integer {}\n", info.size, value);
+            \\    case .Struct;  print("struct {}: {}\n", info.name, info.shower(value.value));
+            \\    else;          print("a {}\n", info.name);
+            \\    }
+            \\}
+            \\
+            \\twice_if_s16 :: (value: any) -> s64 {
+            \\    if value.type.name != "s16" return 0;
+            \\    return (cast(*s16) value.value).* * 2;
+            \\}
+            \\
+            \\main :: () {
+            \\    describe(cast(u8) 200);
+            \\    describe(Point.{ 3, 4 });
+            \\    describe(2.5);
+            \\    print("{} {}\n", twice_if_s16(cast(s16) 21), twice_if_s16(21));
+            \\}
+    );
+    code_block(
+        132,
+        "text",
+        #string
+            \\1-byte integer 200
+            \\struct Point: {3, 4}
+            \\a f64
+            \\42 0
+    );
+    paragraph(
+        133,
+        #string,oneline
+            \\`shower` has the type `Any_Show_Proc`, which `Meta` declares as
+            \\`#fn_ptr(value: *void) -> str`. It takes a pointer to a value of the described type
+            \\and returns the value's text: the text of the type's `Show` instance, or a rendering
+            \\of its fields for a type without one. The text lives in temporary storage
+            \\("Temporary Storage"): print it or copy it, but do not free it. A renderer may be kept
+            \\in a variable or passed to a procedure, and used for many values:
+    );
+    code_block(
+        134,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\#import "Meta";
+            \\
+            \\Point :: struct #derive(Show) { x: s64; y: s64; }
+            \\Plain :: struct { id: s64; name: str; }
+            \\
+            \\show_all :: (render: Any_Show_Proc, points: []Point) {
+            \\    for i: 0..points.count print("{}\n", render(&points[i]));
+            \\}
+            \\
+            \\main :: () {
+            \\    points: [2]Point = .[.{ 1, 2 }, .{ 3, 4 }];
+            \\    show_all(type_info(Point).shower, points[..]);
+            \\    item := Plain.{ 7, "seven" };
+            \\    render: Any_Show_Proc = type_info(Plain).shower;
+            \\    print("{}\n", render(&item));
+            \\}
+    );
+    code_block(
+        135,
+        "text",
+        #string
+            \\{1, 2}
+            \\{3, 4}
+            \\{7, seven}
+    );
+}
+
+render_section_102 :: () {
+    paragraph(
+        0,
+        #string,oneline
+            \\This chapter describes code as a compile-time value: `#code` quotes, splicing values
+            \\into them, the places where `#insert` puts code or source text, how inserted text is
+            \\parsed and reported, and procedures that take a quote as a parameter. It assumes
+            \\"Compile-Time Evaluation". Macros, which also insert code, are described in "Macros:
+            \\`#expand`", and patterns as values in "Patterns as Values".
+    );
+    subheading(1, "Quoting code with `#code`");
+    paragraph(
+        2,
+        #string,oneline
+            \\`#code` followed by a block, a single statement, or an expression in parentheses is a
+            \\value of type `Code`: a piece of code that is not run where it is written. The block
+            \\form `#code { ... }` holds a list of statements; in the statement form, the `;` that
+            \\ends the statement ends the quote. A `Code` value exists only while compiling: bind it
+            \\with `::` ("Types as Values and Reflection"). `#insert` puts the code into the program.
+    );
+    code_block(
+        3,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\
+            \\GREET :: #code {
+            \\    print("hello from a quote\n");
+            \\    greeted += 1;
+            \\};
+            \\STEP :: #code total += 10;
+            \\DOUBLED :: #code (total * 2);
+            \\
+            \\main :: () {
+            \\    greeted := 0;
+            \\    total := 0;
+            \\    #insert GREET;
+            \\    #insert STEP;
+            \\    #insert STEP;
+            \\    IS_TWENTY :: #code total == 20;
+            \\    print("greeted={} total={}\n", greeted, total);
+            \\    print("doubled={} is_twenty={}\n", #insert DOUBLED, #insert IS_TWENTY);
+            \\}
+    );
+    code_block(
+        4,
+        "text",
+        #string
+            \\hello from a quote
+            \\greeted=1 total=20
+            \\doubled=40 is_twenty=true
+    );
+    paragraph(
+        5,
+        #string,oneline
+            \\A quote is parsed where it is written, but its names are looked up where it is
+            \\inserted: `GREET` names `greeted`, which exists only in `main`. A name that the
+            \\insertion point does not have is reported at the quote:
+    );
+    code_block(
+        6,
+        "glosso",
+        #string
+            \\// unbound.glo
+            \\// Does not compile
+            \\STEP :: #code total += 10;
+            \\
+            \\main :: () {
+            \\    count := 0;
+            \\    #insert STEP;
+            \\}
+    );
+    code_block(
+        7,
+        "text",
+        #string
+            \\error: unbound 'total'
+            \\  --> unbound.glo:3:15
+    );
+    paragraph(
+        8,
+        #string,oneline
+            \\As an argument, a statement quote ends at the closing parenthesis: write
+            \\`run(#code total += 14)`. A `;` inside the parentheses is a syntax error
+            \\(`unexpected token ';'`).
+    );
+    subheading(9, "Splicing values into a quote");
+    paragraph(
+        10,
+        #string,oneline
+            \\Inside a quote, a name written with two backticks directly in front of it is a
+            \\splice: it is replaced by the value that the name has where the quote is written,
+            \\which must be known while compiling. What the value becomes depends on its type; the
+            \\example below shows each kind:
+    );
+    table_header(11, "Value of `name`   —   Becomes");
+    table_row(12, "A `str`   |   An identifier with that spelling, such as the name of a field to read or the name of a field in a struct literal.");
+    table_row(13, "A `type`   |   That type, such as the type in a declaration.");
+    table_row(14, "A `Code` value   |   The code it quotes.");
+    table_row(15, "A number   |   That number.");
+    paragraph(
+        16,
+        #string,oneline
+            \\Procedures that build quotes take the spliced values as ordinary parameters; such a
+            \\procedure returns `Code`, so it runs while compiling ("Compile-Time Evaluation").
+    );
+    code_block(
+        17,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\
+            \\Point :: struct { x: s64; y: s64; }
+            \\
+            \\// A quote that reads the field named by `field`.
+            \\read_field :: (field: str) -> Code {
+            \\    return #code p.``field;
+            \\}
+            \\
+            \\// A quote that declares `value` with type T and initial value n.
+            \\declare :: (T: type, n: s64) -> Code {
+            \\    return #code value: ``T = ``n;
+            \\}
+            \\
+            \\twice :: (body: Code) -> Code {
+            \\    return #code { ``body; ``body; };
+            \\}
+            \\
+            \\main :: () {
+            \\    p := Point.{ .x = 3, .y = 4 };
+            \\    print("{}\n", #insert read_field("y"));
+            \\    #insert declare(u8, 200);
+            \\    print("{}\n", value);
+            \\    count := 0;
+            \\    #insert twice(#code count += 5);
+            \\    print("{}\n", count);
+            \\}
+    );
+    code_block(
+        18,
+        "text",
+        #string
+            \\4
+            \\200
+            \\10
+    );
+    paragraph(
+        19,
+        #string,oneline
+            \\A spliced name must have a compile-time value. A run-time parameter cannot be
+            \\spliced; a `#comptime` parameter can:
+    );
+    code_block(
+        20,
+        "glosso",
+        #string
+            \\// runtime_splice.glo
+            \\// Does not compile
+            \\Point :: struct { x: s64; y: s64; }
+            \\
+            \\get :: (p: Point, field: str) -> s64 {
+            \\    return #insert #code p.``field;
+            \\}
+            \\
+            \\main :: () {
+            \\    p := Point.{ .x = 3, .y = 4 };
+            \\    v := get(p, "x");
+            \\}
+    );
+    code_block(
+        21,
+        "text",
+        #string
+            \\error: unknown code splice 'field'
+            \\  --> runtime_splice.glo:6:20
+    );
+    code_block(
+        22,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\
+            \\Point :: struct { x: s64; y: s64; }
+            \\
+            \\get :: (p: Point, #comptime field: str) -> s64 {
+            \\    return #insert #code p.``field;
+            \\}
+            \\
+            \\main :: () {
+            \\    p := Point.{ .x = 3, .y = 4 };
+            \\    print("{} {}\n", get(p, "x"), get(p, "y"));
+            \\}
+    );
+    code_block(
+        23,
+        "text",
+        #string
+            \\3 4
+    );
+    paragraph(
+        24,
+        #string,oneline
+            \\In a struct literal, a splice after the `.` of a field initializer names the field
+            \\to set:
+    );
+    code_block(
+        25,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\
+            \\Point :: struct { x: s64; y: s64; }
+            \\
+            \\// A Point with only the field named `field` set.
+            \\only :: (#comptime field: str, value: s64) -> Point {
+            \\    return #insert #code Point.{ .``field = value };
+            \\}
+            \\
+            \\main :: () {
+            \\    a := only("x", 3);
+            \\    b := only("y", 7);
+            \\    print("{} {} / {} {}\n", a.x, a.y, b.x, b.y);
+            \\}
+    );
+    code_block(
+        26,
+        "text",
+        #string
+            \\3 0 / 0 7
+    );
+    subheading(27, "Where `#insert` can stand");
+    paragraph(
+        28,
+        #string,oneline
+            \\`#insert` takes a compile-time value and makes it part of the program. What it
+            \\accepts and produces depends on where it stands:
+    );
+    table_header(29, "Position   —   Operand   —   Result");
+    table_row(
+        30,
+        "A statement in a body   |   `Code` or `str`   |   The statements, in the enclosing scope: their declarations stay visible after the `#insert`."
+    );
+    table_row(
+        31,
+        "The top level of a file, also in a module-level `#if`   |   `Code` or `str`   |   Declarations of the module, in the visibility region in force at the `#insert`."
+    );
+    table_row(32, "An expression   |   `Code` holding exactly one expression   |   That expression.");
+    table_row(33, "A pattern   |   `Pattern`, or a value with a `ToPattern` instance   |   That pattern (\"Patterns as Values\").");
+    paragraph(
+        34,
+        #string,oneline
+            \\`#insert` cannot stand among the fields of a struct. The other mistakes have their
+            \\own errors:
+    );
+    table_header(35, "Written   —   Error");
+    table_row(36, "`#insert 42;` in a body   |   `#insert expects Code or string source`");
+    table_row(37, "`#insert 42;` at the top level   |   `top-level #insert expects Code or string source`");
+    table_row(38, "`x := #insert \"1 + 2\";`   |   `expression #insert expects Code`");
+    table_row(39, "`x := #insert TWO;` where `TWO :: #code { a := 1; a + 1; };`   |   `expression #insert expects Code containing exactly one expression`");
+    table_row(40, "`#insert` among the fields of a struct   |   `unexpected token '#insert'`");
+    table_row(41, "`#insert,blah \"x := 1;\";`   |   `#insert expects scope after ','`");
+    code_block(
+        42,
+        "glosso",
+        #string
+            \\// expression_text.glo
+            \\// Does not compile
+            \\main :: () {
+            \\    x := #insert "1 + 2";
+            \\}
+    );
+    code_block(
+        43,
+        "text",
+        #string
+            \\error: expression #insert expects Code
+            \\  --> expression_text.glo:4:10
+    );
+    paragraph(
+        44,
+        #string,oneline
+            \\`#insert,scope()` resolves the names of a `Code` parameter inside a macro among the
+            \\macro's own names; "Macros: `#expand`" describes it.
+    );
+    subheading(45, "The operand of `#insert`");
+    paragraph(
+        46,
+        #string,oneline
+            \\The operand is a compile-time expression: a name, a call, or a block. A block
+            \\`#insert { ...; return text; }` computes the value in place, and
+            \\`#insert -> T { ... }` also states its type. As for constants, the computation must
+            \\be pure; when the generator reaches the build machine, write
+            \\`#insert #comptime f();`.
+    );
+    code_block(
+        47,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\#import "Format";
+            \\#import "Process/Environment";
+            \\
+            \\counter_source :: (name: str, start: s64) -> str {
+            \\    return tprint("{} := {};", name, start);
+            \\}
+            \\
+            \\build_flavor :: () -> str {
+            \\    if environment_get_or("APP_FLAVOR", "plain") == {
+            \\    case .Ok(flavor); return flavor;
+            \\    case .Err;        return "plain";
+            \\    }
+            \\}
+            \\
+            \\main :: () {
+            \\    #insert counter_source("hits", 10);
+            \\    #insert {
+            \\        text := "misses := 0;";
+            \\        return text;
+            \\    };
+            \\    #insert -> str { return "ratio := 0.5;"; };
+            \\    #insert #comptime tprint("FLAVOR :: \"{}\";", build_flavor());
+            \\    print("{} {} {} {}\n", hits, misses, ratio, FLAVOR);
+            \\}
+    );
+    code_block(
+        48,
+        "text",
+        #string
+            \\10 0 0.5 plain
+    );
+    subheading(49, "Inserting source text");
+    paragraph(
+        50,
+        #string,oneline
+            \\A `str` operand is source text. It is parsed where it is inserted: as statements in
+            \\a body, as declarations at the top level. The compiler saves every inserted text in
+            \\its cache directory, under `generated/insert/v1/`, in a file named by the SHA-256
+            \\hash of the text; `glosso compile --show-generated` prints the path of each such file
+            \\the build uses. A `Code` operand writes no file.
+    );
+    code_block(
+        51,
+        "glosso",
+        #string
+            \\// colors.glo
+            \\#import "Io";
+            \\#import "String_Builder";
+            \\
+            \\// Source text of an enum with the given members.
+            \\enum_source :: (name: str, members: []const str) -> str {
+            \\    sb := String_Builder.new_comptime();
+            \\    sb.append(name, " :: enum {");
+            \\    for member: members sb.append(" ", member, ";");
+            \\    sb.append(" }\n");
+            \\    return sb.finish_source();
+            \\}
+            \\
+            \\#insert enum_source("Color", .["Red", "Green", "Blue"]);
+            \\
+            \\main :: () {
+            \\    c := Color.Blue;
+            \\    print("{} is member {}\n", c, cast(s64) c);
+            \\}
+    );
+    code_block(
+        52,
+        "text",
+        #string
+            \\$ glosso compile --show-generated colors.glo
+            \\glosso: compile colors.glo (target=x86_64-pc-linux-gnu)
+            \\glosso: generated source ~/.cache/glosso/generated/insert/v1/44cc54c578111f0dc5f4a1055430e6799626361a0d2cfda038dc5eed047bfcfd.glo
+            \\glosso: link colors (target=x86_64-pc-linux-gnu, -O1)
+            \\glosso: done colors  (backend=exe, target=x86_64-pc-linux-gnu, -O1)
+            \\$ cat ~/.cache/glosso/generated/insert/v1/44cc54c578111f0dc5f4a1055430e6799626361a0d2cfda038dc5eed047bfcfd.glo
+            \\Color :: enum { Red; Green; Blue; }
+            \\$ ./colors
+            \\Blue is member 2
+    );
+    paragraph(
+        53,
+        #string,oneline
+            \\An error in inserted text is reported at the `#insert`, with a note that points into
+            \\the generated file:
+    );
+    code_block(
+        54,
+        "glosso",
+        #string
+            \\// bad_name.glo
+            \\// Does not compile
+            \\main :: () {
+            \\    #insert "count := missing + 1;";
+            \\}
+    );
+    code_block(
+        55,
+        "text",
+        #string
+            \\error: unbound 'missing'
+            \\  --> bad_name.glo:4:5
+            \\note: generated source failed here
+            \\  --> 2f74dd5c6e680399dcdea0118c49e3f81ddea6063f4302c21813b7292c18cbf7.glo:1:10
+    );
+    paragraph(
+        56,
+        #string,oneline
+            \\Text that does not parse gives `#insert generated invalid source: parse error`,
+            \\followed by the parser's message. Inserted text cannot declare module parameters
+            \\(`top-level #insert cannot generate #module_params; write the directive in the
+            \\source module`).
+    );
+    subheading(57, "`Code` parameters");
+    paragraph(
+        58,
+        #string,oneline
+            \\A procedure can take a quote in a `#comptime` parameter of type `Code` and insert it
+            \\in its body; it is compiled once for each quote it receives. The quote's names are
+            \\looked up where it is inserted, in the procedure, not in the caller: a quote passed
+            \\to an ordinary procedure can name globals but not the caller's locals. A macro's
+            \\`Code` parameter behaves differently ("Macros: `#expand`").
+    );
+    code_block(
+        59,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\
+            \\attempts := 0;
+            \\
+            \\retry :: (#comptime times: s64, #comptime body: Code) -> s64 {
+            \\    tries := 0;
+            \\    #inline for 0..times {
+            \\        tries += 1;
+            \\        #insert body;
+            \\    }
+            \\    return tries;
+            \\}
+            \\
+            \\main :: () {
+            \\    n := retry(3, #code attempts += 1);
+            \\    print("{} {}\n", n, attempts);
+            \\}
+    );
+    code_block(
+        60,
+        "text",
+        #string
+            \\3 3
+    );
+    code_block(
+        61,
+        "glosso",
+        #string
+            \\// caller_names.glo
+            \\// Does not compile
+            \\run_twice :: (#comptime body: Code) {
+            \\    #insert body;
+            \\    #insert body;
+            \\}
+            \\
+            \\main :: () {
+            \\    n := 0;
+            \\    run_twice(#code n += 1);
+            \\}
+    );
+    code_block(
+        62,
+        "text",
+        #string
+            \\error: unbound 'n'
+            \\  --> caller_names.glo:10:21
+    );
+    subheading(63, "Limits");
+    paragraph(
+        64,
+        #string,oneline
+            \\Inserted text may contain `#insert` itself. Insertions nested more than 16 deep, or
+            \\more than 16,384 insertions in one build, stop the build with
+            \\`#insert expansion limit exceeded`, followed by a note for each `#insert` on the
+            \\way:
+    );
+    code_block(
+        65,
+        "glosso",
+        #string
+            \\// nested.glo
+            \\// Does not compile
+            \\#import "Format";
+            \\
+            \\nest :: (n: s64) -> str {
+            \\    if n == 0 return "depth := 0;";
+            \\    return tprint("#insert nest({});", n - 1);
+            \\}
+            \\
+            \\main :: () {
+            \\    #insert nest(16);
+            \\}
+    );
+    code_block(
+        66,
+        "text",
+        #string
+            \\error: #insert expansion limit exceeded
+            \\note: generated source failed here
+            \\note: generated by this #insert
+    );
+    paragraph(
+        67,
+        #string,oneline
+            \\With `nest(15)`, sixteen insertions deep, the program compiles.
+    );
+}
+
+render_section_103 :: () {
+    paragraph(
+        0,
+        #string,oneline
+            \\This chapter describes macros: procedures whose calls are replaced by a copy of their
+            \\body while the program is compiled. It covers statement macros and value macros, how
+            \\the names in a macro body are found, names that reach into the caller, `Code`
+            \\parameters, recursive macros, and the rules that set macros apart from procedures.
+            \\It assumes "Quoting and Inserting Code: `#code` and `#insert`". Derive macros, which
+            \\generate instances, are described in "`#derive` and Derive Macros".
+    );
+    subheading(1, "Statement macros");
+    paragraph(
+        2,
+        #string,oneline
+            \\A procedure declaration with `#expand` after its signature is a macro. Each call of a
+            \\macro is replaced, where it stands, by a copy of the macro's body, which is checked
+            \\at that place. A parameter stands for the argument expression itself, not for its
+            \\value: every use of the parameter evaluates the expression again, and assigning to
+            \\the parameter assigns to what the argument names. The macro's own declarations get
+            \\fresh names in each expansion, so they never clash with the caller's.
+    );
+    code_block(
+        3,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\
+            \\calls := 0;
+            \\
+            \\next :: () -> s64 {
+            \\    calls += 1;
+            \\    return calls;
+            \\}
+            \\
+            \\swap :: (a: $T, b: T) #expand {
+            \\    tmp := a;
+            \\    a = b;
+            \\    b = tmp;
+            \\}
+            \\
+            \\show_twice :: (value: s64) #expand {
+            \\    print("{} {}\n", value, value);
+            \\}
+            \\
+            \\main :: () {
+            \\    x := 1;
+            \\    y := 2;
+            \\    tmp := 99;
+            \\    swap(x, y);
+            \\    print("{} {} {}\n", x, y, tmp);
+            \\    show_twice(next());
+            \\    print("{} calls\n", calls);
+            \\}
+    );
+    code_block(
+        4,
+        "text",
+        #string
+            \\2 1 99
+            \\1 2
+            \\2 calls
+    );
+    paragraph(
+        5,
+        #string,oneline
+            \\`swap` exchanged the caller's `x` and `y`, and its `tmp` is not the caller's `tmp`.
+            \\`show_twice(next())` called `next` twice, once for each use of `value`. A macro
+            \\without a result type is a statement macro: a call of it has no value.
+    );
+    code_block(
+        6,
+        "glosso",
+        #string
+            \\// no_value.glo
+            \\// Does not compile
+            \\#import "Io";
+            \\
+            \\log_line :: (text: str) #expand {
+            \\    print("{}\n", text);
+            \\}
+            \\
+            \\main :: () {
+            \\    x := log_line("a");
+            \\}
+    );
+    code_block(
+        7,
+        "text",
+        #string
+            \\error: no macro overload of 'log_line' matches this invocation
+    );
+    subheading(8, "Value macros");
+    paragraph(
+        9,
+        #string,oneline
+            \\A macro with a result type is a value macro, and a call of it is an expression. Its
+            \\body is checked as a block that must return a value of that type on every path; a
+            \\`return` ends the expansion, not the procedure that contains the call.
+    );
+    paragraph(
+        10,
+        #string,oneline
+            \\`#expand,expression` declares a value macro whose body is exactly `return expr;`, or
+            \\a single `#if` that chooses between such returns. The call is replaced by the
+            \\expression, which takes its type from the arguments, so no result type is written.
+            \\Such a macro may also compute a constant.
+    );
+    code_block(
+        11,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\
+            \\clamp :: (value: s64, low: s64, high: s64) -> s64 #expand {
+            \\    v := value;
+            \\    if v < low return low;
+            \\    if v > high return high;
+            \\    return v;
+            \\}
+            \\
+            \\square :: (value: $T) #expand,expression where Num(T) {
+            \\    return value * value;
+            \\}
+            \\
+            \\AREA :: square(12);
+            \\
+            \\main :: () {
+            \\    print("{} {} {}\n", clamp(-5, 0, 10), clamp(7, 0, 10), clamp(70, 0, 10));
+            \\    print("{} {}\n", square(1.5), AREA);
+            \\}
+    );
+    code_block(
+        12,
+        "text",
+        #string
+            \\0 7 10
+            \\2.25 144
+    );
+    paragraph(
+        13,
+        #string,oneline
+            \\An `#expand,expression` body that is anything but one `return` is refused:
+    );
+    code_block(
+        14,
+        "glosso",
+        #string
+            \\// half.glo
+            \\// Does not compile
+            \\half :: (value: $T) #expand,expression {
+            \\    h := value / 2;
+            \\    return h;
+            \\}
+            \\
+            \\main :: () {
+            \\    x := half(10);
+            \\}
+    );
+    code_block(
+        15,
+        "text",
+        #string
+            \\error: expression macro 'half' must contain exactly `return <expr>;`
+            \\  --> half.glo:3:1
+    );
+    subheading(16, "Names in a macro body");
+    paragraph(
+        17,
+        #string,oneline
+            \\A name in a macro body is one of three things. A parameter stands for its argument.
+            \\A name that the macro declares gets a fresh name in each expansion. Any other name is
+            \\looked up where the macro is expanded: it may be a local variable of the caller, and
+            \\otherwise it is a top-level name as the macro's own module sees it (see the section
+            \\"Rules" of "Macros: `#expand`", below). A macro's declarations therefore stay
+            \\invisible to the caller:
+    );
+    code_block(
+        18,
+        "glosso",
+        #string
+            \\// hidden.glo
+            \\// Does not compile
+            \\#import "Io";
+            \\
+            \\make_temp :: () #expand {
+            \\    temp := 42;
+            \\}
+            \\
+            \\main :: () {
+            \\    make_temp();
+            \\    print("{}\n", temp);
+            \\}
+    );
+    code_block(
+        19,
+        "text",
+        #string
+            \\error: unbound 'temp'
+            \\  --> hidden.glo:11:19
+    );
+    paragraph(
+        20,
+        #string,oneline
+            \\A name written with one backtick directly in front of it is looked up where the macro
+            \\is expanded, past the macro's parameters and declarations. Write it on every name a
+            \\macro takes from its caller: it states the dependency, and it is required to declare
+            \\a name in the caller's scope or to name a caller's variable that has the same name as
+            \\one of the macro's own. The backtick also applies to `return`, which then returns from
+            \\the procedure that contains the call, and to `defer`, which then defers in the
+            \\caller's scope. `break` and `continue` need none: the expansion stands inside the
+            \\caller's loop.
+    );
+    code_block(
+        21,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\
+            \\add_to_total :: (amount: s64) #expand {
+            \\    `total += amount;
+            \\}
+            \\
+            \\declare_limit :: () #expand {
+            \\    `limit := 3;
+            \\}
+            \\
+            \\stop_at_limit :: (i: s64) #expand {
+            \\    if i == `limit break;
+            \\}
+            \\
+            \\return_early :: (value: s64) #expand {
+            \\    if value < 0 `return -1;
+            \\}
+            \\
+            \\trace :: (name: str) #expand {
+            \\    print("enter {}\n", name);
+            \\    `defer print("leave {}\n", name);
+            \\}
+            \\
+            \\sum_up_to :: (n: s64) -> s64 {
+            \\    trace("sum_up_to");
+            \\    return_early(n);
+            \\    total := 0;
+            \\    declare_limit();
+            \\    for i: 0..n {
+            \\        stop_at_limit(i);
+            \\        add_to_total(i);
+            \\    }
+            \\    return total;
+            \\}
+            \\
+            \\main :: () {
+            \\    print("{}\n", sum_up_to(10));
+            \\    print("{}\n", sum_up_to(-2));
+            \\}
+    );
+    code_block(
+        22,
+        "text",
+        #string
+            \\enter sum_up_to
+            \\leave sum_up_to
+            \\3
+            \\enter sum_up_to
+            \\leave sum_up_to
+            \\-1
+    );
+    paragraph(
+        23,
+        #string,oneline
+            \\`declare_limit` declares `limit` in `sum_up_to`, `stop_at_limit` leaves its loop, and
+            \\`return_early` returns -1 from `sum_up_to`. The deferred print runs when
+            \\`sum_up_to` returns, not when the expansion of `trace` ends. When a macro has a
+            \\declaration of its own with the caller's name, the backtick tells the two apart:
+    );
+    code_block(
+        24,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\
+            \\accumulate :: (amount: s64) #expand {
+            \\    total := amount * 10;    // the macro's own total
+            \\    `total += total;         // the caller's total, plus the macro's
+            \\}
+            \\
+            \\main :: () {
+            \\    total := 1;
+            \\    accumulate(2);
+            \\    print("{}\n", total);
+            \\}
+    );
+    code_block(
+        25,
+        "text",
+        #string
+            \\21
+    );
+    subheading(26, "`Code` parameters");
+    paragraph(
+        27,
+        #string,oneline
+            \\A macro parameter of type `Code` receives a quote written at the call, and
+            \\`#insert` puts it into the expansion, as often as the body says. The quote was
+            \\written in the caller, so `#insert body` looks its names up there, like those of
+            \\any argument. `#insert,scope() body` instead looks them up as if the quote were
+            \\written in the macro body: among the macro's parameters and declarations first. A
+            \\name in the parentheses, as in `#insert,scope(in_range) body`, means the same.
+    );
+    code_block(
+        28,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\
+            \\repeat_three :: (body: Code) #expand {
+            \\    #insert body;
+            \\    #insert body;
+            \\    #insert body;
+            \\}
+            \\
+            \\in_range :: (value: s64, test: Code) -> bool #expand {
+            \\    low := 10;
+            \\    high := 20;
+            \\    return #insert,scope() test;
+            \\}
+            \\
+            \\main :: () {
+            \\    total := 0;
+            \\    repeat_three(#code total += 14);
+            \\    print("{}\n", total);
+            \\    print("{}\n", in_range(15, #code (low <= value && value <= high)));
+            \\    print("{}\n", in_range(25, #code (low <= value && value <= high)));
+            \\}
+    );
+    code_block(
+        29,
+        "text",
+        #string
+            \\42
+            \\true
+            \\false
+    );
+    code_block(
+        30,
+        "glosso",
+        #string
+            \\// without_scope.glo
+            \\// Does not compile
+            \\in_range :: (value: s64, test: Code) -> bool #expand {
+            \\    low := 10;
+            \\    high := 20;
+            \\    return #insert test;
+            \\}
+            \\
+            \\main :: () {
+            \\    ok := in_range(15, #code (low <= value && value <= high));
+            \\}
+    );
+    code_block(
+        31,
+        "text",
+        #string
+            \\error: unbound 'low'
+            \\  --> without_scope.glo:10:31
+    );
+    subheading(32, "Recursive macros");
+    paragraph(
+        33,
+        #string,oneline
+            \\A macro may call itself, and each call expands again. The expansion must stop through
+            \\an `#if` whose condition the compiler knows: a parameter stands for its argument
+            \\expression, so with a constant argument, `n - 1` is a constant too.
+    );
+    code_block(
+        34,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\
+            \\countdown :: (n: s64) #expand {
+            \\    print("[{}]", n);
+            \\    #if n > 0 countdown(n - 1);
+            \\}
+            \\
+            \\main :: () {
+            \\    countdown(3);
+            \\    print("\n");
+            \\}
+    );
+    code_block(
+        35,
+        "text",
+        #string
+            \\[3][2][1][0]
+    );
+    paragraph(
+        36,
+        #string,oneline
+            \\A run-time `if` does not stop the expansion, which ends at the limit of 128 nested
+            \\expansions; a run-time argument cannot decide the `#if` (`unknown const`).
+    );
+    code_block(
+        37,
+        "glosso",
+        #string
+            \\// runaway.glo
+            \\// Does not compile
+            \\#import "Io";
+            \\
+            \\countdown :: (n: s64) #expand {
+            \\    print("[{}]", n);
+            \\    if n > 0 countdown(n - 1);
+            \\}
+            \\
+            \\main :: () {
+            \\    countdown(3);
+            \\}
+    );
+    code_block(
+        38,
+        "text",
+        #string
+            \\error: macro expansion depth exceeded while expanding 'countdown' (limit 128)
+            \\  --> runaway.glo:7:14
+            \\note: in expansion of macro 'countdown'
+            \\  --> runaway.glo:11:5
+    );
+    subheading(39, "Rules");
+    bullet(
+        40,
+        #string,oneline
+            \\The body of a macro is checked only where the macro is expanded: a type error or an
+            \\unknown name in a macro that nothing calls is not reported.
+    );
+    bullet(
+        41,
+        #string,oneline
+            \\A macro is not a value: it cannot be stored or passed (`f := bump;` gives
+            \\`unbound 'bump'`). Its declared type is `Macro(signature)` ("Types as Values and
+            \\Reflection").
+    );
+    bullet(
+        42,
+        #string,oneline
+            \\Macros are not overloaded: two macros with one name give `function 'describe' is
+            \\already declared`.
+    );
+    bullet(
+        43,
+        #string,oneline
+            \\A macro may be declared inside a procedure, and its parameters may have default
+            \\values and be variadic. `#inline for` walks a variadic parameter ("Variadic
+            \\Procedures").
+    );
+    code_block(
+        44,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\
+            \\log_all :: (prefix: str = "log", args: ...any) #expand {
+            \\    #inline for i: 0..args.count print("{}: {}\n", prefix, args[i]);
+            \\}
+            \\
+            \\main :: () {
+            \\    bump :: (amount: s64) #expand {
+            \\        `total += amount;
+            \\    }
+            \\    total := 0;
+            \\    bump(5);
+            \\    bump(6);
+            \\    log_all("total", total, "units");
+            \\    log_all();
+            \\}
+    );
+    code_block(
+        45,
+        "text",
+        #string
+            \\total: 11
+            \\total: units
+    );
+    bullet(
+        46,
+        #string,oneline
+            \\A macro keeps the access of the module that declares it: wherever it is expanded,
+            \\its body may call that module's private procedures and use that module's imports,
+            \\and a top-level name in it means what it means in that module, even where the
+            \\caller's module declares the same name ("Visibility and Units"). Below, `main.glo`
+            \\imports neither `Io` nor `next_line`.
+    );
+    code_block(
+        47,
+        "glosso",
+        #string
+            \\// logging.glo
+            \\#import "Io";
+            \\
+            \\line_count := 0;
+            \\
+            \\next_line :: () -> s64 {
+            \\    line_count += 1;
+            \\    return line_count;
+            \\}
+            \\
+            \\#enable(public);
+            \\
+            \\log :: (text: str) #expand {
+            \\    print("{}: {}\n", next_line(), text);
+            \\}
+    );
+    code_block(
+        48,
+        "glosso",
+        #string
+            \\// main.glo
+            \\#import "logging.glo";
+            \\
+            \\main :: () {
+            \\    log("starting");
+            \\    log("done");
+            \\}
+    );
+    code_block(
+        49,
+        "text",
+        #string
+            \\1: starting
+            \\2: done
+    );
+}
+
+render_section_104 :: () {
+    paragraph(
+        0,
+        #string,oneline
+            \\This chapter describes patterns as compile-time values: quoting a pattern with
+            \\`#pattern`, the type `Pattern`, splicing a quote with `#insert`, patterns as
+            \\parameters and results, the names inside a quote, the `ToPattern` typeclass, and the
+            \\`Meta` procedures that answer questions about patterns. It assumes "Pattern
+            \\Matching" and "Pattern Coverage", and the `#insert` of "Quoting and Inserting Code:
+            \\`#code` and `#insert`".
+    );
+    subheading(1, "Quoting a pattern");
+    paragraph(
+        2,
+        #string,oneline
+            \\`#pattern P` followed by neither `= value` nor `:= value` is a quote: a value of type
+            \\`Pattern` that holds the pattern `P` without matching anything. A quote exists only
+            \\while compiling; bind it with `::`. `#insert` puts it wherever a pattern can stand:
+            \\a case label, a `#pattern P = value` test, a `#pattern P := value else { ... }`
+            \\binding, and inside another pattern or quote. The pattern is checked against the
+            \\subject where it is inserted, and its captures are bound there under the names the
+            \\quote gives them.
+    );
+    code_block(
+        3,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\
+            \\Token :: union { Number: f64; Name: str; Comma: void; Eof: void; }
+            \\
+            \\NUMBER    :: #pattern Token.Number(n);
+            \\NAME      :: #pattern Token.Name(text);
+            \\SEPARATOR :: #pattern .Comma | .Eof;
+            \\
+            \\describe :: (t: Token) {
+            \\    if t == {
+            \\    case #insert NUMBER;    print("number {}\n", n);
+            \\    case #insert NAME;      print("name {}\n", text);
+            \\    case #insert SEPARATOR; print("separator\n");
+            \\    }
+            \\}
+            \\
+            \\main :: () {
+            \\    describe(.Number(2.5));
+            \\    describe(.Name("x"));
+            \\    describe(.Eof);
+            \\    t: Token = .Name("y");
+            \\    if #pattern #insert NAME = t print("it is {}\n", text);
+            \\}
+    );
+    code_block(
+        4,
+        "text",
+        #string
+            \\number 2.5
+            \\name x
+            \\separator
+            \\it is y
+    );
+    paragraph(
+        5,
+        #string,oneline
+            \\Any pattern can be quoted, ranges and or-patterns included, and a quote can be
+            \\inserted in a part of a larger pattern. `#insert (10..=20)` inserts a range value
+            \\directly (see `ToPattern` below).
+    );
+    code_block(
+        6,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\
+            \\SMALL :: #pattern 1..=3 | 7;
+            \\LARGE :: #pattern 100..;
+            \\
+            \\classify :: (n: s64) -> str {
+            \\    if n == {
+            \\    case #insert SMALL;     return "small";
+            \\    case #insert LARGE;     return "large";
+            \\    case #insert (10..=20); return "teen-ish";
+            \\    else;                   return "other";
+            \\    }
+            \\}
+            \\
+            \\Shape :: union { Circle: f64; Square: s64; }
+            \\
+            \\main :: () {
+            \\    for n: .[2, 7, 15, 150, 50] print("[{}]", classify(n));
+            \\    print("\n");
+            \\    s: Shape = .Square(3);
+            \\    if #pattern Shape.Square(#insert SMALL) = s print("a small square\n");
+            \\    if s == {
+            \\    case Shape.Square(#insert SMALL) | Shape.Square(#insert LARGE); print("extreme\n");
+            \\    else; print("ordinary\n");
+            \\    }
+            \\}
+    );
+    code_block(
+        7,
+        "text",
+        #string
+            \\[small][small][teen-ish][large][other]
+            \\a small square
+            \\extreme
+    );
+    paragraph(
+        8,
+        #string,oneline
+            \\A quote may combine other quotes; the alternatives of an or-pattern must bind the
+            \\same names at the same types:
+    );
+    code_block(
+        9,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\
+            \\Shape :: union { Circle: f64; Square: f64; Empty: void; }
+            \\
+            \\ROUND  :: #pattern .Circle(size);
+            \\SQUARE :: #pattern .Square(size);
+            \\SIZED  :: #pattern #insert ROUND | #insert SQUARE;
+            \\
+            \\size_of_shape :: (s: Shape) -> f64 {
+            \\    #pattern #insert SIZED := s else { return 0.0; }
+            \\    return size;
+            \\}
+            \\
+            \\main :: () {
+            \\    print("{} ", size_of_shape(.Circle(1.5)));
+            \\    print("{} ", size_of_shape(.Square(2.0)));
+            \\    print("{}\n", size_of_shape(.Empty));
+            \\}
+    );
+    code_block(
+        10,
+        "text",
+        #string
+            \\1.5 2.0 0.0
+    );
+    paragraph(
+        11,
+        #string,oneline
+            \\Like a `Code` value, a `Pattern` cannot be stored in a variable or a field:
+    );
+    code_block(
+        12,
+        "glosso",
+        #string
+            \\// pattern_field.glo
+            \\// Does not compile
+            \\Rule :: struct {
+            \\    name: str;
+            \\    shape: Pattern;
+            \\}
+            \\
+            \\main :: () {}
+    );
+    code_block(
+        13,
+        "text",
+        #string
+            \\error: field 'shape' has the compile-time-only type 'Pattern', which has no storage
+            \\  --> pattern_field.glo:3:1
+    );
+    subheading(14, "Patterns as parameters and results");
+    paragraph(
+        15,
+        #string,oneline
+            \\A `#comptime` parameter of type `Pattern` takes a quote, and the procedure is
+            \\compiled once for each quote it receives. A procedure that returns a `Pattern` runs
+            \\while compiling ("Compile-Time Evaluation") and can build a pattern from its
+            \\arguments; `exactly` below splices its argument into the quote.
+    );
+    code_block(
+        16,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\
+            \\Token :: union { Number: f64; Name: str; Eof: void; }
+            \\
+            \\matches :: (#comptime p: Pattern, t: Token) -> bool {
+            \\    return #pattern #insert p = t;
+            \\}
+            \\
+            \\exactly :: (#comptime v: f64) -> Pattern {
+            \\    return #pattern Token.Number(== ``v);
+            \\}
+            \\
+            \\main :: () {
+            \\    a: Token = .Number(1.5);
+            \\    b: Token = .Name("x");
+            \\    print("{} {}\n", matches(#pattern .Number(_), a), matches(#pattern .Number(_), b));
+            \\    print("{} {}\n", matches(exactly(1.5), a), matches(exactly(2.0), a));
+            \\    if a == {
+            \\    case #insert exactly(0.5) | #insert exactly(1.5); print("a half\n");
+            \\    else; print("something else\n");
+            \\    }
+            \\}
+    );
+    code_block(
+        17,
+        "text",
+        #string
+            \\true false
+            \\true false
+            \\a half
+    );
+    subheading(18, "Names inside a quote");
+    paragraph(
+        19,
+        #string,oneline
+            \\A plain name in a quoted pattern binds a capture, unless it names a constant where
+            \\the pattern is used; then it compares with the constant. A name with one backtick
+            \\directly in front of it always compares, with the variable or constant of that name
+            \\where the pattern is used. A name with two backticks in front of it is a splice: it
+            \\is replaced by the value the name has where the quote is written, as in a `#code`
+            \\quote. For a value comparison, `== name` in a pattern ("Pattern Matching") works in a
+            \\quote too.
+    );
+    code_block(
+        20,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\
+            \\LIMIT :: 10;
+            \\
+            \\AT_LIMIT :: #pattern `limit;     // compares with `limit` where it is used
+            \\CAPTURE  :: #pattern limit;      // binds a new `limit`
+            \\TEN      :: #pattern ``LIMIT;    // the value LIMIT has here: 10
+            \\AT_CONST :: #pattern LIMIT;      // a constant where it is used: compares
+            \\
+            \\check :: (n: s64, limit: s64) {
+            \\    if n == {
+            \\    case #insert AT_LIMIT; print("{} equals limit {}\n", n, limit);
+            \\    else;                  print("{} is not limit {}\n", n, limit);
+            \\    }
+            \\}
+            \\
+            \\main :: () {
+            \\    check(3, 3);
+            \\    check(4, 3);
+            \\    if #pattern #insert CAPTURE = 42 print("captured {}\n", limit);
+            \\    if #pattern #insert TEN = 10 print("ten\n");
+            \\    if #pattern #insert AT_CONST = 10 print("LIMIT\n");
+            \\}
+    );
+    code_block(
+        21,
+        "text",
+        #string
+            \\3 equals limit 3
+            \\4 is not limit 3
+            \\captured 42
+            \\ten
+            \\LIMIT
+    );
+    subheading(22, "Values as patterns: `ToPattern`");
+    paragraph(
+        23,
+        #string,oneline
+            \\`#insert` in a pattern also accepts a value whose type has an instance of the Prelude
+            \\typeclass `ToPattern`, whose one member is `to_pattern :: (#comptime value: T) ->
+            \\Pattern`. The Prelude gives the integer and `rune` ranges (`a..b`, `a..=b`, `a..`,
+            \\`..b`, `..=b` and `..`) instances, and `to_pattern(range)` returns the pattern of a
+            \\range. A type of a program can describe its own values as patterns:
+    );
+    code_block(
+        24,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\
+            \\Status_Class :: enum { Success; Redirect; Client_Error; Server_Error; }
+            \\
+            \\Status_Class ::: instance ToPattern {
+            \\    to_pattern :: (#comptime class: Status_Class) -> Pattern {
+            \\        if class == {
+            \\        case .Success;      return to_pattern(200..=299);
+            \\        case .Redirect;     return to_pattern(300..=399);
+            \\        case .Client_Error; return to_pattern(400..=499);
+            \\        case .Server_Error; return to_pattern(500..=599);
+            \\        }
+            \\    }
+            \\}
+            \\
+            \\describe :: (status: s64) -> str {
+            \\    if status == {
+            \\    case #insert Status_Class.Success;      return "success";
+            \\    case #insert Status_Class.Redirect;     return "redirect";
+            \\    case #insert Status_Class.Client_Error; return "client error";
+            \\    case #insert Status_Class.Server_Error; return "server error";
+            \\    else;                                   return "unknown";
+            \\    }
+            \\}
+            \\
+            \\main :: () {
+            \\    for status: .[200, 301, 404, 503, 42] print("{} {}\n", status, describe(status));
+            \\}
+    );
+    code_block(
+        25,
+        "text",
+        #string
+            \\200 success
+            \\301 redirect
+            \\404 client error
+            \\503 server error
+            \\42 unknown
+    );
+    paragraph(
+        26,
+        #string,oneline
+            \\Without `#insert`, the value is an ordinary enum-member pattern, which does not fit an
+            \\integer subject:
+    );
+    code_block(
+        27,
+        "glosso",
+        #string
+            \\// without_insert.glo
+            \\// Does not compile
+            \\Status_Class :: enum { Success; Redirect; }
+            \\
+            \\describe :: (status: s64) -> str {
+            \\    if status == {
+            \\    case Status_Class.Success; return "success";
+            \\    else;                      return "other";
+            \\    }
+            \\}
+            \\
+            \\main :: () {}
+    );
+    code_block(
+        28,
+        "text",
+        #string
+            \\error: got Status_Class, expected s64
+            \\  --> without_insert.glo:7:23
+    );
+    subheading(29, "Questions about patterns");
+    paragraph(
+        30,
+        #string,oneline
+            \\`Meta` has procedures that check patterns against a subject type, as the compiler's
+            \\own coverage check does ("Pattern Coverage"), and report what they find. The subject
+            \\type comes first; every pattern must fit it. A list of patterns is a `[]Pattern`: a
+            \\literal `.[...]` of quotes converts in the call, and a constant array of quotes is
+            \\passed as a view (`HANDLED[..]`).
+    );
+    table_header(31, "Procedure   —   Answer");
+    table_row(
+        32,
+        "`pattern_binder_count(T, P)`   |   How many names `P` binds when matched against a `T`, as an `ssize`. `_` binds nothing, and a name bound in every alternative of an or-pattern counts once."
+    );
+    table_row(
+        33,
+        "`pattern_binder_name(T, P, i)`, `pattern_binder_type(T, P, i)`   |   The name and the type of binder `i`, in the order the pattern writes them."
+    );
+    table_row(
+        34,
+        "`pattern_missing_count(T, Ps)`   |   How many distinct cases of `T` no pattern of `Ps` matches; 0 means `Ps` covers `T`."
+    );
+    table_row(35, "`pattern_missing(T, Ps, i)`   |   Missing case `i`, as pattern text: `Token.Comma`, `?_`, `10..=199`.");
+    table_row(
+        36,
+        "`pattern_is_useful(T, Ps, Q)`   |   Whether `Q` matches some value of `T` that no pattern of `Ps` matches."
+    );
+    code_block(
+        37,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\#import "Meta";
+            \\
+            \\Token :: union { Number: f64; Name: str; Comma: void; Eof: void; }
+            \\Pair :: struct { key: str; count: s64; }
+            \\
+            \\ENTRY :: #pattern Pair.{ .key = name, .count = n };
+            \\HANDLED :: .[#pattern Token.Number(_), #pattern Token.Name(_)];
+            \\
+            \\main :: () {
+            \\    #inline for i: 0..#comptime pattern_binder_count(Pair, ENTRY) {
+            \\        print("binder {}: {} {}\n", i, pattern_binder_name(Pair, ENTRY, i),
+            \\            type_name(pattern_binder_type(Pair, ENTRY, i)));
+            \\    }
+            \\    MISSING :: pattern_missing_count(Token, HANDLED[..]);
+            \\    print("{} cases missing\n", MISSING);
+            \\    #inline for i: 0..MISSING print("  {}\n", pattern_missing(Token, HANDLED[..], i));
+            \\    print("{} {}\n", pattern_is_useful(Token, HANDLED[..], #pattern .Eof),
+            \\        pattern_is_useful(Token, HANDLED[..], #pattern .Name("x")));
+            \\    print("{} {}\n", pattern_missing(u8, .[#pattern 0..=9, #pattern 200..], 0),
+            \\        pattern_missing(?s64, .[#pattern null], 0));
+            \\}
+    );
+    code_block(
+        38,
+        "text",
+        #string
+            \\binder 0: name str
+            \\binder 1: n s64
+            \\2 cases missing
+            \\  Token.Comma
+            \\  Token.Eof
+            \\true false
+            \\10..=199 ?_
+    );
+    paragraph(
+        39,
+        #string,oneline
+            \\A pattern that does not fit the subject type, and an index past the last binder, are
+            \\errors:
+    );
+    code_block(
+        40,
+        "glosso",
+        #string
+            \\// wrong_subject.glo
+            \\// Does not compile
+            \\#import "Meta";
+            \\
+            \\ROUND :: #pattern .Circle(r);
+            \\
+            \\main :: () {
+            \\    n := pattern_binder_count(s64, ROUND);
+            \\}
+    );
+    code_block(
+        41,
+        "text",
+        #string
+            \\error: union variant pattern needs a union value, got s64
+            \\  --> wrong_subject.glo:5:19
+    );
+    code_block(
+        42,
+        "glosso",
+        #string
+            \\// binder_index.glo
+            \\// Does not compile
+            \\#import "Meta";
+            \\
+            \\Shape :: union { Circle: f64; Square: f64; }
+            \\ROUND :: #pattern .Circle(r);
+            \\
+            \\main :: () {
+            \\    name := pattern_binder_name(Shape, ROUND, 1);
+            \\}
+    );
+    code_block(
+        43,
+        "text",
+        #string
+            \\error: pattern binder index out of range
+            \\  --> binder_index.glo:9:13
+    );
+}

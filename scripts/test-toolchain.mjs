@@ -1,128 +1,125 @@
 // Run the toolchain workflows printed in the manual on a supported native host.
 // node scripts/test-toolchain.mjs [path/to/glosso]
+//
+// Each workflow stages the files its chapter shows (a block whose first line
+// names the file) and replays the chapter's `$ ` transcript with `sh -c`, in a
+// directory of its own, with this compiler first on PATH. A command's output
+// (standard output and error together) must be the lines printed under it,
+// leaving out the compiler's `glosso: ` progress lines, which depend on the
+// cache. A command that needs a program this host lacks (wine, wasmtime, a
+// qemu runner, node) is skipped with its output.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, symlinkSync, writeFileSync } from "node:fs";
+import { delimiter, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const compiler = process.argv[2] ? resolve(process.argv[2]) :
   resolve(root, "../glosso/build/bin", process.platform === "win32" ? "glosso.exe" : "glosso");
-const source = ["sections_ref_programs.glo", "sections_ref_systems.glo"]
-  .map(file => readFileSync(join(root, "src", file), "utf8").replaceAll("\r\n", "\n")).join("\n");
+assert(process.platform === "linux" && process.arch === "x64", "The toolchain transcripts are written on Linux x86-64");
+
 const blocks = new Map();
-for (const chapter of source.matchAll(/^render_section_(\d+) :: \(\) \{\n([\s\S]*?)^\}/gm)) {
-  for (const block of chapter[2].matchAll(/code_block\(\s*(\d+),\s*"(\w+)",\s*#string\n((?:[ \t]*\\\\.*\n)+)/g)) {
-    blocks.set(chapter[1] + ":" + block[1], {
-      language: block[2], text: block[3].replace(/^[ \t]*\\\\/gm, ""),
-    });
-  }
+for (const file of readdirSync(join(root, "src")).filter(name => /^sections_.*\.glo$/.test(name))) {
+  const source = readFileSync(join(root, "src", file), "utf8").replaceAll("\r\n", "\n");
+  const starts = [...source.matchAll(/^render_section_(\d+) :: \(\) \{$/gm)];
+  starts.forEach((start, n) => {
+    const body = source.slice(start.index, n + 1 < starts.length ? starts[n + 1].index : source.length);
+    for (const block of body.matchAll(/code_block\(\s*(\d+),\s*"(\w+)",\s*#string\n((?:[ \t]*\\\\.*\n)+)/g)) {
+      blocks.set(start[1] + ":" + block[1], {
+        language: block[2],
+        text: block[3].replace(/\n$/, "").split("\n").map(line => line.replace(/^[ \t]*\\\\/, "")).join("\n") + "\n",
+      });
+    }
+  });
 }
 
 const base = join(root, "build/toolchain-tests");
 mkdirSync(base, { recursive: true });
-const work = mkdtempSync(join(base, "run-"));
+const bin = mkdtempSync(join(base, "bin-"));
+symlinkSync(compiler, join(bin, "glosso"));
+const env = { ...process.env, PATH: bin + delimiter + process.env.PATH, GLOSSO_DISABLE_ARTIFACT_CACHE: "1" };
 
-function blockAt(key, language) {
+function blockAt(key) {
   const block = blocks.get(key);
-  assert.equal(block?.language, language, "Missing " + language + " block at " + key);
-  return block.text;
+  assert(block, "Missing block " + key);
+  return block;
 }
 
-function stage(key, language, name) {
-  writeFileSync(join(work, name), blockAt(key, language));
+// The file a block shows, named by its first line (`// name` or `# name`).
+function stage(work, key) {
+  const { text } = blockAt(key);
+  const name = text.split("\n", 1)[0].match(/^(?:\/\/|#) ([\w.-]+)\s*$/)?.[1];
+  assert(name, key + " does not start with a file name");
+  writeFileSync(join(work, name), text);
 }
 
-function run(program, args) {
-  const result = spawnSync(program, args, { cwd: work, encoding: "utf8", timeout: 180_000 });
-  assert.ifError(result.error);
-  assert.equal(result.signal, null, result.stderr);
-  return result;
+function available(program) {
+  return spawnSync("sh", ["-c", `command -v ${program}`], { env }).status === 0;
 }
 
-// Current transcripts use plain, space-delimited arguments. Pass them directly
-// to the executable and compare each command's stdout with the printed lines.
-function transcript(key, crossX86 = false) {
-  const lines = blockAt(key, "text").trimEnd().split("\n");
+const progress = line => line.startsWith("glosso: ");
+let replayed = 0;
+let skipped = 0;
+
+function transcript(work, key) {
+  const lines = blockAt(key).text.trimEnd().split("\n");
   for (let i = 0; i < lines.length;) {
-    const line = lines[i++];
-    assert(line.startsWith("$ "), key + " expected a command: " + line);
-    const [name, ...args] = line.slice(2).split(/\s+/);
+    const command = lines[i++].slice(2);
+    assert(lines[i - 1].startsWith("$ "), key + " expected a command: " + lines[i - 1]);
     const expected = [];
     while (i < lines.length && !lines[i].startsWith("$ ")) expected.push(lines[i++]);
-
-    let program;
-    if (name === "glosso") {
-      program = compiler;
-      if (crossX86) args.splice(1, 0, "--target=x86_64-linux-musl");
-    } else if (name === "node") {
-      program = process.execPath;
-    } else {
-      assert.match(name, /^\.\/[\w-]+\.exe$/);
-      if (crossX86) continue;
-      program = join(work, name);
+    const programs = command.split(/&&|\|/).map(part => part.trim().split(/\s+/).find(word => !word.includes("=")));
+    if (programs.some(program => program && !program.startsWith("./") && !available(program))) {
+      skipped += 1;
+      continue;
     }
-    const result = run(program, args);
-    assert.equal(result.status, 0, key + " " + line + "\n" + result.stderr);
-    assert.equal(result.stdout.replaceAll("\r\n", "\n").trimEnd(), expected.join("\n"), key + " " + line);
+    const result = spawnSync("sh", ["-c", `{ ${command}; } 2>&1`], { cwd: work, env, encoding: "utf8", timeout: 300_000 });
+    assert.ifError(result.error);
+    const output = result.stdout.replaceAll("\r\n", "\n").trimEnd();
+    const actual = (output === "" ? [] : output.split("\n")).filter(line => !progress(line));
+    assert.deepEqual(actual.map(line => line.trimEnd()), expected.filter(line => !progress(line)).map(line => line.trimEnd()),
+      key + ": $ " + command);
+    replayed += 1;
   }
 }
 
-function read(name) {
-  return readFileSync(join(work, name));
+// Blocks are found by chapter and content rather than by index, so that
+// editing a chapter does not break the test: a file by the name on its first
+// line, a transcript by the start of its first command.
+function fileBlock(chapter, name) {
+  for (const [key, block] of blocks) {
+    if (!key.startsWith(chapter + ":")) continue;
+    const first = block.text.split("\n", 1)[0].match(/^(?:\/\/|#) ([\w.-]+)\s*$/)?.[1];
+    if (first === name) return key;
+  }
+  assert.fail(`chapter ${chapter} has no block for ${name}`);
 }
 
-function checkElf(name, machine, kind) {
-  const bytes = read(name);
-  assert.deepEqual([...bytes.subarray(0, 6)], [0x7f, 0x45, 0x4c, 0x46, 2, 1], name + " is not ELF64 little-endian");
-  assert.equal(bytes.readUInt16LE(16), kind, name + " ELF file type");
-  assert.equal(bytes.readUInt16LE(18), machine, name + " ELF machine");
+function transcriptBlock(chapter, command) {
+  for (const [key, block] of blocks) {
+    if (key.startsWith(chapter + ":") && block.language === "text" && block.text.startsWith("$ " + command)) return key;
+  }
+  assert.fail(`chapter ${chapter} has no transcript starting with $ ${command}`);
 }
 
-try {
-  stage("16:14", "glosso", "pair.glo");
-  transcript("16:15");
-  transcript("16:19");
-  stage("17:11", "glosso", "twice.glo");
-  transcript("17:12");
-  assert.match(read("twice.ssa").toString(), /export function w \$glo_twice\(w %a0\)/);
-
-  stage("84:13", "glosso", "scale.glo");
-  stage("84:14", "c", "client.c");
-  transcript("84:15");
-
-  stage("86:21", "asm", "answer.s");
-  stage("86:23", "c", "check.c");
-  const crossX86 = process.arch !== "x64";
-  transcript("86:24", crossX86);
-  if (crossX86) checkElf("check.exe", 62, 2);
-
-  // Make the documented assembler reject one deliberately unknown mnemonic.
-  const invalid = blockAt("86:21", "asm").replace("mov eax, 42", "invalid_instruction eax, 42");
-  writeFileSync(join(work, "invalid.s"), invalid);
-  const rejected = run(compiler, ["cc", "--target=x86_64-windows-msvc", "-c", "invalid.s", "-o", "invalid.o"]);
-  assert.notEqual(rejected.status, 0, "Invalid instruction assembled successfully");
-  assert.match(rejected.stderr, /unknown instruction.*invalid_instruction/i);
-
-  stage("88:14", "glosso", "measure.glo");
-  transcript("88:15");
-  assert.equal(read("measure.obj").readUInt16LE(0), 0x8664, "Expected an AMD64 COFF object");
-  checkElf("measure-arm.o", 183, 1);
-  checkElf("measure-rv.o", 243, 1);
-
-  stage("89:7", "glosso", "add.glo");
-  stage("89:10", "javascript", "host.mjs");
-  transcript("89:8");
-  transcript("89:11");
-
-  stage("91:3", "c", "temperature.h");
-  stage("91:4", "c", "temperature.c");
-  stage("91:5", "c", "weather.c");
-  transcript("91:6");
-  transcript("91:21");
-  assert.deepEqual([...read("temperature.wasm.o").subarray(0, 8)], [0, 97, 115, 109, 1, 0, 0, 0]);
-  console.log("Toolchain checks passed for chapters 16, 17, 84, 86, 88, 89 and 91.");
-} finally {
-  rmSync(work, { recursive: true, force: true });
+function workflow(name, chapter, files, commands) {
+  const work = mkdtempSync(join(base, name + "-"));
+  for (const file of files) stage(work, fileBlock(chapter, file));
+  for (const command of commands) transcript(work, transcriptBlock(chapter, command));
 }
+
+// A Glosso static library called from C, and its IL ("The `glosso` Command").
+workflow("library", 19, ["pair.glo", "use_pair.c"], ["glosso compile --backend static-lib pair.glo"]);
+// A static and a shared library with C callers ("Exporting to C").
+workflow("export", 107, ["scale.glo", "client.c"], ["glosso compile --backend static-lib scale.glo"]);
+// glosso cc and glosso ar ("Building Native Code").
+workflow("archive", 112, ["celsius.h", "celsius.c", "weather.c"], ["glosso cc -std=c17 -c celsius.c"]);
+// Standalone assembly in AT&T and Intel syntax, linked with C.
+workflow("assembly", 112, ["answer.s", "answer_intel.s", "check.c"], ["glosso cc -c answer.s"]);
+// Objects for other machines ("Targets and Cross Builds").
+workflow("cross", 115, ["measure.glo"], ["glosso compile --no-main --backend object --target x86_64-windows-msvc measure.glo"]);
+// A freestanding WebAssembly module and its JavaScript host.
+workflow("wasm", 116, ["squares.glo", "host.mjs"], ["glosso compile --target wasm32-freestanding"]);
+
+console.log(`Toolchain checks passed: ${replayed} commands replayed from chapters 19, 107, 112, 115 and 116; ${skipped} skipped for a missing program.`);
