@@ -58,6 +58,40 @@ const redraw = async () => {
   await evaluate("window.dispatchEvent(new Event('resize'))");
   await frame();
 };
+async function openChapter(index) {
+  const hash = `#/manual/${index}`;
+  const title = `${referenceIndex.manual[index][0]} — Glosso`;
+  await call("Page.navigate", { url: new URL(hash, siteURL).href });
+  await waitFor(`location.hash === ${JSON.stringify(hash)} && document.title === ${JSON.stringify(title)}`);
+  await frame();
+}
+
+async function verifyTouchScroll(selector) {
+  const point = await evaluate(`(() => {
+    const viewport = [...document.querySelectorAll(${JSON.stringify(selector)})]
+      .find(element => element.scrollWidth - element.clientWidth >= 140);
+    if (!viewport) return null;
+    window.layoutTestViewport = viewport;
+    viewport.scrollLeft = 0;
+    viewport.scrollIntoView({ block: 'center' });
+    const bounds = viewport.getBoundingClientRect();
+    return { x: bounds.right - 24, y: Math.max(100, bounds.top + 30), id: viewport.dataset.id };
+  })()`);
+  assert(point, `${selector} should scroll horizontally on mobile`);
+  const touch = (type, distance = 0) => call("Input.dispatchTouchEvent", {
+    type, touchPoints: type === "touchEnd" ? [] : [{ x: point.x - distance, y: point.y }],
+  });
+  await touch("touchStart");
+  await touch("touchMove", 35);
+  await redraw();
+  assert(await evaluate("layoutTestViewport.isConnected"), `${selector} was replaced during a swipe`);
+  for (const distance of [65, 95, 135]) await touch("touchMove", distance);
+  await touch("touchEnd");
+  await waitFor("!layoutTestViewport.isConnected");
+  const scrollLeft = await evaluate(`document.querySelector('[data-id="${point.id}"]').scrollLeft`);
+  assert(scrollLeft >= 90, `${selector} lost its horizontal scroll after a swipe and redraw`);
+}
+
 const indexes = [
   { hash: "#/manual", title: "Language manual", link: "document.querySelector('#scene a[href=\"#/manual/86\"]')", item: referenceIndex.manual[86][0] },
   { hash: "#/std", title: "Standard library", link: "[...document.querySelectorAll('#scene a')].find(link => link.textContent === 'Bindgen')", item: "Bindgen" },
@@ -214,6 +248,48 @@ try {
     }
     await waitFor(`location.hash === ${JSON.stringify(closeRoute)} && document.querySelector('.clay-symbol-anchor')?.getAttribute('href') === ${JSON.stringify(closeRoute)}`);
     console.log(`Reference navigation passed at ${width}px: signatures, return types, parameter details, prose methods, mouse, keyboard focus, reload, Back${width === 390 ? ", and touch" : ""}.`);
+  }
+
+  for (const width of [1280, 390, 320]) {
+    const mobile = width < 860;
+    await call("Emulation.setDeviceMetricsOverride", { width, height: 900, deviceScaleFactor: 1, mobile });
+    await call("Emulation.setTouchEmulationEnabled", { enabled: mobile });
+    await openChapter(56);
+    const clipped = await evaluate(`(() => {
+      const articleRight = document.querySelector('.clay-code-body').getBoundingClientRect().right;
+      const range = document.createRange();
+      return [...document.querySelectorAll('.clay-prose:not(.clay-heading)')].filter(element => {
+        range.selectNodeContents(element);
+        const right = range.getBoundingClientRect().right;
+        const limit = getComputedStyle(element).overflowX === 'hidden'
+          ? Math.min(articleRight, element.getBoundingClientRect().right) : articleRight;
+        return right > limit + 2;
+      }).map(element => element.textContent);
+    })()`);
+    assert.deepEqual(clipped, [], `Text was clipped at ${width}px`);
+    if (mobile) await verifyTouchScroll(".clay-code-body");
+
+    await openChapter(122);
+    const table = await evaluate(`(() => {
+      const viewport = document.querySelector('.clay-table');
+      const cells = [...viewport.querySelectorAll('.clay-text')];
+      const headings = cells.filter(cell => cell.style.fontSize === '10px');
+      const starts = headings.map(cell => cell.offsetLeft);
+      return {
+        labels: headings.map(cell => cell.textContent),
+        gaps: starts.slice(1).map((left, index) => left - starts[index]),
+        sectionInLastColumn: cells.some(cell => cell.offsetLeft === starts[3] && cell.textContent.includes('Constants,')),
+        scrollable: viewport.scrollWidth > viewport.clientWidth + 1,
+        pageFits: document.documentElement.scrollWidth === document.documentElement.clientWidth,
+      };
+    })()`);
+    assert.deepEqual(table.labels, ["DIRECTIVE", "WRITTEN", "DOES", "EXPLAINED IN"]);
+    assert(table.sectionInLastColumn, "Directive references must occupy the fourth column");
+    assert(Math.max(...table.gaps) < 2 * Math.min(...table.gaps), `Unbalanced table columns at ${width}px`);
+    assert.equal(table.scrollable, mobile, `Unexpected table overflow at ${width}px`);
+    assert(table.pageFits, `The table caused the page to scroll horizontally at ${width}px`);
+    if (mobile) await verifyTouchScroll(".clay-table");
+    console.log(`Responsive layout passed at ${width}px: prose, the four-column index${mobile ? ", and touch scrolling" : ""}.`);
   }
   assert.equal(errors.length, 0, JSON.stringify(errors));
 } finally {

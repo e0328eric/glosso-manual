@@ -638,9 +638,30 @@ function proseSegments(value, chars, baseChars) {
   });
 }
 
-function renderProse(element, segments, scope) {
+function canvasFont(fontId, fontSize, inlineCode = false) {
+  const weight = [1, 3, 4].includes(fontId) ? 700 : 400;
+  const size = inlineCode ? fontSize * .84 : fontSize;
+  const family = fonts[inlineCode ? 2 : fontId] || fonts[0];
+  return `${weight} ${size}px ${family}`;
+}
+
+function inlineCodeWordSpacing(fontId, fontSize) {
+  // Clay measures one space in the surrounding font for the whole paragraph.
+  // Match that width in inline code so the browser draws the same line length.
+  context.font = canvasFont(fontId, fontSize);
+  const proseSpace = context.measureText(" ").width;
+  context.font = canvasFont(fontId, fontSize, true);
+  return `${proseSpace - context.measureText(" ").width}px`;
+}
+
+function renderProse(element, segments, scope, fontId, fontSize) {
+  let codeWordSpacing;
   for (const segment of segments) {
     const node = document.createElement(segment.code ? "code" : "span");
+    if (segment.code && segment.text.includes(" ")) {
+      codeWordSpacing ??= inlineCodeWordSpacing(fontId, fontSize);
+      node.style.wordSpacing = codeWordSpacing;
+    }
     renderReferenceText(node, segment.text, scope, undefined, !segment.code);
     element.appendChild(node);
   }
@@ -890,7 +911,7 @@ function renderCommands(arrayAddress) {
     element.style.left = `${Math.round(x - current.x)}px`;
     const scrollAdjustment = stack.length > 1 ? sidebarScrollTop : 0;
     element.style.top = `${Math.round(y - current.y - scrollAdjustment)}px`;
-    element.style.width = `${Math.max(0, Math.round(width))}px`;
+    element.style.width = isCodeSource ? "max-content" : `${Math.max(0, Math.round(width))}px`;
     element.style.height = `${Math.max(0, Math.round(height))}px`;
     element.style.zIndex = String(data.getInt16(command + 68, true));
     if (stack.length === 1) maximumY = Math.max(maximumY, y + height + 28);
@@ -958,8 +979,10 @@ function renderCommands(arrayAddress) {
       const linkScope = !isSourceLink && !route && !item && !fold && !isHeading && !isAction && !isCodeCopy
         ? referenceScope : undefined;
       if (isGlossoSource) renderHighlighted(element, value, linkScope);
-      else if (fontId === 5 || fontId === 4) renderProse(element, proseSegments(value, chars, data.getUint32(command + 24, true)), linkScope);
-      else if (linkScope && tableViewports.some(viewport => y >= viewport.y && y + height <= viewport.y + viewport.height + 1 && x >= viewport.x))
+      else if (fontId === 5 || fontId === 4) {
+        const baseChars = data.getUint32(command + 24, true);
+        renderProse(element, proseSegments(value, chars, baseChars), linkScope, fontId, fontSize);
+      } else if (linkScope && tableViewports.some(viewport => y >= viewport.y && y + height <= viewport.y + viewport.height + 1 && x >= viewport.x))
         renderReferenceText(element, value, linkScope);
       else element.textContent = value;
       if (fold) {
@@ -1081,11 +1104,13 @@ function renderCommands(arrayAddress) {
     ? [...scene.querySelectorAll("a")].filter(link => link.getAttribute("href") === focusedLink).indexOf(focused) : -1;
   const focusedAction = focused?.dataset.actionId;
   const focusedFold = focused?.dataset.foldId;
+  const focusedViewport = focused?.dataset.id;
   scene.replaceChildren(fragment);
   // Clay redraws on pointer movement. Preserve keyboard focus and code scrolling.
   if (focusedLink) [...scene.querySelectorAll("a")].filter(link => link.getAttribute("href") === focusedLink)[focusedLinkOccurrence]?.focus({ preventScroll: true });
   else if (focusedFold) scene.querySelector(`[data-fold-id="${focusedFold}"]`)?.focus({ preventScroll: true });
   else if (focusedAction) scene.querySelector(`[data-action-id="${focusedAction}"]`)?.focus({ preventScroll: true });
+  else if (focusedViewport) scene.querySelector(`.clay-scroll-region[data-id="${focusedViewport}"]`)?.focus({ preventScroll: true });
   else if (focused) scene.focus({ preventScroll: true });
   for (const viewport of [...codeViewports, ...tableViewports]) viewport.element.scrollLeft = codeScrollPositions.get(viewport.element.dataset.id) ?? 0;
   const activeScrollbar = scene.querySelector(".clay-scrollbar");
@@ -1177,6 +1202,32 @@ function deferNativePointerRelease(event) {
   requestAnimationFrame(() => {
     if (nativePointerPress === press) finishNativePointerPress();
   });
+}
+
+function cancelNativePointerPress(event) {
+  const press = nativePointerPress;
+  if (press?.pointerId !== event.pointerId) return;
+  // The browser cancels pointer events when it takes over a touch scroll.
+  press.scrollRegion = event.pointerType === "touch" && event.target.closest(".clay-scroll-region");
+  if (!press.scrollRegion) finishNativePointerPress();
+}
+
+function releaseNativeScrollTouch(event) {
+  const press = nativePointerPress;
+  const region = press?.scrollRegion;
+  if (!region || event.touches.length) return;
+  let timer;
+  const waitForScroll = () => {
+    clearTimeout(timer);
+    // Preserve momentum after the finger lifts and release even if the
+    // browser panned vertically or the region was already at its edge.
+    timer = setTimeout(() => {
+      region.removeEventListener("scroll", waitForScroll);
+      if (nativePointerPress === press) finishNativePointerPress();
+    }, 120);
+  };
+  region.addEventListener("scroll", waitForScroll, { passive: true });
+  waitForScroll();
 }
 
 function setView(nextView, focusSearch = false) {
@@ -1300,7 +1351,9 @@ window.addEventListener("pointerdown", event => {
 }, { capture: true });
 window.addEventListener("pointerup", deferNativePointerRelease, { capture: true });
 window.addEventListener("click", finishNativePointerPress, { capture: true });
-window.addEventListener("pointercancel", finishNativePointerPress, { capture: true });
+window.addEventListener("pointercancel", cancelNativePointerPress, { capture: true });
+window.addEventListener("touchend", releaseNativeScrollTouch, { capture: true, passive: true });
+window.addEventListener("touchcancel", releaseNativeScrollTouch, { capture: true, passive: true });
 window.addEventListener("blur", finishNativePointerPress);
 document.addEventListener("click", handleDocumentLink);
 // Back/Forward updates the URL before hashchange. Apply its earlier popstate
@@ -1371,15 +1424,15 @@ const imports = {
       const fontSize = data.getUint16(config + 22, true);
       const letterSpacing = data.getUint16(config + 24, true);
       const value = textAt(chars, length);
-      context.font = `${[1, 3, 4].includes(fontId) ? 700 : 400} ${fontSize}px ${fonts[fontId] || fonts[0]}`;
+      const font = canvasFont(fontId, fontSize);
+      context.font = font;
       const metrics = context.measureText(value);
       let measuredWidth = metrics.width;
       if (fontId === 5 || fontId === 4) {
         const baseChars = data.getUint32(textSlice + 8, true);
+        const codeFont = canvasFont(fontId, fontSize, true);
         measuredWidth = proseSegments(value, chars, baseChars).reduce((total, segment) => {
-          context.font = segment.code
-            ? `${[1, 3, 4].includes(fontId) ? 700 : 400} ${fontSize * .84}px ${fonts[2]}`
-            : `${fontId === 4 ? 700 : 400} ${fontSize}px ${fonts[fontId]}`;
+          context.font = segment.code ? codeFont : font;
           return total + context.measureText(segment.text).width;
         }, 0);
       }

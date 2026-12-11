@@ -26,7 +26,7 @@ FONT_BODY: u16: 5;
 FRAME_TEXT_CAPACITY: ssize: 2 * 1024 * 1024;
 frame_text_storage: [FRAME_TEXT_CAPACITY]u8;
 frame_text_cursor: ssize = 0;
-content_table_open: bool = false;
+content_table_columns: s32 = 0;
 // Kept here because content tables are emitted by the shared primitives,
 // before the manual and reference views split into their own modules.
 document_viewport_width: f32 = 1280.0;
@@ -293,9 +293,9 @@ close_element :: () {
 }
 
 finish_content_table :: () {
-    if !content_table_open return;
+    if content_table_columns == 0 return;
     close_element();
-    content_table_open = false;
+    content_table_columns = 0;
 }
 
 wrap_long_words :: (value: str, columns: ssize) -> str {
@@ -326,7 +326,7 @@ wrap_long_words :: (value: str, columns: ssize) -> str {
     return frame_string_from_raw_parts(storage + start, frame_text_cursor - start);
 }
 
-emit_text :: (value: str, style: Clay_TextElementConfig) {
+emit_text :: (value: str, style: Clay_TextElementConfig, available_width: f32 = 0) {
     // Clay retains text pointers until Clay_EndLayout. Frame-local formatted
     // strings can otherwise be recycled while later elements are emitted.
     display := value;
@@ -334,7 +334,8 @@ emit_text :: (value: str, style: Clay_TextElementConfig) {
         // Clay wraps at whitespace only. Bound very long identifiers and
         // numeric literals as Rustdoc's overflow-wrap:anywhere does, while
         // preserving source and copy text in the non-wrapping code blocks.
-        budget := article_content_width() - 40;
+        budget := available_width;
+        if budget <= 0 budget = article_content_width() - 40;
         columns := cast(ssize)(budget / (cast(f32) style.fontSize * 0.6));
         display = wrap_long_words(value, columns);
     }
@@ -452,18 +453,20 @@ note :: (index: s32, value: str) {
 }
 
 TABLE_HEADER_SEPARATOR :: "   —   ";
-TABLE_ROW_SEPARATOR :: "   |   ";
+// A separator at the start of a #string,oneline continuation can have just
+// one leading space. The cell trim also handles the usual three spaces.
+TABLE_ROW_SEPARATOR :: " |   ";
 
-content_table_column_width :: (columns: s32, column_index: s32) -> f32 {
-    if columns == 2 && column_index == 0 return 224;
-    if columns == 3 && column_index == 0 return 176;
-    if columns == 3 && column_index == 2 return 168;
-    return 0;
+content_table_column_width :: (width: f32, columns: s32, column_index: s32) -> f32 {
+    if columns == 1 return width;
+    first_width := width * 0.7 / cast(f32) columns;
+    if column_index == 0 return first_width;
+    return (width - first_width) / cast(f32)(columns - 1);
 }
 
-content_table_width :: () -> f32 {
+content_table_width :: (minimum: f32 = 640) -> f32 {
     width := article_content_width();
-    if width < 640 return 640;
+    if width < minimum return minimum;
     return width;
 }
 
@@ -525,119 +528,84 @@ table_text_index_from :: (
 }
 
 render_table_cell :: (
-    row_index: s32,
-    column_index: s32,
-    columns: s32,
+    width: f32,
     value: str,
     header: bool,
 ) {
     cell := column_box();
-    fixed_width := content_table_column_width(columns, column_index);
-    if fixed_width > 0 {
-        cell.layout.sizing.width = fixed_axis(fixed_width);
-    } else {
-        cell.layout.sizing.width = grow_axis(72);
-    }
+    cell.layout.sizing.width = fixed_axis(width);
     if header cell.layout.padding = padding(8, 8);
     else      cell.layout.padding = padding(8, 12);
-    cell_name := "table-data-cell";
-    if header cell_name = "table-header-cell";
-    open_indexed(cell_name, row_index * 4 + column_index, cell);
+    Clay__OpenElement();
+    Clay__ConfigureOpenElement(cell);
     display := table_display_text(table_trim(value), header);
-    if fixed_width > 0 display = wrap_long_words(display, cast(ssize)((fixed_width - 16) / 8));
+    style := text_style(14, color(66, 65, 62), FONT_SANS, 22);
     if header {
-        emit_text(display, text_style(10, color(109, 107, 102), FONT_SANS_BOLD, 18));
+        style = text_style(10, color(109, 107, 102), FONT_SANS_BOLD, 18);
     } else if table_text_index_from(value, "`") >= 0 {
-        emit_text(display, text_style(13, color(23, 50, 158), FONT_MONO, 22));
-    } else {
-        emit_text(display, text_style(14, color(66, 65, 62), FONT_SANS, 22));
+        style = text_style(13, color(23, 50, 158), FONT_MONO, 22);
     }
+    emit_text(display, style, width - 16);
     close_element();
 }
 
-render_table_cells :: (
-    row_index: s32,
-    value: str,
-    separator: str,
-    header: bool,
-) {
-    first := table_text_index_from(value, separator);
-    columns: s32 = 1;
-    second: ssize = -1;
-    if first >= 0 {
-        columns = 2;
-        second = table_text_index_from(value, separator, first + separator.count);
-        if second >= 0 columns = 3;
-    }
-
-    if columns == 1 {
-        render_table_cell(row_index, 0, columns, value, header);
-        return;
-    }
-    render_table_cell(row_index, 0, columns, value[0..first], header);
-    if columns == 2 {
-        render_table_cell(
-            row_index,
-            1,
-            columns,
-            value[first + separator.count..value.count],
-            header,
-        );
-        return;
-    }
-    render_table_cell(
-        row_index,
-        1,
-        columns,
-        value[first + separator.count..second],
-        header,
-    );
-    render_table_cell(
-        row_index,
-        2,
-        columns,
-        value[second + separator.count..value.count],
-        header,
-    );
-}
-
-begin_content_table :: (index: s32) {
+begin_content_table :: (index: s32, value: str, separator: str) {
     table := column_box();
     table.layout.sizing.width = fixed_axis(article_content_width());
     table.layout.padding.bottom = 16;
     table.backgroundColor = color(255, 253, 248);
     table.userData = cast,const([*]void) "table-scroll".data;
     open_indexed("content-table", index, table);
-    content_table_open = true;
+
+    content_table_columns = 1;
+    next := table_text_index_from(value, separator);
+    while next >= 0 {
+        content_table_columns += 1;
+        next = table_text_index_from(value, separator, next + separator.count);
+    }
+}
+
+render_content_table_row :: (index: s32, value: str, separator: str, header: bool) {
+    // Keep narrow columns readable and let the browser scroll the table if
+    // the article cannot accommodate its minimum width.
+    width := content_table_width(cast(f32) content_table_columns * 140);
+    row: Clay_ElementDeclaration;
+    row.layout.sizing.width = fixed_axis(width);
+    row.layout.sizing.height = fit_axis();
+    row.layout.layoutDirection = CLAY_LEFT_TO_RIGHT;
+    row.border.color = color(216, 209, 197);
+    row.border.width.bottom = 1;
+    row_name := "table-row";
+    if header row_name = "table-head";
+    open_indexed(row_name, index, row);
+
+    start: ssize = 0;
+    for column: 0..content_table_columns {
+        end := value.count;
+        next := value.count;
+        if column < content_table_columns - 1 {
+            at := table_text_index_from(value, separator, start);
+            if at >= 0 {
+                end = at;
+                next = at + separator.count;
+            }
+        }
+        cell_width := content_table_column_width(width, content_table_columns, column);
+        render_table_cell(cell_width, value[start..end], header);
+        start = next;
+    }
+    close_element();
 }
 
 table_header :: (index: s32, value: str) {
     finish_content_table();
-    begin_content_table(index);
-    row: Clay_ElementDeclaration;
-    row.layout.sizing.width = grow_axis();
-    row.layout.sizing.height = fit_axis();
-    row.layout.layoutDirection = CLAY_LEFT_TO_RIGHT;
-    row.border.color = color(216, 209, 197);
-    row.border.width.bottom = 1;
-    row.layout.sizing.width = fixed_axis(content_table_width());
-    open_indexed("table-head", index, row);
-    render_table_cells(index, value, TABLE_HEADER_SEPARATOR, true);
-    close_element();
+    begin_content_table(index, value, TABLE_HEADER_SEPARATOR);
+    render_content_table_row(index, value, TABLE_HEADER_SEPARATOR, true);
 }
 
 table_row :: (index: s32, value: str) {
-    if !content_table_open begin_content_table(index);
-    row: Clay_ElementDeclaration;
-    row.layout.sizing.width = grow_axis();
-    row.layout.sizing.height = fit_axis();
-    row.layout.layoutDirection = CLAY_LEFT_TO_RIGHT;
-    row.border.color = color(216, 209, 197);
-    row.border.width.bottom = 1;
-    row.layout.sizing.width = fixed_axis(content_table_width());
-    open_indexed("table-row", index, row);
-    render_table_cells(index, value, TABLE_ROW_SEPARATOR, false);
-    close_element();
+    if content_table_columns == 0 begin_content_table(index, value, TABLE_ROW_SEPARATOR);
+    render_content_table_row(index, value, TABLE_ROW_SEPARATOR, false);
 }
 
 #import "Strings/Utf8";
