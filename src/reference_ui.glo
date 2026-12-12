@@ -16,7 +16,7 @@ APP_VIEW_STANDARD_LIBRARY: s32: 1;
 APP_VIEW_SEARCH: s32: 2;
 
 SEARCH_RESULTS_PER_PAGE: s32: 20;
-MAX_SEARCH_RESULTS: s32: 100;
+MAX_SEARCH_RESULTS: s32: cast(s32)(SECTION_COUNT + STD_MODULE_COUNT + STD_SYMBOL_COUNT);
 
 Search_Result :: struct {
     kind: s32; // 0 = manual section, 1 = module, 2 = standard-library symbol
@@ -151,6 +151,13 @@ manual_set_search_results :: (data: [*]const s32, count: s32) #c_call {
     }
 }
 
+manual_get_search_page :: () -> s32 #c_call {
+    return search_page;
+}
+manual_set_search_page :: (page: s32) #c_call {
+    search_page = clamp_page(page, search_result_count, SEARCH_RESULTS_PER_PAGE);
+}
+
 manual_get_view :: () -> s32 #c_call {
     return app_view;
 }
@@ -181,6 +188,8 @@ manual_keep_browser_exports_reachable :: () {
     manual_get_type();
     manual_toggle_fold(-1);
     manual_set_search_results(cast([*]s32) &empty_result_storage, 0);
+    manual_get_search_page();
+    manual_set_search_page(0);
     manual_get_view();
     manual_get_section();
     manual_get_module();
@@ -228,6 +237,7 @@ render_reference_pager :: (
     render_pager_button(previous_name, "Previous page", page > 0);
     label_box := column_box();
     label_box.layout.sizing.width = fixed_axis(132);
+    if reference_viewport_width < 520.0 label_box.layout.sizing.width = fit_axis();
     label_box.layout.padding = padding(10, 13);
     open_element("page-count", label_box);
     emit_text(
@@ -307,7 +317,7 @@ render_section_heading :: (index: s32, title: str, count: s32) {
     title_box := column_box();
     title_box.layout.sizing.width = grow_axis();
     open_indexed("section-title", index, title_box);
-    emit_text(title, heading_text_style());
+    emit_text(title, heading_text_style(title));
     close_element();
     render_count_badge(200000 + index, count);
     close_element();
@@ -330,20 +340,17 @@ render_compact_section_heading :: (index: s32, title: str, count: s32) {
     close_element();
 }
 
-render_detail_cell :: (name: str, index: s32, value: str, style_kind: s32) {
+render_detail_cell :: (name: str, index: s32, value: str, column: s32, style_kind: s32) {
     cell := column_box();
     cell.layout.sizing.width = grow_axis(80);
     // Keep adjacent columns distinct when a long effect name, such as
     // `released_by`, consumes the complete content width of its cell.
     cell.layout.padding = padding(6, 12);
     open_indexed(name, index, cell);
-    if style_kind == 1 {
-        emit_text(value, text_style(13, color(23, 50, 158), FONT_MONO, 22));
-    } else if style_kind == 2 {
-        emit_text(value, text_style(13, color(109, 107, 102), FONT_SANS, 22));
-    } else {
-        emit_text(value, text_style(11, color(109, 107, 102), FONT_SANS_BOLD, 20));
-    }
+    style := text_style(11, color(109, 107, 102), FONT_SANS_BOLD, 20);
+    if style_kind == 1 style = text_style(13, color(23, 50, 158), FONT_MONO, 22);
+    if style_kind == 2 style = text_style(13, color(109, 107, 102), FONT_SANS, 22);
+    emit_text(value, table_cell_style(style, index, column, style_kind == 0));
     close_element();
 }
 
@@ -373,9 +380,9 @@ render_detail_table :: (
     if reference_viewport_width < 1120.0
         header.layout.sizing.width = fixed_axis(content_table_width());
     open_indexed("detail-table-header", index, header);
-    render_detail_cell("detail-head-one", index, first_header, 0);
-    render_detail_cell("detail-head-two", index, second_header, 0);
-    if columns == 3 render_detail_cell("detail-head-three", index, third_header, 0);
+    render_detail_cell("detail-head-one", index, first_header, 0, 0);
+    render_detail_cell("detail-head-two", index, second_header, 1, 0);
+    if columns == 3 render_detail_cell("detail-head-three", index, third_header, 2, 0);
     close_element();
 
     relative: s32 = 0;
@@ -391,9 +398,9 @@ render_detail_table :: (
         if reference_viewport_width < 1120.0
             row.layout.sizing.width = fixed_axis(content_table_width());
         open_indexed("detail-table-row", row_index, row);
-        render_detail_cell("detail-one", row_index, row_value.first, 1);
-        render_detail_cell("detail-two", row_index, row_value.second, 1);
-        if columns == 3 render_detail_cell("detail-three", row_index, row_value.third, 2);
+        render_detail_cell("detail-one", row_index, row_value.first, 0, 1);
+        render_detail_cell("detail-two", row_index, row_value.second, 1, 1);
+        if columns == 3 render_detail_cell("detail-three", row_index, row_value.third, 2, 2);
         close_element();
         relative = relative + 1;
     }
@@ -405,25 +412,31 @@ render_module_card :: (index: s32) {
     id := Clay_GetElementIdWithIndex(clay_string("module-card"), cast(u32) index);
     row := column_box(12);
     row.layout.padding = padding(0, 6);
-    if reference_viewport_width >= 1000.0 row.layout.layoutDirection = CLAY_LEFT_TO_RIGHT;
-    if Clay_PointerOver(id)               row.backgroundColor = color(248, 245, 238);
-    open_id(id, row);
-    title := column_box();
-    if reference_viewport_width >= 1000.0 title.layout.sizing.width = fixed_axis(300);
-    open_indexed("module-card-title", index, title);
     name_width := article_content_width();
-    if reference_viewport_width >= 1000.0 name_width = 300;
+    summary_width := name_width - 16;
+    title := column_box();
+    if reference_viewport_width >= 1000.0 {
+        row.layout.layoutDirection = CLAY_LEFT_TO_RIGHT;
+        name_width = 300;
+        summary_width -= name_width + 12;
+        title.layout.sizing.width = fixed_axis(name_width);
+    }
+    open_id(id, row);
+    open_indexed("module-card-title", index, title);
     emit_text(
         wrap_path(module.name, cast(ssize)(name_width / 9)),
         route_text_style(APP_VIEW_STANDARD_LIBRARY, index, 14, true)
     );
     close_element();
-    emit_text(module.compact_summary, text_style(16, color(66, 65, 62), FONT_BODY, 24));
+    summary := column_box();
+    open_indexed("module-card-summary", index, summary);
+    emit_text(module.compact_summary, text_style(16, color(66, 65, 62), FONT_BODY, 24), summary_width);
+    close_element();
     close_element();
 }
 
 render_standard_index :: () {
-    emit_text("Standard library", heading_text_style(26, true));
+    emit_text("Standard library", heading_text_style("Standard library", 26, true));
     subheading(9000, "The Glosso Standard Library");
     paragraph(
         9001,
@@ -506,7 +519,7 @@ render_function_details :: (
     }
     open_indexed("function-details", index, layout);
     parameters := column_box(10);
-    parameters.layout.sizing.width = grow_axis(280);
+    if reference_viewport_width >= 1120.0 parameters.layout.sizing.width = grow_axis(280);
     open_indexed("function-parameters", index, parameters);
     render_section_heading(300000 + index, "Parameters", parameter_count);
     if parameter_count > 0 {
@@ -534,7 +547,7 @@ render_function_details :: (
     // 300px of column, or the full article width once the layout stacks, less
     // the 13px the signature box pads with on each side.
     return_budget: ssize = 274;
-    if reference_viewport_width < 1120.0 return_budget = 718;
+    if reference_viewport_width < 1120.0 return_budget = cast(ssize) article_content_width() - 26;
     render_signature_box(320000 + index, return_type, mono_fit_size(return_type, return_budget));
     close_element();
     close_element();
@@ -865,7 +878,7 @@ render_reference_fold :: (key: s32, title: str, count: s32 = -1, heading: bool =
     }
     open_indexed("reference-fold", key, row);
     style := text_style(13, color(109, 107, 102), FONT_SANS, 24);
-    if heading style = heading_text_style();
+    if heading style = text_style(22, color(23, 26, 31), FONT_HEADING, 32);
     expanded: s32 = 1;
     heading_tag: s32 = 0;
     arrow := "▾";
@@ -876,10 +889,12 @@ render_reference_fold :: (key: s32, title: str, count: s32 = -1, heading: bool =
     if heading heading_tag = 1;
     style.userData = cast,const([*]void) frame_text_copy(
         tprint(
-            "fold:{}:{}:{};                                                ",
+            "fold:{}:{}:{}:{};{}",
             key,
             expanded,
-            heading_tag
+            heading_tag,
+            title.count,
+            title
         )
     ).data;
     emit_text(tprint("{} {}", arrow, title), style);
@@ -920,15 +935,21 @@ render_module_item :: (index: s32) {
     open_indexed("module-item", index, row);
     label := column_box();
     label_width := article_content_width();
+    summary_width := label_width - 16;
     if reference_viewport_width >= 1000.0 {
         label_width = 280;
+        summary_width -= label_width + 8;
         label.layout.sizing.width = fixed_axis(label_width);
     }
     open_indexed("module-item-label", index, label);
     emit_text(wrap_path(name, cast(ssize)(label_width / 9)), item_text_style(target, virtual_owner));
     close_element();
-    if summary.count > 0
-        emit_text(compact_symbol_summary(summary), text_style(16, color(66, 65, 62), FONT_BODY, 24));
+    if summary.count > 0 {
+        body := column_box();
+        open_indexed("module-item-summary", index, body);
+        emit_text(compact_symbol_summary(summary), text_style(16, color(66, 65, 62), FONT_BODY, 24), summary_width);
+        close_element();
+    }
     close_element();
 }
 
@@ -937,7 +958,7 @@ render_standard_module :: () {
     emit_text("Standard library", route_text_style(APP_VIEW_STANDARD_LIBRARY, -1, 13));
     emit_text(
         wrap_path(module.name, cast(ssize)(article_content_width() / 19)),
-        heading_text_style(26, true)
+        heading_text_style(module.name, 26, true)
     );
     render_source_link(9101, module.source_path, 0);
     render_reference_fold(4, "Module description", -1, false);
@@ -1005,7 +1026,7 @@ render_standard_symbol :: () {
         symbol := STD_SYMBOL_DOCS[target];
         emit_text(
             wrap_path(symbol.name, cast(ssize)(article_content_width() / 19)),
-            heading_text_style(26, true)
+            heading_text_style(symbol.name, 26, true)
         );
         render_small_badge(9104, symbol.kind);
         render_source_link(9105, symbol.source_path, symbol.source_line);
@@ -1022,7 +1043,7 @@ render_standard_symbol :: () {
         name := method_owner_name(STD_SYMBOL_DOCS[receiver]);
         emit_text(
             wrap_path(name, cast(ssize)(article_content_width() / 19)),
-            heading_text_style(26, true)
+            heading_text_style(name, 26, true)
         );
         render_small_badge(9104, "type");
         render_inherent_methods(-1, receiver);
@@ -1059,14 +1080,11 @@ render_search_result :: (position: s32, result: Search_Result) {
     card.backgroundColor = color(255, 253, 248);
     card.border.color = color(216, 209, 197);
     card.border.width.bottom = 1;
-    if Clay_PointerOver(id) {
-        card.backgroundColor = color(248, 245, 238);
-    }
     open_id(id, card);
-    emit_text(
-        search_result_title(result),
-        action_text_style(text_style(18, color(23, 50, 158), FONT_MONO_BOLD, 26))
-    );
+    style := route_text_style(result.kind, result.index, 18, true);
+    if result.kind == 2 style = item_text_style(result.index, false, 18);
+    style.fontId = FONT_MONO_BOLD;
+    emit_text(search_result_title(result), style);
     emit_text(search_result_meta(result), text_style(10, color(109, 107, 102), FONT_MONO_BOLD, 18));
     if result.kind == 1 {
         emit_text(
@@ -1084,7 +1102,7 @@ render_search_result :: (position: s32, result: Search_Result) {
 }
 
 render_search_article :: () {
-    emit_text("Search results", heading_text_style(26, true));
+    emit_text("Search results", heading_text_style("Search results", 26, true));
     paragraph(
         9200,
         #string,oneline

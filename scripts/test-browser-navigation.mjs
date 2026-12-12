@@ -291,6 +291,102 @@ try {
     if (mobile) await verifyTouchScroll(".clay-table");
     console.log(`Responsive layout passed at ${width}px: prose, the four-column index${mobile ? ", and touch scrolling" : ""}.`);
   }
+
+  await call("Emulation.setDeviceMetricsOverride", { width: 320, height: 667, deviceScaleFactor: 1, mobile: true });
+  for (const name of ["__FMT_DIGITS_LOWER", "__FMT_DIGITS_UPPER"]) {
+    const hash = symbolRoute(name);
+    await call("Page.navigate", { url: new URL(hash, siteURL).href });
+    await waitFor(`location.hash === ${JSON.stringify(hash)} && document.title === ${JSON.stringify(name + " — Glosso")}`);
+    assert(await evaluate("document.querySelector('#scene').textContent.includes('0123456789')"));
+  }
+  const headingURL = "#/manual/42?heading=direct-payload-access-allow-union-unwrap";
+  await call("Page.navigate", { url: new URL(headingURL, siteURL).href });
+  await waitFor("!!document.querySelector('#direct-payload-access-allow-union-unwrap')");
+  assert(await evaluate("scrollY > 0"), "A desktop heading link must work at phone width");
+
+  await openChapter(122);
+  assert(await evaluate(`[...document.querySelectorAll('.clay-table [role="table"]')].some(table =>
+    table.querySelector('[role="row"] [role="columnheader"]')?.textContent === 'DIRECTIVE' &&
+    !!table.querySelector('[role="row"] [role="cell"]'))`), "Tables must expose rows, headers and cells");
+
+  await openChapter(56);
+  await evaluate(`(() => {
+    const input = document.getElementById('search-input');
+    scrollTo(0, 800);
+    input.value = '';
+    input.focus({ preventScroll: true });
+  })()`);
+  await call("Input.insertText", { text: "File" });
+  const searchHash = "#/search?q=File";
+  await waitFor(`location.hash === ${JSON.stringify(searchHash)} && document.title === 'Search results — Glosso'`);
+  assert.equal(await evaluate("scrollY"), 0, "Typing in the toolbar must show the first result");
+  const indexed = [
+    ...referenceIndex.symbols.map(symbol => [symbol[0], symbol[1], symbol[3]]),
+    ...referenceIndex.modules.map(module => module.slice(0, 2)),
+    ...referenceIndex.manual.map(chapter => chapter.slice(0, 2)),
+  ].filter(fields => fields.some(text => text.toLowerCase().includes("file"))).length;
+  assert(await evaluate(`document.querySelector('#scene').textContent.includes('${indexed} MATCHES')`),
+    "Search must report every indexed match");
+  await call("Input.dispatchKeyEvent", { type: "keyDown", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
+  await call("Input.dispatchKeyEvent", { type: "keyUp", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
+  await waitFor("location.hash === '#/manual/56' && scrollY === 800 && document.activeElement.id === 'scene'");
+  await evaluate("history.forward()");
+  await waitFor(`location.hash === ${JSON.stringify(searchHash)} && document.title === 'Search results — Glosso'`);
+  await evaluate(`[...document.querySelectorAll('#scene .clay-action:not(:disabled)')].find(button => button.textContent.trim() === 'Next page')?.click()`);
+  // On phones the pager label can wrap into separate commands.
+  const pageTwo = searchHash + "&page=2";
+  if (await evaluate(`location.hash !== ${JSON.stringify(pageTwo)}`)) {
+    await evaluate(`[...document.querySelectorAll('#scene .clay-action:not(:disabled)')].find(button => button.textContent.trim() === 'Next')?.click()`);
+  }
+  await waitFor(`location.hash === ${JSON.stringify(pageTwo)}`);
+  const result = await evaluate(`(() => {
+    const link = document.querySelector('#scene .clay-route-link');
+    const href = link.getAttribute('href');
+    link.click();
+    return href;
+  })()`);
+  await waitFor(`location.hash === ${JSON.stringify(result)}`);
+  await evaluate("history.back()");
+  await waitFor(`location.hash === ${JSON.stringify(pageTwo)} && document.querySelector('#scene .clay-route-link')?.getAttribute('href') === ${JSON.stringify(result)}`);
+
+  await call("Page.navigate", { url: new URL(openRoute, siteURL).href });
+  await waitFor(onOpen);
+  const source = await evaluate(`(() => {
+    const link = document.querySelector('#scene .clay-source-link');
+    const href = link.getAttribute('href');
+    link.click();
+    return href;
+  })()`);
+  assert(source.includes("?source=std%2F"));
+  assert(await evaluate("document.querySelector('#source-dialog').open && document.querySelector('#source-location').textContent.startsWith('std/')"));
+  await evaluate("document.querySelector('#source-dialog').close()");
+
+  await openChapter(56);
+  const selection = await evaluate(`(() => {
+    const text = document.querySelector('.clay-prose:not(.clay-heading)');
+    const range = document.createRange();
+    range.selectNodeContents(text);
+    getSelection().removeAllRanges();
+    getSelection().addRange(range);
+    return getSelection().toString();
+  })()`);
+  await call("Input.dispatchMouseEvent", { type: "mouseMoved", x: 110, y: 220 });
+  await frame();
+  assert(selection && await evaluate("getSelection().toString()") === selection, "Hover erased selected text");
+  await redraw();
+  assert.equal(await evaluate("getSelection().toString()"), selection, "A redraw erased selected text");
+  await evaluate(`(() => {
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { async writeText(text) { window.copiedCode = text; } } });
+    document.querySelector('.clay-code-copy').focus();
+  })()`);
+  await call("Input.dispatchKeyEvent", { type: "keyDown", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13, text: "\r", unmodifiedText: "\r" });
+  await call("Input.dispatchKeyEvent", { type: "keyUp", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13 });
+  await waitFor("!!window.copiedCode");
+  await redraw();
+  assert(await evaluate(`document.activeElement.classList.contains('clay-code-copy') && document.activeElement.textContent === 'Copied'`),
+    "A redraw lost copy feedback or keyboard focus");
+  console.log("Frontend regressions passed: narrow API entries, heading links, table semantics, search history, local source locations, and selection and copy.");
+
   assert.equal(errors.length, 0, JSON.stringify(errors));
 } finally {
   socket.close();

@@ -1,4 +1,3 @@
-import { Language, Parser, Query } from "./web-tree-sitter.js";
 import { referenceIndex } from "./reference-index.js";
 import { createReferenceLinker } from "./reference-links.js";
 
@@ -10,6 +9,8 @@ const GLOSSO_HIGHLIGHTS_QUERY = "[\n  \"if\"\n  \"ifx\"\n  \"else\"\n  \"case\"\
 
 const scene = document.querySelector("#scene");
 const loading = document.querySelector("#loading");
+const app = document.querySelector("#app");
+const searchStatus = document.querySelector("#search-status");
 const topbar = document.querySelector("#topbar");
 const searchInput = document.querySelector("#search-input");
 const themeToggle = document.querySelector("#theme-toggle");
@@ -23,10 +24,12 @@ const pageOutline = document.querySelector("#page-outline");
 const menuToggle = document.querySelector("#menu-toggle");
 const sidebarBackdrop = document.querySelector("#sidebar-backdrop");
 const searchHelp = document.querySelector("#search-help");
+const sourceDialog = document.querySelector("#source-dialog");
+const sourceLocation = document.querySelector("#source-location");
+const sourceGitHub = document.querySelector("#source-github");
 const canvas = document.querySelector("#measure");
 const context = canvas.getContext("2d");
 const decoder = new TextDecoder("utf-8");
-const encoder = new TextEncoder();
 const fonts = [
   'Inter, ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif',
   'Inter, ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif',
@@ -56,13 +59,21 @@ let pointerX = 0;
 let pointerY = 0;
 let pointerDown = false;
 let nativePointerPress = null;
+let deferredFrame = false;
 let pendingFrame = false;
 let lastFrame = performance.now();
 let parser;
 let highlightQuery;
 let highlighterMode = "loading";
-let applyingHash = false;
 let replaceBrowserRoute = true;
+let historySequence = 0;
+let activeHistoryKey = "";
+let appliedHash = "";
+const historyScroll = new Map();
+const historyScrollKey = "glosso-history-scroll";
+let pendingRestore;
+let resetArticleScroll = false;
+let focusArticle = false;
 let sidebarScrollTop = 0;
 let sidebarScrollMaximum = 0;
 let lastSidebarSelection = "";
@@ -71,6 +82,8 @@ let nativeSidebarSelected = -2;
 const nativeSidebarQueries = ["", ""];
 const highlightCache = new Map();
 const codeScrollPositions = new Map();
+const copyFeedback = new Map();
+let renderedRoute = "";
 let pendingHeading = "";
 let lastOutline = "";
 let lastDocumentHash = "#/manual";
@@ -178,22 +191,8 @@ function classForCapture(name) {
 }
 
 function fallbackTokens(source) {
-  const pattern = /(\/\*[\s\S]*?\*\/|\/\/[^\n]*|"(?:\\.|[^"\\])*"|#(?:[A-Za-z_]\w*)|\b(?:\d+(?:_\d+)*(?:\.\d+(?:_\d+)*)?(?:[eE][+-]?\d+(?:_\d+)*)?|\d+#\w+)\b|\b[A-Za-z_]\w*\b|[^\s\w]+|\s+)/g;
+  const pattern = /\/\*[\s\S]*?\*\/|\/\/[^\n]*|"(?:\\.|[^"\\])*"|#[A-Za-z_]\w*|\b(?:\d+(?:_\d+)*(?:\.\d+(?:_\d+)*)?(?:[eE][+-]?\d+(?:_\d+)*)?|\d+#\w+)\b|\b[A-Za-z_]\w*\b|[^\s\w]+|\s+|[\s\S]/gu;
   return [...source.matchAll(pattern)].map(match => ({ text: match[0], className: classFor("", match[0]) }));
-}
-
-function byteMap(source) {
-  const map = [0];
-  let byteOffset = 0;
-  let stringOffset = 0;
-  for (const character of source) {
-    const bytes = encoder.encode(character).length;
-    for (let count = 0; count < bytes; count += 1) map[byteOffset + count] = stringOffset;
-    byteOffset += bytes;
-    stringOffset += character.length;
-    map[byteOffset] = stringOffset;
-  }
-  return map;
 }
 
 function highlight(source) {
@@ -201,23 +200,15 @@ function highlight(source) {
   const isIndentedStatement = /^\s+\S/.test(source);
   const prefix = isIndentedStatement ? "__highlight :: () {\n" : "";
   const parsedSource = isIndentedStatement ? `${prefix}${source}\n}` : source;
-  const prefixBytes = encoder.encode(prefix).length;
-  const sourceBytes = encoder.encode(source).length;
   const tree = parser.parse(parsedSource);
   if (!tree) return fallbackTokens(source);
-  const offsets = byteMap(source);
+  // The browser parser returns UTF-16 offsets, the same units as String.slice.
   const ranges = highlightQuery.captures(tree.rootNode).map(capture => ({
-    startByte: capture.node.startIndex - prefixBytes,
-    endByte: capture.node.endIndex - prefixBytes,
+    start: capture.node.startIndex - prefix.length,
+    end: capture.node.endIndex - prefix.length,
     className: classForCapture(capture.name),
     priority: capture.patternIndex,
-  })).filter(range => range.className && range.startByte >= 0 && range.endByte <= sourceBytes && range.endByte > range.startByte)
-    .map(range => ({
-      start: offsets[range.startByte] ?? range.startByte,
-      end: offsets[range.endByte] ?? range.endByte,
-      className: range.className,
-      priority: range.priority,
-    }));
+  })).filter(range => range.className && range.start >= 0 && range.end <= source.length && range.end > range.start);
   const boundaries = new Set([0, source.length]);
   for (const range of ranges) {
     boundaries.add(range.start);
@@ -291,6 +282,7 @@ function renderHighlighted(element, source, scope) {
 
 async function initializeHighlighter() {
   try {
+    const { Language, Parser, Query } = await import("./web-tree-sitter.js");
     await Parser.init({ locateFile: () => new URL("./web-tree-sitter.wasm", import.meta.url).href });
     // The embedded query changes with the grammar. Revalidate the parser even
     // when a reload retains a fresh HTTP-cache entry for the previous Wasm.
@@ -312,24 +304,25 @@ async function initializeHighlighter() {
   }
 }
 
-function splitTopLevel(value, delimiter = ",") {
+function splitTopLevel(value) {
   const parts = [];
   let start = 0;
-  let round = 0;
-  let square = 0;
-  for (let index = 0; index < value.length; index += 1) {
-    const character = value[index];
-    if (character === "(") round += 1;
-    else if (character === ")") round -= 1;
-    else if (character === "[") square += 1;
-    else if (character === "]") square -= 1;
-    else if (character === delimiter && round === 0 && square === 0) {
-      parts.push(value.slice(start, index).trim());
-      start = index + 1;
-    }
+  for (const index of typeOperators(value, ",")) {
+    parts.push(value.slice(start, index).trim());
+    start = index + 1;
   }
   parts.push(value.slice(start).trim());
   return parts.filter(Boolean);
+}
+
+function* typeOperators(value, delimiter) {
+  let depth = 0;
+  for (let index = 0; index < value.length; index += 1) {
+    const character = value[index];
+    if ("([{".includes(character)) depth += 1;
+    else if (")]}".includes(character)) depth -= 1;
+    else if (depth === 0 && value.startsWith(delimiter, index)) yield index;
+  }
 }
 
 function outerParens(value) {
@@ -345,6 +338,12 @@ function outerParens(value) {
 function parseType(raw) {
   let value = raw.replace(/\s+/g, " ").trim();
   if (!value) return { name: "void", args: [] };
+  const procedure = parseSignature(value);
+  if (procedure) return { name: "->", args: [...procedure.inputs, procedure.output] };
+  const error = typeOperators(value, "!").next().value;
+  if (error !== undefined)
+    return { name: "!", args: [parseType(value.slice(0, error)), parseType(value.slice(error + 1))] };
+  if (value.startsWith("?")) return { name: "?", args: [parseType(value.slice(1))] };
   if (value.startsWith("#soa ") || value.startsWith("#aos ")) {
     const [layout, ...rest] = value.split(" ");
     return { name: layout.toLowerCase(), args: [parseType(rest.join(" "))] };
@@ -374,16 +373,7 @@ function parseType(raw) {
 }
 
 function arrowIndex(value) {
-  let round = 0;
-  let square = 0;
-  for (let index = 0; index < value.length - 1; index += 1) {
-    if (value[index] === "(") round += 1;
-    else if (value[index] === ")") round -= 1;
-    else if (value[index] === "[") square += 1;
-    else if (value[index] === "]") square -= 1;
-    else if (value.startsWith("->", index) && round === 0 && square === 0) return index;
-  }
-  return -1;
+  return typeOperators(value, "->").next().value ?? -1;
 }
 
 function parseSignature(value) {
@@ -396,10 +386,11 @@ function parseSignature(value) {
   return { inputs: left ? splitTopLevel(left).map(parseType) : [], output: parseType(right) };
 }
 
-const serializeType = node => node.args.length ? `${node.name}(${node.args.map(serializeType).join(",")})` : node.name;
+const serializeType = node => node.args.length
+  ? `${node.name}(${node.args.map(serializeType).join(",")})`
+  : node.name.replace(/^\$/, "");
 const candidateVariable = name => {
-  const clean = name.replace(/^\$/, "");
-  return /^([A-Z]|[A-Z][A-Za-z0-9_]*T)$/.test(clean) || /^T[0-9]*$/.test(clean);
+  return /^\$[A-Za-z_]\w*$|^([A-Z]|[A-Z][A-Za-z0-9_]*T)$|^T[0-9]*$/.test(name);
 };
 const queryWildcard = name => name === "_" || /^[a-z]$/.test(name);
 
@@ -433,14 +424,16 @@ function unify(query, candidate, bindings, queryBindings) {
   return { matches: true, generics };
 }
 
-function constraintsAllow(signature, bindings) {
-  const where = signature.match(/\bwhere\s+(.+)$/)?.[1];
-  if (!where) return true;
+function constraintsAllow(signature, bindings, owner) {
+  const where = signature.match(/\bwhere\s+(.+)$/)?.[1] ?? "";
   const numeric = /^(?:ssize|usize|[su][0-9]+|f(?:16|32|64|80|128))$/i;
   const floating = /^f(?:16|32|64|80|128)$/i;
   const integer = /^(?:ssize|usize|[su][0-9]+)$/i;
-  const strings = /^(?:string|cstring|string16|cstring16)$/i;
-  for (const match of where.matchAll(/\b(Floating|Fractional|RealFloat|Num|BitArithmetic)\s*\(\s*\$?([A-Z][A-Za-z0-9_]*)/g)) {
+  const strings = /^(?:str|cstr|string16|cstring16)$/i;
+  // The extractor supplies the owning class for methods whose signature
+  // does not repeat the class constraint on T.
+  const ownerConstraint = owner ? `${owner}(T)` : "";
+  for (const match of `${ownerConstraint} ${where}`.matchAll(/\b(Floating|Fractional|RealFloat|Num|BitArithmetic)\s*\(\s*\$?([A-Z][A-Za-z0-9_]*)/g)) {
     const actual = bindings.get(match[2]);
     if (!actual) continue;
     if (/^(?:Floating|Fractional|RealFloat)$/.test(match[1]) && !floating.test(actual)) return false;
@@ -486,7 +479,7 @@ function signatureResults(query) {
     }
     if (!valid) continue;
     const output = unify(parsedQuery.output, candidate.output, bindings, queryBindings);
-    if (!output.matches || !constraintsAllow(symbol[1], bindings)) continue;
+    if (!output.matches || !constraintsAllow(symbol[1], bindings, symbol[6])) continue;
     generics += output.generics;
     const exact = searchable.replace(/\s/g, "").toLowerCase() === query.replace(/\s/g, "").toLowerCase();
     matches.push({ kind: 2, index, score: (exact ? 100 : 80) - generics + (symbol[5] === "function" ? 3 : 0) });
@@ -529,10 +522,13 @@ function searchDocumentation(query) {
     : result.kind === 1
       ? referenceIndex.modules[result.index][0]
       : referenceIndex.symbols[result.index][0];
-  return results.sort((left, right) => right.score - left.score || title(left).localeCompare(title(right))).slice(0, 100);
+  return results.sort((left, right) => right.score - left.score || title(left).localeCompare(title(right)));
 }
 
 function writeSearchResults(results) {
+  const query = searchInput.value.trim();
+  const label = results.length === 1 ? "result" : "results";
+  searchStatus.textContent = query ? `${results.length} ${label} for ${query}` : "";
   const data = memoryView();
   results.forEach((result, index) => {
     data.setInt32(searchBridgeAddress + index * 8, result.kind, true);
@@ -546,10 +542,11 @@ function initializeClay() {
   const heapBase = Number(instance.exports.__heap_base.value);
   scratchAddress = align(heapBase, 16);
   searchBridgeAddress = scratchAddress + 256;
-  const arenaAddress = scratchAddress + 4096;
-  const dimensionsAddress = scratchAddress + 4112;
-  const errorHandlerAddress = scratchAddress + 4128;
-  const arenaMemoryAddress = align(scratchAddress + 8192, 64);
+  const searchCapacity = referenceIndex.manual.length + referenceIndex.modules.length + referenceIndex.symbols.length;
+  const arenaAddress = align(searchBridgeAddress + searchCapacity * 8, 16);
+  const dimensionsAddress = arenaAddress + 16;
+  const errorHandlerAddress = dimensionsAddress + 16;
+  const arenaMemoryAddress = align(errorHandlerAddress + 16, 64);
   const memorySize = instance.exports.Clay_MinMemorySize();
   const required = arenaMemoryAddress + memorySize;
   if (required > memory.buffer.byteLength) memory.grow(Math.ceil((required - memory.buffer.byteLength) / 65536));
@@ -576,12 +573,14 @@ function markerAt(address) {
   try { return textAt(address, 13); } catch { return ""; }
 }
 
-function sourceUrl(label) {
-  const value = label.replace(/\s*↗\s*$/, "").trim();
-  const match = value.match(/^(.*):(\d+)$/);
-  const path = match ? match[1] : value;
-  const line = match ? `#L${match[2]}` : "";
-  return `https://github.com/e0328eric/glosso/blob/master/${path}${line}`;
+function showSourceLocation(value) {
+  const match = /^(std\/(?:[\w.-]+\/)*[\w.-]+\.glo)(?::([1-9]\d*))?$/.exec(value ?? "");
+  if (!match || match[1].split("/").includes("..")) return false;
+  sourceLocation.textContent = value;
+  const line = match[2] ? `#L${match[2]}` : "";
+  sourceGitHub.href = `https://github.com/e0328eric/glosso/blob/master/${match[1]}${line}`;
+  if (!sourceDialog.open) sourceDialog.showModal();
+  return true;
 }
 
 async function copyCodeSource(source) {
@@ -597,32 +596,46 @@ async function copyCodeSource(source) {
   field.style.position = "fixed";
   field.style.left = "-9999px";
   field.style.opacity = "0";
+  const focused = document.activeElement;
   document.body.appendChild(field);
   field.select();
-  const copied = document.execCommand("copy");
-  field.remove();
-  return copied;
+  try {
+    return document.execCommand("copy");
+  } finally {
+    field.remove();
+    focused?.focus({ preventScroll: true });
+  }
 }
 
-function bindCodeCopyButton(button, source) {
+function updateCopyButton(button, feedback) {
+  button.textContent = feedback?.label ?? "Copy  ";
+  button.setAttribute("aria-label", feedback?.description ?? "Copy code");
+}
+
+function bindCodeCopyButton(button, source, route) {
   button.dataset.copyReady = "true";
+  const copyId = button.dataset.copyId;
+  const key = `${route}/${copyId}`;
+  updateCopyButton(button, copyFeedback.get(key));
   for (const eventName of ["pointerdown", "pointerup", "pointermove"]) {
     button.addEventListener(eventName, event => event.stopPropagation());
   }
   button.addEventListener("click", async event => {
     event.stopPropagation();
-    try {
-      if (!await copyCodeSource(source)) throw new Error("Copy failed");
-      button.textContent = "Copied";
-      button.setAttribute("aria-label", "Code copied");
-    } catch {
-      button.textContent = "Error ";
-      button.setAttribute("aria-label", "Could not copy code");
-    }
+    let copied = false;
+    try { copied = await copyCodeSource(source); } catch { /* Show the failure beside this example. */ }
+    const feedback = copied
+      ? { label: "Copied", description: "Code copied" }
+      : { label: "Error ", description: "Could not copy code" };
+    copyFeedback.set(key, feedback);
+    const currentButton = () => renderedRoute === route && scene.querySelector(`[data-copy-id="${copyId}"]`);
+    const current = currentButton();
+    if (current) updateCopyButton(current, feedback);
     window.setTimeout(() => {
-      if (!button.isConnected) return;
-      button.textContent = "Copy  ";
-      button.setAttribute("aria-label", "Copy code");
+      if (copyFeedback.get(key) !== feedback) return;
+      copyFeedback.delete(key);
+      const replacement = currentButton();
+      if (replacement) updateCopyButton(replacement);
     }, 1400);
   });
 }
@@ -720,7 +733,8 @@ function populateNativeSidebar(currentView, selectedIndex, alignSelection = fals
       const sidebarBounds = nativeSidebar.getBoundingClientRect();
       const selectedBounds = selected.getBoundingClientRect();
       if (selectedBounds.top < sidebarBounds.top + 24 || selectedBounds.bottom > sidebarBounds.bottom - 16) {
-        selected.scrollIntoView({ block: "center", behavior: "auto" });
+        nativeSidebar.scrollTop += selectedBounds.top + selectedBounds.height / 2
+          - sidebarBounds.top - sidebarBounds.height / 2;
       }
     });
   }
@@ -749,6 +763,35 @@ function syncNativeSidebar(currentView, selectedIndex) {
   populateNativeSidebar(currentView, selectedIndex, selectionChanged && !viewChanged && !itemPage);
 }
 
+function newHistoryEntry(searchFromDocument = false) {
+  return { glossoKey: `${performance.timeOrigin}:${++historySequence}`, searchFromDocument };
+}
+
+function historyEntry() {
+  if (history.state?.glossoKey) return history.state;
+  const entry = newHistoryEntry();
+  history.replaceState(entry, "");
+  return entry;
+}
+
+function isSearchRoute(hash) {
+  return hash.split("?")[0] === "#/search";
+}
+
+function searchRoute(query, page = 0) {
+  const hash = query ? `#/search?q=${encodeURIComponent(query)}` : "#/search";
+  if (!page) return hash;
+  return `${hash}${query ? "&" : "?"}page=${page + 1}`;
+}
+
+function goToHash(hash, replace = false) {
+  if (hash !== location.hash) {
+    const entry = replace ? historyEntry() : newHistoryEntry(isSearchRoute(hash) && !isSearchRoute(location.hash));
+    history[replace ? "replaceState" : "pushState"](entry, "", hash);
+  }
+  applyHash({ force: true });
+}
+
 function documentRoute() {
   const currentView = instance.exports.glo_manual_get_view();
   if (currentView === 1) {
@@ -757,7 +800,7 @@ function documentRoute() {
     const type = instance.exports.glo_manual_get_type();
     return `#/std${module >= 0 ? `/${module}` : ""}${symbol >= 0 ? `/item/${symbol}` : type >= 0 ? `/type/${type}` : ""}`;
   }
-  if (currentView === 2) return `#/search${searchInput.value ? `?q=${encodeURIComponent(searchInput.value)}` : ""}`;
+  if (currentView === 2) return searchRoute(searchInput.value, instance.exports.glo_manual_get_search_page());
   const section = instance.exports.glo_manual_get_section();
   return `#/manual${section >= 0 ? `/${section}` : ""}`;
 }
@@ -765,13 +808,16 @@ function documentRoute() {
 function handleDocumentLink(event) {
   if (!instance || event.defaultPrevented || event.button !== 0 ||
       event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
-  const href = event.target.closest("a[href]")?.getAttribute("href");
+  const link = event.target.closest("a[href]");
+  const href = link?.getAttribute("href");
   if (!href?.startsWith("#/")) return;
   event.preventDefault();
-  // Apply the route before a pointer-up render can write the old Wasm route
-  // back to history. Modified clicks still use the anchor's native href.
-  if (href !== location.hash) history.pushState(null, "", href);
-  applyHash(); // The current permalink also reopens a folded method.
+  if (link.dataset.sourceLocation && showSourceLocation(link.dataset.sourceLocation)) return;
+  const focusSearch = link.dataset.view === "2";
+  focusArticle = document.body.classList.contains("sidebar-open") && !focusSearch;
+  // Apply the route before a pointer-up render can write the old Wasm route back.
+  goToHash(href);
+  if (focusSearch) searchInput.focus({ preventScroll: true });
 }
 
 function syncOutline(headings) {
@@ -795,13 +841,69 @@ function syncOutline(headings) {
 }
 
 function setSidebarOpen(open, restoreFocus = false) {
-  document.documentElement.classList.toggle("mobile-layout", isMobileLayout());
-  document.body.classList.toggle("sidebar-open", open);
-  menuToggle.setAttribute("aria-expanded", String(open));
-  menuToggle.setAttribute("aria-label", open ? "Close navigation" : "Open navigation");
-  nativeSidebar.inert = isMobileLayout() && !open;
-  if (open) nativeSidebar.querySelector("[aria-current], a")?.focus();
-  else if (restoreFocus) menuToggle.focus();
+  const mobile = isMobileLayout();
+  const drawerOpen = mobile && open;
+  document.documentElement.classList.toggle("mobile-layout", mobile);
+  document.documentElement.classList.toggle("sidebar-open", drawerOpen);
+  document.body.classList.toggle("sidebar-open", drawerOpen);
+  menuToggle.setAttribute("aria-expanded", String(drawerOpen));
+  menuToggle.setAttribute("aria-label", drawerOpen ? "Close navigation" : "Open navigation");
+  nativeSidebar.inert = mobile && !drawerOpen;
+  app.inert = drawerOpen;
+  if (drawerOpen) nativeSidebar.querySelector(".topnav [aria-current], a")?.focus({ preventScroll: true });
+  else if (restoreFocus) menuToggle.focus({ preventScroll: true });
+}
+
+function appendTableCell(viewport, element, cell) {
+  const [, rowId, column, header] = cell;
+  const key = `${header}:${rowId}`;
+  let row = viewport.rows.get(key);
+  if (!row) {
+    row = document.createElement("div");
+    row.setAttribute("role", "row");
+    viewport.table.appendChild(row);
+    viewport.rows.set(key, row);
+  }
+  const columnIndex = String(Number(column) + 1);
+  let container = row.querySelector(`[aria-colindex="${columnIndex}"]`);
+  if (!container) {
+    container = document.createElement("div");
+    container.setAttribute("role", header === "1" ? "columnheader" : "cell");
+    container.setAttribute("aria-colindex", columnIndex);
+    row.appendChild(container);
+  }
+  container.appendChild(element);
+}
+
+function captureSceneSelection() {
+  const selection = document.getSelection();
+  if (!selection || selection.isCollapsed ||
+      !scene.contains(selection.anchorNode) || !scene.contains(selection.focusNode)) return null;
+  const prefix = document.createRange();
+  prefix.setStart(scene, 0);
+  prefix.setEnd(selection.anchorNode, selection.anchorOffset);
+  const anchorOffset = prefix.toString().length;
+  prefix.setEnd(selection.focusNode, selection.focusOffset);
+  return { anchorOffset, focusOffset: prefix.toString().length, text: scene.textContent };
+}
+
+function restoreSceneSelection(saved) {
+  if (!saved || saved.text !== scene.textContent) return;
+  // Highlighting can change the span boundaries without changing the text.
+  const walker = document.createTreeWalker(scene, NodeFilter.SHOW_TEXT);
+  let start = 0;
+  let anchor;
+  let focus;
+  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+    const end = start + node.length;
+    if (!anchor && saved.anchorOffset <= end) anchor = [node, saved.anchorOffset - start];
+    if (!focus && saved.focusOffset <= end) focus = [node, saved.focusOffset - start];
+    if (anchor && focus) {
+      document.getSelection().setBaseAndExtent(...anchor, ...focus);
+      return;
+    }
+    start = end;
+  }
 }
 
 function renderCommands(arrayAddress) {
@@ -815,12 +917,15 @@ function renderCommands(arrayAddress) {
   const codeViewports = [];
   const tableViewports = [];
   const headingGroups = new Map();
+  const nextRoute = documentRoute();
   let referenceScope = instance.exports.glo_manual_get_view() === 1
     ? referenceLinker.context(instance.exports.glo_manual_get_module(),
       Math.max(instance.exports.glo_manual_get_symbol(), instance.exports.glo_manual_get_type()))
     : referenceLinker.context();
   for (const viewport of scene.querySelectorAll(".clay-scroll-region")) {
-    codeScrollPositions.set(viewport.dataset.id, viewport.scrollLeft);
+    const key = `${renderedRoute}/${viewport.dataset.id}`;
+    if (viewport.scrollLeft) codeScrollPositions.set(key, viewport.scrollLeft);
+    else codeScrollPositions.delete(key);
   }
   let maximumY = Math.max(320, window.innerHeight - topbar.offsetHeight);
   sidebarScrollMaximum = 0;
@@ -892,13 +997,17 @@ function renderCommands(arrayAddress) {
     const item = type === 3 && (marker.startsWith("item:") || marker.startsWith("anchor-item:"))
       ? /^(?:anchor-)?item:(\d+):([01]);/.exec(textAt(userData, 48)) : null;
     const fold = type === 3 && marker.startsWith("fold:")
-      ? /^fold:(\d+):([01]):([01]);/.exec(textAt(userData, 48)) : null;
+      ? /^fold:(\d+):([01]):([01]):(\d+);/.exec(textAt(userData, 48)) : null;
+    const heading = type === 3 && /^(?:doc-heading|page-title):/.test(marker)
+      ? /^(doc-heading|page-title):(\d+);/.exec(textAt(userData, 48)) : null;
+    const tableCell = type === 3 && marker.startsWith("table-cell:")
+      ? /^table-cell:(\d+):(\d+):([01]);/.exec(textAt(userData, 48)) : null;
     const isCodeCopy = type === 3 && marker.startsWith("code-copy");
     const isCodeGlosso = type === 3 && marker.startsWith("code-glosso");
     const isGlossoSource = type === 3 && marker.startsWith("glosso-source") || isCodeGlosso;
     const isCodeSource = isCodeGlosso || type === 3 && marker.startsWith("code-source");
-    const isHeading = type === 3 && (marker.startsWith("doc-heading") || marker.startsWith("page-title") || fold?.[3] === "1");
-    const isPageTitle = isHeading && marker.startsWith("page-title");
+    const isHeading = heading || fold?.[3] === "1";
+    const isPageTitle = heading?.[1] === "page-title";
     const route = type === 3 && marker.startsWith("route:")
       ? /^route:([01]):(-?\d+);/.exec(textAt(userData, 32)) : null;
     const isCodeViewport = type === 1 && marker.startsWith("code-viewport");
@@ -930,7 +1039,11 @@ function renderCommands(arrayAddress) {
         else {
           const pageRight = Math.min(document.documentElement.clientWidth, 1300) - (document.documentElement.clientWidth >= 860 ? 32 : 16);
           element.style.width = `${Math.max(0, Math.min(width, pageRight - x))}px`;
-          tableViewports.push({ element, x, y, height });
+          const table = document.createElement("div");
+          table.setAttribute("role", "table");
+          table.setAttribute("aria-label", "Documentation table");
+          element.appendChild(table);
+          tableViewports.push({ element, table, rows: new Map(), x, y, height });
         }
       }
     } else if (type === 2) {
@@ -952,11 +1065,14 @@ function renderCommands(arrayAddress) {
       element.removeAttribute("aria-hidden");
       if (isHeading) {
         const key = data.getUint32(command + 24, true);
-        const group = headingGroups.get(key);
-        if (group) {
-          group.label += ` ${value}`;
+        if (headingGroups.has(key)) {
           element.setAttribute("aria-hidden", "true");
-        } else headingGroups.set(key, { element, label: fold ? value.replace(/^[▾▸]\s*/, "") : value, pageTitle: isPageTitle });
+        } else {
+          const label = heading
+            ? textAt(userData + heading[0].length, Number(heading[2]))
+            : textAt(userData + fold[0].length, Number(fold[4]));
+          headingGroups.set(key, { element, label, pageTitle: isPageTitle });
+        }
         element.classList.add("clay-heading");
       }
       if (route) {
@@ -970,9 +1086,8 @@ function renderCommands(arrayAddress) {
         element.href = `#/std/${symbol[4]}/${item[2] === "1" ? "type" : "item"}/${item[1]}`;
         if (symbol[5] === "method" && fontSize === 18) {
           const key = `item:${item[1]}`;
-          const group = headingGroups.get(key);
-          if (group) group.label += ` ${value}`;
-          else headingGroups.set(key, { element, label: value, href: element.getAttribute("href") });
+          if (!headingGroups.has(key)) headingGroups.set(key, { element, label: symbol[0], href: element.getAttribute("href") });
+          else element.tabIndex = -1;
         }
       }
       if (fontId === 5 || fontId === 4) element.classList.add("clay-prose");
@@ -1020,19 +1135,20 @@ function renderCommands(arrayAddress) {
         });
       }
       if (isSourceLink) {
-        element.href = sourceUrl(value);
+        const location = value.replace(/\s*↗\s*$/, "").trim();
+        const separator = nextRoute.includes("?") ? "&" : "?";
+        element.href = `${nextRoute}${separator}source=${encodeURIComponent(location)}`;
+        element.dataset.sourceLocation = location;
         element.style.maxWidth = `${Math.max(0, document.documentElement.clientWidth - x - 16)}px`;
         element.style.textOverflow = "ellipsis";
-        element.title = value;
-        element.target = "_blank";
-        element.rel = "noreferrer";
-        element.removeAttribute("aria-hidden");
-        element.setAttribute("aria-label", `Open ${value.replace(/\s*↗\s*$/, "")} on GitHub`);
+        element.title = location;
+        element.setAttribute("aria-label", `Source location for ${location}`);
       }
       if (isCodeCopy) {
         element.type = "button";
         element.removeAttribute("aria-hidden");
         element.setAttribute("aria-label", "Copy code");
+        element.dataset.copyId = String(data.getUint32(command + 64, true));
         codeCopyButtons.push({ element, x, y });
       }
       if (isCodeSource) codeSources.push({ value, x, y, lineHeight: lineHeight || fontSize });
@@ -1052,7 +1168,8 @@ function renderCommands(arrayAddress) {
     } else if (tableViewport) {
       element.style.left = `${Math.round(x - tableViewport.x)}px`;
       element.style.top = `${Math.round(y - tableViewport.y)}px`;
-      tableViewport.element.appendChild(element);
+      if (tableCell) appendTableCell(tableViewport, element, tableCell);
+      else tableViewport.element.appendChild(element);
     } else current.parent.appendChild(element);
   }
   const headings = [];
@@ -1066,11 +1183,6 @@ function renderCommands(arrayAddress) {
     const foldControl = heading.element.querySelector(".clay-fold");
     if (foldControl) foldControl.setAttribute("aria-label", `${foldControl.getAttribute("aria-expanded") === "true" ? "Collapse" : "Expand"} ${heading.label}`);
     if (heading.pageTitle) {
-      const currentView = instance.exports.glo_manual_get_view();
-      if (currentView === 1 && instance.exports.glo_manual_get_module() >= 0 &&
-          instance.exports.glo_manual_get_symbol() < 0 && instance.exports.glo_manual_get_type() < 0)
-        heading.label = referenceIndex.modules[instance.exports.glo_manual_get_module()][0];
-      heading.element.setAttribute("aria-label", heading.label);
       document.title = `${heading.label} — Glosso`;
       continue;
     }
@@ -1096,7 +1208,7 @@ function renderCommands(arrayAddress) {
       const breaks = Math.max(1, Math.round((lines[line].y - previous.y) / Math.max(1, lines[line].lineHeight)));
       source += `${"\n".repeat(breaks)}${lines[line].value}`;
     }
-    bindCodeCopyButton(button.element, source);
+    bindCodeCopyButton(button.element, source, nextRoute);
   }
   const focused = scene.contains(document.activeElement) ? document.activeElement : null;
   const focusedLink = focused?.getAttribute("href");
@@ -1105,22 +1217,38 @@ function renderCommands(arrayAddress) {
   const focusedAction = focused?.dataset.actionId;
   const focusedFold = focused?.dataset.foldId;
   const focusedViewport = focused?.dataset.id;
+  const focusedCopy = focused?.dataset.copyId;
+  const sameArticle = renderedRoute === nextRoute;
+  const selection = sameArticle && (!focused || focused === scene) ? captureSceneSelection() : null;
   scene.replaceChildren(fragment);
-  // Clay redraws on pointer movement. Preserve keyboard focus and code scrolling.
-  if (focusedLink) [...scene.querySelectorAll("a")].filter(link => link.getAttribute("href") === focusedLink)[focusedLinkOccurrence]?.focus({ preventScroll: true });
+  renderedRoute = nextRoute;
+  // Keep controls and local scroll positions on redraws of the same article.
+  if (!sameArticle && focused) scene.focus({ preventScroll: true });
+  else if (focusedLink) [...scene.querySelectorAll("a")].filter(link => link.getAttribute("href") === focusedLink)[focusedLinkOccurrence]?.focus({ preventScroll: true });
   else if (focusedFold) scene.querySelector(`[data-fold-id="${focusedFold}"]`)?.focus({ preventScroll: true });
   else if (focusedAction) scene.querySelector(`[data-action-id="${focusedAction}"]`)?.focus({ preventScroll: true });
   else if (focusedViewport) scene.querySelector(`.clay-scroll-region[data-id="${focusedViewport}"]`)?.focus({ preventScroll: true });
+  else if (focusedCopy) scene.querySelector(`[data-copy-id="${focusedCopy}"]`)?.focus({ preventScroll: true });
   else if (focused) scene.focus({ preventScroll: true });
-  for (const viewport of [...codeViewports, ...tableViewports]) viewport.element.scrollLeft = codeScrollPositions.get(viewport.element.dataset.id) ?? 0;
+  restoreSceneSelection(selection);
+  for (const { element } of [...codeViewports, ...tableViewports])
+    element.scrollLeft = codeScrollPositions.get(`${nextRoute}/${element.dataset.id}`) ?? 0;
   const activeScrollbar = scene.querySelector(".clay-scrollbar");
   if (activeScrollbar) activeScrollbar.scrollTop = sidebarScrollTop;
   scene.style.height = `${Math.ceil(maximumY)}px`;
-  applyScrollRequest();
-  if (pendingHeading) {
-    document.getElementById(pendingHeading)?.scrollIntoView({ block: "start" });
-    pendingHeading = "";
+  if (pendingRestore !== undefined) {
+    window.scrollTo({ left: 0, top: pendingRestore, behavior: "auto" });
+    instance.exports.glo_manual_clear_scroll_request();
+  } else {
+    if (resetArticleScroll) window.scrollTo({ left: 0, top: 0, behavior: "auto" });
+    applyScrollRequest();
+    if (pendingHeading) scene.querySelector(`#${CSS.escape(pendingHeading)}`)?.scrollIntoView({ block: "start" });
   }
+  pendingRestore = undefined;
+  resetArticleScroll = false;
+  pendingHeading = "";
+  if (focusArticle && !sourceDialog.open) scene.focus({ preventScroll: true });
+  focusArticle = false;
 }
 
 // Navigation decided inside the Wasm frame — a search result, a module card,
@@ -1137,7 +1265,7 @@ function applyScrollRequest() {
   instance.exports.glo_manual_clear_scroll_request();
 }
 
-function syncBrowserState() {
+function syncBrowserState(previousScroll) {
   const currentView = instance.exports.glo_manual_get_view();
   document.querySelectorAll("[data-view]").forEach(button => {
     if (Number(button.dataset.view) === currentView) button.setAttribute("aria-current", "page");
@@ -1151,22 +1279,33 @@ function syncBrowserState() {
     lastSidebarSelection = sidebarSelection;
     syncNativeSidebar(currentView, selectedIndex);
   }
-  if (applyingHash) return;
   const hash = documentRoute();
   const locationBase = location.hash.split("?")[0];
   if (location.hash !== hash && !(currentView !== 2 && locationBase === hash)) {
-    const replace = replaceBrowserRoute || !location.hash || currentView === 2 && locationBase === "#/search";
-    history[replace ? "replaceState" : "pushState"](null, "", hash);
+    const replace = replaceBrowserRoute || !location.hash || currentView === 2 && isSearchRoute(location.hash);
+    if (!replace && activeHistoryKey) historyScroll.set(activeHistoryKey, previousScroll);
+    const entry = replace ? historyEntry() : newHistoryEntry();
+    history[replace ? "replaceState" : "pushState"](entry, "", hash);
+    activeHistoryKey = entry.glossoKey;
+    appliedHash = hash;
   }
   replaceBrowserRoute = false;
-  if (currentView !== 2) lastDocumentHash = location.hash;
+  if (currentView !== 2) {
+    lastDocumentHash = location.hash;
+    searchStatus.textContent = "";
+  }
 }
 
 function renderFrame(now = performance.now()) {
   pendingFrame = false;
   // Replacing a pressed native link/button cancels its browser click. A frame
   // already queued by hover, highlighting, or resize must wait for release.
-  if (nativePointerPress) return;
+  if (nativePointerPress) {
+    deferredFrame = true;
+    return;
+  }
+  deferredFrame = false;
+  const previousScroll = window.scrollY;
   const delta = Math.min(.05, Math.max(0, (now - lastFrame) / 1000));
   lastFrame = now;
   instance.exports.glo_main(
@@ -1179,11 +1318,15 @@ function renderFrame(now = performance.now()) {
     delta,
   );
   renderCommands(scratchAddress);
-  syncBrowserState();
+  syncBrowserState(previousScroll);
 }
 
 function scheduleRender() {
-  if (pendingFrame || !instance || nativePointerPress) return;
+  if (!instance || pendingFrame) return;
+  if (nativePointerPress) {
+    deferredFrame = true;
+    return;
+  }
   pendingFrame = true;
   requestAnimationFrame(renderFrame);
 }
@@ -1191,7 +1334,7 @@ function scheduleRender() {
 function finishNativePointerPress() {
   if (!nativePointerPress) return;
   nativePointerPress = null;
-  scheduleRender();
+  if (deferredFrame) scheduleRender();
 }
 
 function deferNativePointerRelease(event) {
@@ -1230,29 +1373,37 @@ function releaseNativeScrollTouch(event) {
   waitForScroll();
 }
 
-function setView(nextView, focusSearch = false) {
-  if (!instance) return;
-  if (nextView === 2 && instance.exports.glo_manual_get_view() !== 2) lastDocumentHash = location.hash;
-  instance.exports.glo_manual_set_view(nextView);
-  if (nextView === 2) writeSearchResults(searchDocumentation(searchInput.value));
-  window.scrollTo({ top: 0, behavior: "auto" });
-  scheduleRender();
-  setSidebarOpen(false);
-  if (focusSearch) requestAnimationFrame(() => searchInput.focus());
+function openSearch(focus = false) {
+  if (focus) searchInput.focus({ preventScroll: true });
+  if (!instance) {
+    searchInput.dataset.pendingSearch = "true";
+    return;
+  }
+  goToHash(searchRoute(searchInput.value), isSearchRoute(location.hash));
 }
 
-function applyHash() {
+function applyHash({ restore = false, force = false } = {}) {
   if (!instance) return;
-  applyingHash = true;
+  const entry = historyEntry();
+  if (!force && activeHistoryKey === entry.glossoKey && location.hash === appliedHash) return;
+  if (activeHistoryKey && activeHistoryKey !== entry.glossoKey) {
+    historyScroll.set(activeHistoryKey, window.scrollY);
+  }
+  activeHistoryKey = entry.glossoKey;
+  appliedHash = location.hash;
+  pendingRestore = restore ? historyScroll.get(activeHistoryKey) : undefined;
   pointerDown = false;
   replaceBrowserRoute = true;
   const raw = location.hash.replace(/^#\/?/, "");
   const [path, search = ""] = raw.split("?");
   const [route = "manual", id, section, item] = path.split("/");
-  pendingHeading = new URLSearchParams(search).get("heading") ?? "";
+  const params = new URLSearchParams(search);
+  pendingHeading = params.get("heading") ?? "";
+  resetArticleScroll = !pendingHeading;
+  if (params.has("source")) showSourceLocation(params.get("source"));
+  else if (sourceDialog.open) sourceDialog.close();
+  setSidebarOpen(false);
   if (pendingHeading && `#/${path}` === documentRoute()) {
-    applyingHash = false;
-    setSidebarOpen(false);
     scheduleRender();
     return;
   }
@@ -1267,14 +1418,13 @@ function applyHash() {
     // Old /declarations and /methods URLs resolve to the unified module index.
   }
   else if (route === "search") {
-    const query = new URLSearchParams(search).get("q") ?? searchInput.value;
+    const query = params.get("q") ?? "";
     searchInput.value = query;
     instance.exports.glo_manual_set_view(2);
     writeSearchResults(searchDocumentation(query));
+    const page = params.get("page");
+    if (/^[1-9]\d{0,7}$/.test(page ?? "")) instance.exports.glo_manual_set_search_page(Number(page) - 1);
   } else instance.exports.glo_manual_select_section(id !== undefined && Number.isInteger(Number(id)) && Number(id) >= 0 && Number(id) < referenceIndex.manual.length ? Number(id) : -1);
-  applyingHash = false;
-  setSidebarOpen(false);
-  window.scrollTo({ top: 0, behavior: "auto" });
   scheduleRender();
 }
 
@@ -1304,20 +1454,18 @@ document.querySelector('.skip-link').addEventListener("click", event => {
   scene.focus();
   window.scrollTo({ top: 0, behavior: "auto" });
 });
-nativeSidebar.addEventListener("click", event => {
-  if (event.target.closest("a")) {
-    setSidebarOpen(false);
-    if (event.target.closest('[data-view="2"]')) requestAnimationFrame(() => searchInput.focus());
-  }
+sourceDialog.addEventListener("close", () => {
+  const [route, query = ""] = location.hash.split("?");
+  const params = new URLSearchParams(query);
+  if (!params.has("source")) return;
+  params.delete("source");
+  const hash = params.size ? `${route}?${params}` : route;
+  history.replaceState(historyEntry(), "", hash);
+  appliedHash = location.hash;
+  lastDocumentHash = location.hash;
 });
 themeToggle.addEventListener("click", () => setTheme(document.documentElement.dataset.theme === "dark" ? "light" : "dark"));
-searchInput.addEventListener("input", () => {
-  if (!instance) return;
-  if (instance.exports.glo_manual_get_view() !== 2) lastDocumentHash = location.hash;
-  instance.exports.glo_manual_set_view(2);
-  writeSearchResults(searchDocumentation(searchInput.value));
-  scheduleRender();
-});
+searchInput.addEventListener("input", () => openSearch());
 nativeSidebarFilter.addEventListener("input", () => {
   if (nativeSidebarView < 0 || nativeSidebarView > 1) return;
   nativeSidebarQueries[nativeSidebarView] = nativeSidebarFilter.value;
@@ -1325,28 +1473,36 @@ nativeSidebarFilter.addEventListener("input", () => {
 });
 window.addEventListener("keydown", event => {
   const editing = /^(INPUT|TEXTAREA|SELECT)$/.test(event.target.tagName) || event.target.isContentEditable;
-  if (!searchHelp.open && ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k" || event.key === "/" && !editing)) {
+  if (searchHelp.open || sourceDialog.open) return;
+  if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k" || event.key === "/" && !editing) {
     event.preventDefault();
-    setView(2, true);
+    openSearch(true);
   }
-  if (event.key === "Escape" && !searchHelp.open) {
-    if (document.body.classList.contains("sidebar-open")) setSidebarOpen(false, true);
-    else if (instance?.exports.glo_manual_get_view() === 2) {
-      searchInput.blur();
-      location.hash = lastDocumentHash;
+  if (event.key === "Escape") {
+    if (document.body.classList.contains("sidebar-open")) {
+      event.preventDefault();
+      setSidebarOpen(false, true);
+    } else if (instance?.exports.glo_manual_get_view() === 2) {
+      event.preventDefault();
+      focusArticle = true;
+      if (history.state?.searchFromDocument) history.back();
+      else goToHash(lastDocumentHash, true);
     }
   }
-  if (event.key === "Tab" && isMobileLayout() && document.body.classList.contains("sidebar-open")) {
-    const controls = [menuToggle, ...nativeSidebar.querySelectorAll('a, input, button')];
-    const first = controls[0], last = controls.at(-1);
-    if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last.focus(); }
-    else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus(); }
+  if (event.key === "Tab" && document.body.classList.contains("sidebar-open")) {
+    const controls = [menuToggle, ...nativeSidebar.querySelectorAll("a, input, button")]
+      .filter(control => control.getClientRects().length);
+    const index = controls.indexOf(document.activeElement);
+    const step = event.shiftKey ? -1 : 1;
+    const next = index < 0 ? 0 : (index + step + controls.length) % controls.length;
+    event.preventDefault();
+    controls[next]?.focus();
   }
 });
 // Capture before code/table controls can stop propagation. Keep the DOM
 // stable through the native click, including modified clicks and touch taps.
 window.addEventListener("pointerdown", event => {
-  if (scene.contains(event.target) && event.target.closest("a, button, input, textarea, select, .clay-scroll-region"))
+  if (scene.contains(event.target) && event.target.closest("a, button, input, textarea, select, .clay-scroll-region, .clay-prose"))
     nativePointerPress = { pointerId: event.pointerId };
 }, { capture: true });
 window.addEventListener("pointerup", deferNativePointerRelease, { capture: true });
@@ -1358,15 +1514,21 @@ window.addEventListener("blur", finishNativePointerPress);
 document.addEventListener("click", handleDocumentLink);
 // Back/Forward updates the URL before hashchange. Apply its earlier popstate
 // event so a queued redraw cannot push the previous Wasm route back to history.
-window.addEventListener("popstate", applyHash);
-window.addEventListener("hashchange", applyHash);
-window.addEventListener("pointermove", event => {
-  if (!scene.contains(event.target) || event.target.closest("a, button, .clay-scroll-region")) return;
-  updatePointer(event);
-  scheduleRender();
-}, { passive: true });
+history.scrollRestoration = "manual";
+try {
+  for (const [key, scroll] of JSON.parse(sessionStorage.getItem(historyScrollKey) ?? "[]")) {
+    if (typeof key === "string" && Number.isFinite(scroll)) historyScroll.set(key, scroll);
+  }
+} catch { /* History still restores within this document when storage is unavailable. */ }
+window.addEventListener("pagehide", () => {
+  if (activeHistoryKey) historyScroll.set(activeHistoryKey, window.scrollY);
+  try { sessionStorage.setItem(historyScrollKey, JSON.stringify([...historyScroll])); } catch {}
+});
+const restoreBrowserRoute = () => applyHash({ restore: true });
+window.addEventListener("popstate", restoreBrowserRoute);
+window.addEventListener("hashchange", restoreBrowserRoute);
 window.addEventListener("pointerdown", event => {
-  if (!scene.contains(event.target) || event.target.closest("a, button, .clay-scroll-region")) {
+  if (!scene.contains(event.target) || event.target.closest("a, button, .clay-scroll-region, .clay-prose")) {
     pointerDown = false;
     return;
   }
@@ -1377,6 +1539,7 @@ window.addEventListener("pointerdown", event => {
 window.addEventListener("pointerup", event => {
   // A quick click can begin and end before the scheduled animation frame.
   // Clay must observe the pressed state to report a release to navigation.
+  if (!pointerDown) return;
   const nativeControl = event.target.closest("a, button, input, textarea, select");
   if (pointerDown && instance && !nativeControl) renderFrame();
   pointerDown = false;
@@ -1384,10 +1547,18 @@ window.addEventListener("pointerup", event => {
   updatePointer(event);
   scheduleRender();
 });
-window.addEventListener("pointercancel", () => { pointerDown = false; scheduleRender(); });
+window.addEventListener("pointercancel", () => {
+  if (!pointerDown) return;
+  pointerDown = false;
+  scheduleRender();
+});
 window.addEventListener("resize", () => { setSidebarOpen(false); scheduleRender(); }, { passive: true });
 window.addEventListener("wheel", event => {
   if (nativeSidebar.contains(event.target)) return;
+  if (document.body.classList.contains("sidebar-open")) {
+    event.preventDefault();
+    return;
+  }
   const bounds = scene.getBoundingClientRect();
   const localX = event.clientX - bounds.left;
   if (localX < 310 && sidebarScrollMaximum > 0) {
@@ -1449,20 +1620,18 @@ const imports = {
   },
 };
 
-try {
-  const response = await fetch("manual.wasm");
-  if (!response.ok) throw new Error(`Could not load manual.wasm (${response.status})`);
-  const bytes = await response.arrayBuffer();
-  ({ instance } = await WebAssembly.instantiate(bytes, imports));
-  initializeClay();
-  loading.hidden = true;
-  applyHash();
-  renderFrame();
-} catch (error) {
-  loading.hidden = true;
-  const message = document.createElement("pre");
-  message.id = "error";
-  message.textContent = `The manual could not start.\n\n${error?.stack || error}`;
-  scene.replaceChildren(message);
-  console.error(error);
+const response = await fetch("manual.wasm");
+if (!response.ok) throw new Error(`Could not load manual.wasm (${response.status})`);
+const bytes = await response.arrayBuffer();
+({ instance } = await WebAssembly.instantiate(bytes, imports));
+initializeClay();
+const pendingSearch = searchInput.dataset.pendingSearch;
+const pendingQuery = searchInput.value;
+delete searchInput.dataset.pendingSearch;
+restoreBrowserRoute();
+if (pendingSearch) {
+  searchInput.value = pendingQuery;
+  openSearch();
 }
+renderFrame();
+loading.hidden = true;

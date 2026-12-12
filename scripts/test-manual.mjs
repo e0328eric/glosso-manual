@@ -94,6 +94,12 @@ assert(signatureNames("(*const String_Builder) -> str").includes("String_Builder
 assert(!signatureNames("(*String_Builder) -> str").includes("String_Builder.to_string"));
 assert(signatureNames("(*String_Builder) -> []u8").includes("String_Builder.to_bytes"));
 assert(!signatureNames("(*String_Builder) -> []const u8").includes("String_Builder.to_bytes"));
+assert(signatureNames("(*BinaryHeap(s64)) -> ?s64").includes("BinaryHeap($T).pop"));
+assert(signatureNames("(*File) -> Fs_Error!_").includes("File.close"));
+assert(!signatureNames("(bool) -> bool").includes("sin"));
+assert(!signatureNames("(bool) -> bool").includes("sqrt"));
+assert(signatureNames("(f64) -> f64").includes("sqrt"));
+
 // A click may press and release between animation frames. Navigation still
 // needs both states, even if the browser coalesces the scheduled render.
 const pointerRelease = app.match(/window\.addEventListener\("pointerup", event => \{([\s\S]*?)\r?\n\}\);/);
@@ -399,7 +405,7 @@ parser.delete();
 const initialization = app.match(/function initializeClay\(\) \{[\s\S]*?\r?\n\}\r?\n/);
 assert(initialization, "Browser Clay initialization was not found");
 const host = {
-  instance, memoryView,
+  instance, memoryView, referenceIndex,
   align: (value, boundary) => Math.ceil(value / boundary) * boundary,
   window: { innerWidth: 1280, innerHeight: 800 }, topbar: { offsetHeight: 64 },
   scratchAddress: 0, searchBridgeAddress: 0,
@@ -690,11 +696,22 @@ for (const width of [390, 1280]) {
   // history navigation use the same paths as native item links.
   const router = {
     instance, referenceIndex, location: { hash: `#/std/${fileModule}/item/${symbolIndex(fileModule, "File.open")}` },
-    URLSearchParams, applyingHash: false, replaceBrowserRoute: false, pendingHeading: "",
-    setSidebarOpen() {}, scheduleRender() {}, window: { scrollTo() {} }, searchInput: { value: "" },
+    URLSearchParams, replaceBrowserRoute: false, pendingHeading: "", pointerDown: false,
+    pendingRestore: undefined, resetArticleScroll: false, focusArticle: false,
+    historySequence: 0, activeHistoryKey: "", appliedHash: "", historyScroll: new Map(),
+    performance: { timeOrigin: 1 }, sourceDialog: { open: false },
+    setSidebarOpen() {}, scheduleRender() {}, window: { scrollY: 0 }, searchInput: { value: "" },
+    document: { body: { classList: { contains: () => false } } },
+    history: {
+      replaceState(state, _title, hash) {
+        this.state = state;
+        if (hash !== undefined) router.location.hash = hash;
+      },
+      pushState(state, title, hash) { this.replaceState(state, title, hash); },
+    },
   };
-  const routing = app.slice(app.indexOf("function applyHash()"), app.indexOf("function updatePointer("));
-  const routeFunction = app.slice(app.indexOf("function documentRoute()"), app.indexOf("function syncOutline("));
+  const routing = app.slice(app.indexOf("function applyHash("), app.indexOf("function updatePointer("));
+  const routeFunction = app.slice(app.indexOf("function newHistoryEntry("), app.indexOf("function syncOutline("));
   runInNewContext(routeFunction + routing + "applyHash(); this.route = documentRoute();", router);
   assert.equal(router.route, router.location.hash);
   assert(render(width).includes("RETURN TYPE"));
@@ -715,10 +732,9 @@ for (const width of [390, 1280]) {
   assert.equal(router.route, router.location.hash);
   assert(render(width).includes("[..]$T.push"));
   const targetRoute = `#/std/${fileModule}/item/${symbolIndex(fileModule, "read_file")}`;
-  router.history = { pushState(_state, _title, hash) { router.location.hash = hash; } };
   router.event = {
     button: 0, defaultPrevented: false,
-    target: { closest: () => ({ getAttribute: () => targetRoute }) },
+    target: { closest: () => ({ getAttribute: () => targetRoute, dataset: {} }) },
     preventDefault() { router.event.defaultPrevented = true; },
   };
   const clickRouting = app.slice(app.indexOf("function handleDocumentLink("), app.indexOf("function syncOutline("));
