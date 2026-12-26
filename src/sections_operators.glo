@@ -930,9 +930,10 @@ render_section_80 :: () {
         152,
         #string,oneline
             \\An operator whose operand types have no instance is reported with the operator and the
-            \\types. An untyped literal operand of an instance written for your own types takes its
-            \\default type, `ssize` for an integer literal and `f64` for a float literal, so an
-            \\instance for `(Scale, f64)` does not accept `s * 2`; write `s * 2.0`:
+            \\types. An untyped literal operand takes the type an instance gives it, if its value
+            \\fits, as a literal argument of a class method does: with an instance for `(Scale, f64)`,
+            \\`s * 2` multiplies by `2.0`. A typed operand is not converted, so an `s64` variable
+            \\finds no instance:
     );
     code_block(
         153,
@@ -949,17 +950,18 @@ render_section_80 :: () {
             \\
             \\main :: () {
             \\    s := Scale.{ 1.5 };
-            \\    t := s * 2;
+            \\    n: s64 = 2;
+            \\    t := s * n;
             \\}
     );
     code_block(
         154,
         "text",
         #string
-            \\error: no operator '*' for Scale, ssize
-            \\   --> no_instance.glo:12:12
+            \\error: no operator '*' for Scale, s64
+            \\   --> no_instance.glo:13:12
             \\   |
-            \\12 |     t := s * 2;
+            \\13 |     t := s * n;
             \\   |            ^
     );
     paragraph(
@@ -1196,9 +1198,13 @@ render_section_81 :: () {
             \\`c[k]` calls the `'[]'` member of `Indexable(Container, Key)`, and the assignment `c[k]
             \\= v` calls the `'[]='` member of `IndexSet(Container, Key, Value)`. The two are
             \\separate classes so that a read-only container can offer `[]` alone; strings and the
-            \\constant views `[]const T` have no `IndexSet` instance. An instance is chosen by the
-            \\container type and the key type together, which is how one container takes an
-            \\integer index and several range keys, each with its own `Output`. The brackets are
+            \\constant views `[]const T` have no `IndexSet` instance. The converse does not hold:
+            \\`IndexSet` is declared `where Indexable(Container, Key) && Indexable(Container,
+            \\Key).Output == Value`, so a container that is written is read as well, with the
+            \\`Output` of that read as `Value`, and an instance that breaks this is refused where
+            \\it is declared. An instance is chosen by the container type and the key type
+            \\together, which is how one container takes an integer index and several range keys,
+            \\each with its own `Output`. The brackets are
             \\special syntax and take no precedence level.
     );
     table_header(27, "Class   —   Members   —   Used by");
@@ -1253,7 +1259,7 @@ render_section_81 :: () {
             \\must have. Keys and containers match their instances exactly:
     );
     table_header(34, "Situation   —   Diagnostic");
-    table_row(35, "`p[0] = 5` with only an `IndexSet` instance for `*Sink`   |   `no operator '[]' for *Sink, ssize`");
+    table_row(35, "an `IndexSet` instance for `*Sink` with no `Indexable` instance, or with a `Value` other than its `Output`   |   ``instance '(*Sink, ssize, s64) :: IndexSet' does not hold: typeclass 'IndexSet' requires `where Indexable(Container, Key) && (Indexable(Container, Key).Output == Value)`, which '(*Sink, ssize, s64)' does not satisfy``");
     table_row(36, "`p[1] = 3` with only an `Indexable` instance for `*Scores`   |   `no operator '[]=' for *Scores, ssize, s64`");
     table_row(37, "`p[1] = \"seven\"` into an `s64` element   |   `assign str to s64`");
     table_row(38, "`p[k]` with `k: u8` where the instance takes `ssize`   |   `no operator '[]' for *Scores, u8`");
@@ -1855,11 +1861,12 @@ render_section_82 :: () {
         49,
         #string,oneline
             \\A cursor walk points at the container, so the container must be a place: `for x:
-            \\make_window()` is `cannot take a pointer to a non-addressable expression: 'Call'`, with
-            \\a note that the error was raised in standard library code during the expansion of the
-            \\loop. Without its `Pointer_Cursor` instance, `for *p: w` would be `'for *x:' needs a
-            \\PointerIterable instance for Window`, with `note: 'Window' can be iterated by value; add
-            \\a 'PointerIterable' instance to iterate it by pointer`.
+            \\make_window()` is `cannot take a pointer to a non-addressable expression:
+            \\'make_window()'`, with a note that the error was raised in standard library code during
+            \\the expansion of the loop and one that says to store the value first. Without its
+            \\`Pointer_Cursor` instance, `for *p: w` would be `'for *x:' needs a PointerIterable
+            \\instance for Window`, with `note: 'Window' can be iterated by value; add a
+            \\'PointerIterable' instance to iterate it by pointer`.
     );
     subheading(50, "Iterators");
     paragraph(
@@ -2436,9 +2443,11 @@ render_section_83 :: () {
         32,
         #string,oneline
             \\`#try defer statement` defers a statement that runs when the boundary is left with a
-            \\failure that a `?`, or a try operator of your own, propagates. It runs together with the
-            \\ordinary deferred statements, in the reverse order of their registration, and a normal
-            \\return does not run it:
+            \\failure: one that a `?`, or a try operator of your own, propagates, or a failed carrier
+            \\that a `return` hands back. A returned `.Err(...)` or `null` is a failure as written,
+            \\and any other carrier is a failure when its `branch` gives `.Break`. It runs together
+            \\with the ordinary deferred statements, in the reverse order of their registration,
+            \\and a successful return does not run it:
     );
     code_block(
         33,
@@ -3377,9 +3386,8 @@ render_section_84 :: () {
         46,
         #string,oneline
             \\`{c}` writes a `u8` or a `rune` as a character in UTF-8. A `u8` stands for U+0000 to
-            \\U+00FF, so `0xfc` becomes the two bytes of `ü`, not one raw byte. A `rune` that is no
-            \\Unicode scalar value, such as a surrogate, becomes U+FFFD. The default `{}` of a `u8` or
-            \\a `rune` is its number:
+            \\U+00FF, so `0xfc` becomes the two bytes of `ü`, not one raw byte. The default `{}` of a
+            \\`u8` or a `rune` is its number:
     );
     code_block(
         47,
@@ -3389,8 +3397,7 @@ render_section_84 :: () {
             \\
             \\main :: () {
             \\    print("{c}{c}{c}{c}\n", #char "ß", cast(rune) 16#263A, cast(u8) 16#41, cast(u8) 16#fc);
-            \\    broken := cast(rune) 16#dfff;
-            \\    print("[{c}] {}\n", broken, #char "ß");
+            \\    print("{} {}\n", #char "ß", cast(u8) 16#fc);
             \\}
     );
     code_block(
@@ -3398,7 +3405,7 @@ render_section_84 :: () {
         "text",
         #string
             \\ß☺Aü
-            \\[�] 223
+            \\223 252
     );
     subheading(49, "Shortest floats: `{r}`");
     paragraph(
@@ -3634,7 +3641,7 @@ render_section_85 :: () {
             \\  |
             \\6 |     text := format("{}", 1);
             \\  |             ^^^^^^
-            \\note: 'format' is not available through this module's imports; import its module directly, or include it in the import selector
+            \\note: 'format' is declared in module "Format"; add #import "Format";
     );
     paragraph(
         12,
@@ -4068,11 +4075,27 @@ render_section_85 :: () {
         68,
         "text",
         #string
-            \\error: comptime variable initializer must be compile-time evaluable
+            \\error: 'print' needs the number of its arguments at compile time, but an expanded array has a length known only at run time
             \\  --> spread.glo:7:5
             \\  |
             \\7 |     print("{} {}\n", values...);
             \\  |     ^^^^^
+            \\note: the elements of this array are the arguments
+            \\  --> spread.glo:7:22
+            \\  |
+            \\7 |     print("{} {}\n", values...);
+            \\  |                      ^^^^^^
+            \\note: raised here, in standard library code, during instantiation of 'print'
+            \\    --> std/Format.glo:456:5
+            \\    |
+            \\456 |     argument_count ::= args.count;
+            \\    |     ^^^^^^^^^^^^^^
+            \\note: unknown const args
+            \\    --> std/Format.glo:456:24
+            \\    |
+            \\456 |     argument_count ::= args.count;
+            \\    |                        ^^^^
+            \\help: write the arguments out one by one, or pass the array as one argument
     );
     subheading(69, "Where the text is kept");
     paragraph(
@@ -4653,6 +4676,7 @@ render_section_86 :: () {
         81,
         "glosso",
         #string
+            \\// Output: Linux
             \\#import "Io";
             \\#import "Math/Complex";
             \\#import "Math/Bignum";

@@ -135,6 +135,8 @@ Configured :: #import "counter.glo"(10, STEP = 2) { advance_count };
 #export "other.glo"(.COUNT = COUNT, .ENABLED = true);
 #import "instances.glo" {};
 Geometry :: #import "geometry.glo" { Point };
+#import,hide "forum.glo" { Thread };
+Spot :: (#import "geometry.glo").Point;
 #export "shapes.glo" { Circle };
 /* an outer comment /* with a nested one */ still a comment */
 #enable(public);
@@ -200,9 +202,13 @@ for (const source of [
   'main :: () { print("{} {} {} {}\\n", a++b, a ++ b, a++, ++b); }',
   'main :: () { total := a <.> b <.> c; same := x!=.None; }',
   'a :: () -> s64 { if true leaked :: () -> s64 { return 7; } return 0; }',
-  "main :: () { for i: 0..4 k :: 5; for i: 0..n {} z := worker,,entry; }",
+  "main :: () { for i: 0..4 k :: 5; for i: 0..n {} z := worker,,'entry; }",
   'total :: (n: s32, ...) -> s64 #callconv(.Win64) { list: Va_List(.Win64); list.start(); return arg(s64, &list); }',
   'Op :: #fn_ptr (ap: *Va_List(.SysV)) -> s64; Other :: Va_List(.C);',
+  'Text_Output :: struct #c_call { output_string: (this: *Text_Output, text: cstring16) -> u64 #c_call; }',
+  'apply :: (f: (x: s64) -> s64 #c_call, x: s64) -> s64 { return f(x); } pick :: () -> ((x: s64) -> s64 #callconv(.C)) { return twice; }',
+  '#assert size_of(*void) == 8, "64-bit only"; #if OUT.os == .Windows { #compile_error "no Windows build"; }',
+  '#insert #code { Describe :: typeclass(T: type) { describe :: (x: T) -> str; } };',
 ]) {
   const current = parser.parse(source);
   assert(!current.rootNode.hasError, "Current syntax did not parse: " + source);
@@ -216,6 +222,7 @@ for (const source of [
   'f :: (at: Source_Location = #caller_location.line) {}',
   'Aligned :: struct #align() {}',
   'Box(c"abc") ::: instance Show2 {}',
+  'Holder :: struct { f: (x: s64) -> s64 #c_call #callconv(.C); }',
 ]) {
   const invalid = parser.parse(source);
   assert(invalid.rootNode.hasError, "Invalid syntax still parses: " + source);
@@ -237,6 +244,9 @@ for (const source of [
   'Counter :: struct { value: s64; #private cached: s64; }',
   '#memory { reads(source) } view :: (source: []const u8) {}',
   'cleanup :: () { #on_drop_error(resource, error) { report(error); } }',
+  'main :: () { Describe :: typeclass(T: type) { describe :: (x: T) -> str; } }',
+  'Nothing :: typeclass() { tell :: () -> bool; }',
+  '() ::: instance Describe { describe :: (x: ()) -> str { return "unit"; } }',
 ]) {
   const removed = parser.parse(source);
   assert(removed.rootNode.hasError, "Removed syntax still parses: " + source);

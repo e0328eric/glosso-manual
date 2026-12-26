@@ -45,7 +45,7 @@ for (const name of ["Box.make", "Box.get", "Box.copy_from", "Box.set", "Box.peek
 }
 assert.equal(symbols.get("Box.get").display_signature, "Box.get :: (#self) -> ssize");
 assert.equal(symbols.get("Box.get").summary, "Reads a box through its receiver.");
-assert.equal(symbols.get("Box.make").display_signature, 'Box.make :: (value: ssize, label: str = "#Self_Type") -> Box');
+assert.equal(symbols.get("Box.make").display_signature, 'Box.make :: (value: ssize, caption: str = "#Self_Type") -> Box');
 assert.equal(symbols.get("Box.make").summary, "Constructs a box without a receiver.");
 assert.equal(symbols.get("Box.make").function_info.return_type, "Box");
 assert.equal(symbols.get("Box.copy_from").function_info.return_type, "Fs_Error!Box");

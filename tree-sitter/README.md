@@ -3,23 +3,27 @@
 The query files and Wasm parser are used by the manual's browser highlighter.
 They are built from the sibling `../tree-sitter-glosso` grammar, which follows
 the current compiler: `#module_params`, import arguments and selectors
-(`M :: #import "M"(COUNT = 4) { a, Class };`), nested block
+(`M :: #import "M"(COUNT = 4) { a, Class };`, `#import,hide "M" { a };`), imports in
+expressions and types (`(#import "M").Point`), nested block
 comments (through `src/scanner.c`), `#enable(public,unit)` and `#enable(public,to(...))`,
 `#matrix` literals, `#temp_scope`, read-only `*const T` pointers and views,
 `c"..."` and `b"..."` literals, suffix address-of (`value.&`), symbolic suffix
 operators such as `x!!` beside binary ones (`a++b`, `a++`, `++b`), operators
 with an inner `.` (`a <.> b`), local declarations as braceless bodies
 (`if ready helper :: () {}`, also after a closed range: `for i: 0..4 k :: 5;`),
-scoped names (`worker,,entry`),
+scoped names (`worker,,'entry`),
 `#align size_of(T)` structs, `#specialize`,
 `#meaningful { T,,foo; }` field requirements, union tag types and variant tags
 (`Token :: union u8 { Eof :: 0; Ident: str :: 7; }`), `#callconv(.Name)` and
-calling conventions as type arguments (`ap: *Va_List(.Win64)`),
+calling conventions as type arguments (`ap: *Va_List(.Win64)`), a convention
+on a procedure type written in place
+(`output: (this: *Out, text: cstring16) -> u64 #c_call;`), top-level and
+module `#if` `#assert` and `#compile_error`,
 `#caller_location` parameter defaults, `Matrix` and `Simd` as ordinary names
 unless `(` follows, instance heads such as `[(4)]u8 ::: instance ...`, and
 `quoted :: #code if c return 1;`. Syntax the compiler rejects
-(for example `#load`, `#memory` contracts or the `mut` qualifier) does not
-parse.
+(for example `#load`, `#memory` contracts, the `mut` qualifier, a class
+declared in a procedure body or `typeclass()`) does not parse.
 
 Build in a staging directory so the sibling repository stays unchanged.
 Include `src/scanner.c`: the grammar uses it for comments, to distinguish
@@ -79,6 +83,23 @@ Copy-Item -LiteralPath (Join-Path $grammarSource queries/highlights.scm) -Destin
 Copy-Item -LiteralPath (Join-Path $grammarSource queries/locals.scm) -Destination tree-sitter/ -Force
 ```
 
+Without that LLVM build, the Clang and `wasm-ld` bundled with Zig give the same
+module. Keep `-mcpu=generic`: Zig's own default for wasm32 (`lime1`) adds
+`extended-const` and drops `bulk-memory` and `reference-types`. Replace the
+Clang step above with:
+
+```powershell
+$zig = Join-Path $env:USERPROFILE .local/zig/zig.exe
+foreach ($name in 'parser', 'scanner') {
+  & $zig cc -target wasm32-freestanding -mcpu=generic -O2 -g0 -fPIC -ffreestanding -nostdlib `
+    -I "$grammarStage/include" -I "$grammarStage/src" -c "$grammarStage/src/$name.c" -o "$grammarStage/$name.o"
+  if ($LASTEXITCODE -ne 0) { throw "Tree-sitter Wasm compile of $name failed" }
+}
+& $zig wasm-ld -shared --no-entry '--export=tree_sitter_glosso' --allow-undefined `
+  "$grammarStage/parser.o" "$grammarStage/scanner.o" -o "$grammarStage/tree-sitter-glosso.wasm"
+if ($LASTEXITCODE -ne 0) { throw 'Tree-sitter Wasm link failed' }
+```
+
 `--js-runtime native` uses the CLI's embedded JavaScript runtime. LLVM's shared
 Wasm output includes the dynamic-linking metadata required by web-tree-sitter.
 
@@ -86,3 +107,9 @@ Rebuild the manual afterward to embed the highlight query and copy all syntax
 assets to `dist`, then run `scripts/test-manual.mjs` with Node. That smoke test
 checks the staged assets, query validity, parsing of current language syntax and
 rejection of removed syntax.
+
+The `tree-sitter` task (`glosso compile first.glo -- tree-sitter`) embeds
+the query in `app.js`. That copy keeps LF line breaks, as the repository stores
+the query. The working tree checks `highlights.scm` out with CRLF, so on
+Windows run the task on an LF copy, or every line break of the embedded
+string changes.

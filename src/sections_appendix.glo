@@ -181,9 +181,12 @@ render_section_121 :: () {
             \\module_item      = named_declaration | global_variable | thread_local_global
             \\                 | import | export | module_parameters | region
             \\                 | module_if | module_comptime | module_insert
+            \\                 | module_assert | module_compile_error
             \\                 | instance | inherent_block ;
-            \\import           = "#import" string_literal [ module_arguments ] [ import_list ] ";" ;
-            \\export           = "#export" string_literal [ module_arguments ] [ import_list ] ";" ;
+            \\import           = "#import" [ "," "hide" ] string_literal [ module_arguments ]
+            \\                   [ import_list ] ";" ;       (* the list is required after ",hide" *)
+            \\export           = "#export" [ "," "hide" ] string_literal [ module_arguments ]
+            \\                   [ import_list ] ";" ;
             \\module_arguments = "(" [ module_argument { "," module_argument } [ "," ] ] ")" ;
             \\module_argument  = expression | [ "." ] identifier "=" expression ;
             \\                   (* positional arguments come before named ones *)
@@ -202,6 +205,9 @@ render_section_121 :: () {
             \\                   [ "else" declaration_group ] ;
             \\declaration_group = "{" { module_item } "}" ;
             \\module_comptime  = "#comptime" ( [ "->" type ] block | expression ";" ) ;
+            \\module_assert    = "#assert" [ "#comptime" ] expression [ "," expression ] [ ";" ] ;
+            \\module_compile_error = "#compile_error" expression [ ";" ] ;
+            \\                   (* both are checked while compiling, as in a "#comptime" block *)
             \\module_insert    = "#insert" [ insert_scope ]
             \\                   ( [ "->" type ] block [ ";" ] | expression ";" ) ;
             \\thread_local_global = "#thread_local" global_variable ;
@@ -227,8 +233,10 @@ render_section_121 :: () {
             \\                 | braced_value [ ";" ] ;
             \\braced_value     = (* an expression that ends with a block: a #code { } quote,
             \\                     a #comptime { } block, a lambda with a block body *) ;
-            \\import_alias     = ( "#import" | "#export" ) string_literal
+            \\import_alias     = ( "#import" | "#export" ) [ "," "hide" ] string_literal
             \\                   [ module_arguments ] [ import_list ] ";" ;
+            \\module           = "#import" string_literal [ module_arguments ] ;     (* a value *)
+            \\qualified_name   = ( identifier | "(" module ")" ) { "." identifier } ;
             \\library          = "#library" [ "," ( "system" | "dyn" | "static" ) ] string_literal ";" ;
             \\global_variable  = declaration_name ( ":=" | "::=" ) expression { storage } ";"
             \\                 | declaration_name ":" [ type ] { storage }
@@ -266,7 +274,7 @@ render_section_121 :: () {
             \\                 | "..." ;          (* C variadic: last, after a fixed parameter *)
             \\parameter_type   = type | variadic_type ;
             \\variadic_type    = "..." [ type_name | "$" identifier
-            \\                         | "(" identifier { "&&" identifier } ")" ] ;
+            \\                         | "(" qualified_name { "&&" qualified_name } ")" ] ;
             \\default          = expression | "#caller_location" ;
             \\receiver         = { "using" | "noalias" } [ "*" [ "const" ] ] "#self" ;
             \\                   (* the first parameter of a method in an inherent block *)
@@ -276,7 +284,7 @@ render_section_121 :: () {
             \\                 | "#expand" [ "," "expression" ]
             \\                 | "#operator" "(" fixity [ "," integer_literal ]
             \\                   [ "," "try" "(" identifier ")" ] ")"
-            \\                 | "#foreign" ( identifier | string_literal ) [ string_literal ]
+            \\                 | "#foreign" ( qualified_name | string_literal ) [ string_literal ]
             \\                 | "#magic" string_literal ;
             \\calling_convention = "." ( "Glosso" | "C" | "Naked" | "SysV" | "Win64" ) ;
             \\fixity           = "left" | "right" | "prefix" | "suffix" | "assign" ;
@@ -303,12 +311,13 @@ render_section_121 :: () {
             \\                      compile-time one, such as type *)
             \\struct_directive = "#c_call" | "#packed" | "#align" expression | derive
             \\                 | "#magic" string_literal ;
-            \\derive           = "#derive" "(" identifier { "," identifier } ")" ;
+            \\derive           = "#derive" "(" qualified_name { "," qualified_name } ")" ;
             \\field            = [ "using" ] [ "#as" [ "using" ] ] identifier ":" type
             \\                   [ "=" expression ] ";"
             \\                 | "#empty" ":" type { "," type } [ "," ] ";" ;
             \\union_type       = "union" [ type_header ] { union_directive }
-            \\                   [ type { union_directive } ] "{" { variant } "}" ;
+            \\                   [ type { union_directive } ] { where_clause }
+            \\                   "{" { variant } "}" ;
             \\                   (* the type before "{" is the tag type *)
             \\union_directive  = "#raw" | derive | "#magic" string_literal ;
             \\variant          = [ "#from" ] identifier [ ":" type ]
@@ -338,8 +347,8 @@ render_section_121 :: () {
         39,
         "ebnf",
         #string
-            \\typeclass        = "typeclass" "(" [ class_parameter { "," class_parameter } [ "," ] ] ")"
-            \\                   { where_clause } { class_directive } "{" { class_member } "}" ;
+            \\typeclass        = "typeclass" "(" class_parameter { "," class_parameter } [ "," ] ")"
+            \\                   { class_directive } { where_clause } "{" { class_member } "}" ;
             \\class_parameter  = [ "#comptime" ] identifier ":" type ;
             \\class_directive  = derive                   (* names the derive macros of the class *)
             \\                 | "#minimal" "(" [ minimal ] ")"
@@ -352,7 +361,7 @@ render_section_121 :: () {
             \\                 | identifier ":" type [ ":" ( type | expression ) ] ";"
             \\                 | identifier "::" "type" ";"
             \\                 | "#require" [ "(" [ parameters ] ")" [ "where" expression ] ] block ;
-            \\instance         = type ":::" "instance" [ "!" ] identifier { "where" expression }
+            \\instance         = type ":::" "instance" [ "!" ] qualified_name { "where" expression }
             \\                   "{" { instance_member } "}" ;
             \\instance_member  = declaration_name "::" procedure
             \\                 | identifier "::" ( type | expression ) ";" ;
@@ -362,7 +371,8 @@ render_section_121 :: () {
     paragraph(
         40,
         #string,oneline
-            \\A typeclass writes its `where` clauses before its directives, a procedure after them.
+            \\A typeclass, like a struct, a union and a procedure, writes its directives first and its
+            \\`where` clauses after them.
             \\An associated member is declared `Name: Kind;`, with a default after a second colon,
             \\and `Name :: type;` declares an associated type. The head of an instance is a type
             \\that may bind `$` names, or a value for a class over values. An instance written
@@ -385,7 +395,8 @@ render_section_121 :: () {
             \\                 | "[" ".." "]" type_operand
             \\                 | "[" array_length "]" type_operand
             \\                 | ( "#soa" | "#aos" ) type_operand          (* an array type *)
-            \\                 | "(" [ element_type { "," element_type } ] ")" [ "->" type ]
+            \\                 | "(" [ element_type { "," element_type } ] ")"
+            \\                   [ "->" type { "#c_call" | "#callconv" "(" calling_convention ")" } ]
             \\                 | "$" identifier [ "/" type_operand ]
             \\                   [ "(" type_argument { "," type_argument } ")" ]
             \\                 | "``" identifier
@@ -400,7 +411,7 @@ render_section_121 :: () {
             \\                 | "#align" ( integer_literal | identifier | "(" expression ")" ) ;
             \\array_length     = expression | "_" | "$" identifier ;
             \\element_type     = [ "noalias" ] [ identifier ":" ] type ;
-            \\type_name        = identifier { "." identifier }
+            \\type_name        = qualified_name
             \\                   [ type_arguments { "." identifier } [ type_arguments ] ] ;
             \\type_arguments   = "(" [ type_argument { "," type_argument } ] ")" ;
             \\type_argument    = type | calling_convention ;
@@ -417,7 +428,12 @@ render_section_121 :: () {
             \\`**s64`, is one pointer level per star, and `#align` appears at most once among a
             \\pointer's attributes. In parentheses, one unnamed type is that type, a list or a
             \\named element is a tuple type, and `->` after the parentheses makes a procedure type;
-            \\`noalias` belongs only to a procedure type. A type written where a value is expected,
+            \\`noalias` belongs only to a procedure type. A calling convention after the result of a
+            \\procedure type is the type's, except where the type ends the result type of a
+            \\procedure, a lambda, a `#fn_ptr` or another procedure type: there the directive is
+            \\that one's (a lambda takes none), and the returned type takes one in parentheses,
+            \\`-> ((s64) -> s64 #c_call)`. A type
+            \\written where a value is expected,
             \\as in `size_of([]u8)` or `Ints :: [..]s64;`, is read by the expression rules: `?`,
             \\`*`, and `*const` are prefix operators there, `!` is an infix operator, and a bracket
             \\type is a primary. See "Built-in Types", "Pointer Types", "`?T` and `E!T`", "Tuple
@@ -431,14 +447,15 @@ render_section_121 :: () {
         #string
             \\block            = "{" { statement } "}" ;
             \\body             = block | statement ;
-            \\statement        = block | local_definition | variable_declaration
+            \\statement        = [ label ":" ] block | local_definition | variable_declaration
             \\                 | assignment | expression_statement
             \\                 | if_statement | switch_statement | static_if
-            \\                 | while_statement | for_statement
-            \\                 | "#inline" ( while_statement | for_statement )
+            \\                 | [ label ":" ] [ "#inline" ] ( while_statement | for_statement )
             \\                 | ( "return" | "`return" ) [ expression { "," expression } ] ";"
-            \\                 | "break" [ ";" ] | "continue" [ ";" ]
-            \\                 | label ( ";" | ":" )
+            \\                 | "break" [ ":" label ] [ expression ] [ ";" ]
+            \\                   (* the expression when the next token can begin one *)
+            \\                 | "continue" [ ":" label ] [ ";" ]
+            \\                 | label ";"
             \\                 | ( "defer" | "`defer" | "#try" "defer" ) statement
             \\                 | "using" identifier [ ";" ]
             \\                 | "#push_context" [ expression ] body
@@ -451,7 +468,7 @@ render_section_121 :: () {
             \\                 | "#bytes" expression [ ";" ]
             \\                 | inline_assembly ;
             \\local_definition = declaration_name "::" ( procedure | struct_type | union_type
-            \\                   | enum_type | enum_flags_type | typeclass | procedure_type
+            \\                   | enum_type | enum_flags_type | procedure_type
             \\                   | "distinct" type { "#derive" ( "(" type { "," type } ")"
             \\                                              | "," "all" ) } [ ";" ] ) ;
             \\variable_declaration = binding_name { "," binding_name }
@@ -471,8 +488,9 @@ render_section_121 :: () {
             \\A statement with a body ends with that body. There is no empty statement: a `;` where
             \\a statement should start is an error. Inside a `#code` quote, the last statement
             \\before a closing `}`, `)`, `]`, or `,` may leave out its `;`. A procedure body may
-            \\define procedures and types as a module does, but no imports, libraries, instances,
-            \\or inherent blocks; its constants are variable declarations with `::`. See "Statements and
+            \\define procedures and types as a module does, and name a module with `Name :: #import`,
+            \\but it takes no whole imports, libraries, instances, or inherent blocks; its constants
+            \\are variable declarations with `::`. See "Statements and
             \\Assignment", "Constants, Variables, and Globals", "Deferred Statements", "Labels,
             \\`goto`, and Non-Local Transfers", and "The Implicit Context".
     );
@@ -498,8 +516,11 @@ render_section_121 :: () {
             \\                   { statement } [ "#falling" [ ";" ] ]
             \\                 | "else" ";" { statement } ;
             \\while_statement  = "while" expression body ;
-            \\for_statement    = "for" [ "<" ] [ ":" identifier ]
-            \\                   [ [ "*" ] identifier [ "," identifier ] ":" ] expression body ;
+            \\for_statement    = for_head body ;
+            \\for_head         = "for" [ "<" ] [ ":" qualified_name ]
+            \\                   [ [ "*" ] identifier [ "," identifier ] ":" ] expression ;
+            \\loop_expression  = [ label ":" ] [ "#inline" ] ( "while" expression | for_head )
+            \\                   block [ "else" expression ] ;
     );
     paragraph(
         49,
@@ -507,7 +528,10 @@ render_section_121 :: () {
             \\`if x == {` opens a switch only when the `{` follows the `==` directly; `if a == b {`
             \\compares, and `if (a == b) == {` switches on the comparison. The labels of a switch
             \\are patterns; those of `#if x == { ... }` are ordinary expressions compared with the
-            \\value. See "Conditionals: `if` and `ifx`", "Switches", "Loops", and "Conditional
+            \\value. A label before a block or a loop, `'name:`, is the one that `break :'name` and
+            \\`continue :'name` inside it name. A loop written where a value is expected is a
+            \\`loop_expression`; its `else` is required unless the loop cannot end without a
+            \\`break`. See "Conditionals: `if` and `ifx`", "Switches", "Loops", and "Conditional
             \\Compilation: `#if`, `#assert`, and `#compile_error`".
     );
     subheading(50, "Expressions");
@@ -527,7 +551,10 @@ render_section_121 :: () {
             \\                 | "acast" operand
             \\                 | "#comptime" ( [ "->" type ] block | operand )
             \\                 | "#try" "{" expression "}"
-            \\                 | "return" [ expression ] | "break" | "continue"
+            \\                 | "return" [ expression ]
+            \\                 | "break" [ ":" label ] [ expression ] | "continue" [ ":" label ]
+            \\                 | label ":" block              (* a block with a value *)
+            \\                 | loop_expression
             \\                 | ifx | pattern_expression
             \\                 | ".."                         (* the whole range, as in xs[..] *)
             \\                 | postfix_expression ;
@@ -541,9 +568,9 @@ render_section_121 :: () {
             \\                 | "." "cast" { "," cast_modifier } "(" type ")" | "." "acast"
             \\                 | ".*" | ".&" | ".&!"
             \\                 | ",," ( label | identifier )
-            \\                   (* after a procedure, one of its labels: worker,,'entry or
-            \\                      worker,,entry; after a type in a #require block, a type
-            \\                      field reference: T,,name *)
+            \\                   (* after a procedure, one of its labels: worker,,'entry;
+            \\                      after a type in a #require block, a type field
+            \\                      reference: T,,name *)
             \\                 | struct_literal | array_literal  (* the type before them, Point.{ } *)
             \\                 | "?" | (* a suffix operator the program declares *) ;
             \\argument         = [ "." identifier "=" ] expression [ "..." ] ;
@@ -623,7 +650,8 @@ render_section_121 :: () {
             \\                 | bracket_type            (* []u8, [..]T, [4]T, [*]T as a value *)
             \\                 | lambda
             \\                 | "#code" ( block | statement )
-            \\                 | "#insert" [ insert_scope ] ( [ "->" type ] block | expression ) ;
+            \\                 | "#insert" [ insert_scope ] ( [ "->" type ] block | expression )
+            \\                 | module ;                (* in parentheses before a "." *)
             \\bracket_type     = (* a type_operand that starts with "[" *) ;
             \\string_block     = "#string" { "," ( "oneline" | "escape" ) } block_line { block_line } ;
             \\tuple_literal    = "." "(" [ expression { "," expression } [ "," ] ] ")" ;
@@ -907,7 +935,7 @@ render_section_122 :: () {
     table_row(
         12,
         #string,oneline
-            \\`#assert`, `#assert #comptime`   |   statement   |   checks a condition while compiling,
+            \\`#assert`, `#assert #comptime`   |   statement; at the top level   |   checks a condition while compiling,
             \\or at run time when it is not a constant; `#comptime` demands the compile-time check   |
             \\  "Conditional Compilation: `#if`, `#assert`, and `#compile_error`"
     );
@@ -920,7 +948,8 @@ render_section_122 :: () {
         14,
         #string,oneline
             \\`#c_call`   |   after a procedure's parameters or result; at the end of a `#fn_ptr`
-            \\type; between `struct` and `{`   |   the C calling convention; C struct layout   |
+            \\type or a procedure type; between `struct` and `{`   |   the C calling convention; C
+            \\struct layout   |
             \\  "Exporting to C: `#c_call`, Callbacks, and the Context", "Layout: Field Order,
             \\Alignment, and Packing"
     );
@@ -928,7 +957,8 @@ render_section_122 :: () {
         15,
         #string,oneline
             \\`#callconv(.Name)`   |   after a procedure's parameters or result; at the end of a
-            \\`#fn_ptr` type   |   chooses `.Glosso`, `.C`, `.Naked`, `.SysV`, or `.Win64`   |
+            \\`#fn_ptr` type or a procedure type   |   chooses `.Glosso`, `.C`, `.Naked`, `.SysV`, or
+            \\`.Win64`   |
             \\  "Calling Conventions"
     );
     table_row(
@@ -958,7 +988,7 @@ render_section_122 :: () {
     table_row(
         20,
         #string,oneline
-            \\`#compile_error`   |   statement   |   stops the build with a message   |
+            \\`#compile_error`   |   statement; at the top level   |   stops the build with a message   |
             \\  "Conditional Compilation: `#if`, `#assert`, and `#compile_error`"
     );
     table_row(
@@ -1022,8 +1052,9 @@ render_section_122 :: () {
     table_row(
         30,
         #string,oneline
-            \\`#export`   |   module level, `Name :: #export "M";`   |   imports a module and
-            \\passes its names on to the importers   |   "Modules, Imports, and the Prelude"
+            \\`#export`, `#export,hide`   |   module level, `Name :: #export "M";`   |   imports a
+            \\module and passes its names on to the importers   |   "Modules, Imports, and the
+            \\Prelude"
     );
     table_row(
         31,
@@ -1065,9 +1096,10 @@ render_section_122 :: () {
     table_row(
         37,
         #string,oneline
-            \\`#import`   |   module level, `Name :: #import "M";`   |   imports a module, with
-            \\optional arguments and a list of names   |   "Modules, Imports, and the Prelude",
-            \\"Module Parameters"
+            \\`#import`, `#import,hide`   |   module level, `Name :: #import "M";`; an expression or a
+            \\type, `(#import "M").X`   |   imports a module, with optional arguments and a list of
+            \\names to bring or, with `hide`, to leave out; as an expression, the module itself   |
+            \\  "Modules, Imports, and the Prelude", "Module Parameters"
     );
     table_row(
         38,
@@ -1263,7 +1295,7 @@ render_section_122 :: () {
         68,
         #string,oneline
             \\`#try { e }`, `#try defer`   |   expression; before `defer`   |   stops `?` at the
-            \\braces; a deferred statement that runs only when `?` leaves with a failure   |
+            \\braces; a deferred statement that runs only when the scope is left with a failure   |
             \\  "Error Propagation: `Try`, `?`, `#try`, and `Termination`", "Deferred Statements"
     );
     table_row(
@@ -1286,23 +1318,24 @@ render_section_122 :: () {
     table_row(76, "`#insert`   |   `scope()`");
     table_row(77, "`#library`   |   `system`, `dyn`, `static`");
     table_row(78, "`#derive` after a `distinct` type   |   `all`");
+    table_row(79, "`#import`, `#export`   |   `hide`");
     table_row(
-        79,
+        80,
         #string,oneline
             \\`#enable`, `#disable`   |   `public`, `unit`, `to(...)`, `lossy_numerics`,
             \\`allow_union_unwrap`
     );
-    table_row(80, "`#operator`   |   `left`, `right`, `prefix`, `suffix`, `assign`, `try(...)`");
-    table_row(81, "`#callconv`   |   `.Glosso`, `.C`, `.Naked`, `.SysV`, `.Win64`");
+    table_row(81, "`#operator`   |   `left`, `right`, `prefix`, `suffix`, `assign`, `try(...)`");
+    table_row(82, "`#callconv`   |   `.Glosso`, `.C`, `.Naked`, `.SysV`, `.Win64`");
     table_row(
-        82,
+        83,
         #string,oneline
             \\`#asm`   |   `in`, `out`, `inout`, `fixed(...)`, `clobber`, `.None`, `.Early_Clobber`,
             \\and the operand kinds such as `.Register` and `.Memory`
     );
-    subheading(83, "Modules and declarations");
+    subheading(84, "Modules and declarations");
     paragraph(
-        84,
+        85,
         #string,oneline
             \\The first file is a module with two parameters; its helper is private, after
             \\`#disable(public)`. The program imports the module twice with different arguments, picks
@@ -1310,7 +1343,7 @@ render_section_122 :: () {
             \\buffer.
     );
     code_block(
-        85,
+        86,
         "glosso",
         #string
             \\// counter.glo
@@ -1326,7 +1359,7 @@ render_section_122 :: () {
             \\__add :: (a: s64, b: s64) -> s64 { return a + b; }
     );
     code_block(
-        86,
+        87,
         "glosso",
         #string
             \\// Output: Linux
@@ -1350,22 +1383,22 @@ render_section_122 :: () {
             \\}
     );
     code_block(
-        87,
+        88,
         "text",
         #string
             \\10 15 10
             \\/ 1 0
     );
-    subheading(88, "Procedures");
+    subheading(89, "Procedures");
     paragraph(
-        89,
+        90,
         #string,oneline
             \\`abs` comes from the C library through `#library` and `#foreign`; `double` asks to be
             \\inlined and must have its result used; `callback` uses the C calling convention;
             \\`square` is a macro; and `plain` cannot use `context`.
     );
     code_block(
-        90,
+        91,
         "glosso",
         #string
             \\#import "Io";
@@ -1384,21 +1417,21 @@ render_section_122 :: () {
             \\}
     );
     code_block(
-        91,
+        92,
         "text",
         #string
             \\42 5 25 9
     );
-    subheading(92, "Parameters");
+    subheading(93, "Parameters");
     paragraph(
-        93,
+        94,
         #string,oneline
             \\`times` is known while compiling, so `#inline for` can unroll over it. `pick` evaluates
             \\only the argument it returns. `bits` takes a type through an `#empty` slot, and
             \\`line_of_call` receives the line of its caller.
     );
     code_block(
-        94,
+        95,
         "glosso",
         #string
             \\#import "Io";
@@ -1422,7 +1455,7 @@ render_section_122 :: () {
             \\}
     );
     code_block(
-        95,
+        96,
         "text",
         #string
             \\ababab
@@ -1430,15 +1463,15 @@ render_section_122 :: () {
             \\1
             \\16 18
     );
-    subheading(96, "Methods");
+    subheading(97, "Methods");
     paragraph(
-        97,
+        98,
         #string,oneline
             \\In an inherent block, `#self` is the value a method is called on, `*#self` lets the
             \\method change it, and `#Self_Type` names the type the block is for.
     );
     code_block(
-        98,
+        99,
         "glosso",
         #string
             \\#import "Io";
@@ -1459,20 +1492,20 @@ render_section_122 :: () {
             \\}
     );
     code_block(
-        99,
+        100,
         "text",
         #string
             \\2 4
     );
-    subheading(100, "Lambdas");
+    subheading(101, "Lambdas");
     paragraph(
-        101,
+        102,
         #string,oneline
             \\`add` copies `base` into the lambda, and `count` keeps a counter of its own, which
             \\`#mutable` lets it change.
     );
     code_block(
-        102,
+        103,
         "glosso",
         #string
             \\#import "Io";
@@ -1485,14 +1518,14 @@ render_section_122 :: () {
             \\}
     );
     code_block(
-        103,
+        104,
         "text",
         #string
             \\15 1 2
     );
-    subheading(104, "Types and layout");
+    subheading(105, "Types and layout");
     paragraph(
-        105,
+        106,
         #string,oneline
             \\`Header` has C layout and 16-byte alignment, `Flags` packs its three `bool` fields into
             \\one byte, a `Celsius` passes where an `f64` is expected, `Bits` is a union without a
@@ -1500,7 +1533,7 @@ render_section_122 :: () {
             \\returns.
     );
     code_block(
-        106,
+        107,
         "glosso",
         #string
             \\#import "Io";
@@ -1530,22 +1563,22 @@ render_section_122 :: () {
             \\}
     );
     code_block(
-        107,
+        108,
         "text",
         #string
             \\16 1 21.5
             \\1065353216 4.0 true
     );
-    subheading(108, "Typeclasses and operators");
+    subheading(109, "Typeclasses and operators");
     paragraph(
-        109,
+        110,
         #string,oneline
             \\`#minimal(area)` says that an instance must define `area` and may leave `describe` to
             \\its default. `<+>` is an operator the class declares at level 19, and `#derive(Show)`
             \\gives `Square` an instance of `Show`.
     );
     code_block(
-        110,
+        111,
         "glosso",
         #string
             \\#import "Io";
@@ -1570,14 +1603,14 @@ render_section_122 :: () {
             \\}
     );
     code_block(
-        111,
+        112,
         "text",
         #string
             \\{3.0} 9.0 a shape
     );
-    subheading(112, "Statements");
+    subheading(113, "Statements");
     paragraph(
-        113,
+        114,
         #string,oneline
             \\`#partial` lets the switch leave out `Info`, and the `Trace` arm falls into the `Debug`
             \\one. The `#if` chain keeps one branch for the target, so the `#compile_error` in the
@@ -1585,7 +1618,7 @@ render_section_122 :: () {
             \\`#assert` checks a constant.
     );
     code_block(
-        114,
+        115,
         "glosso",
         #string
             \\// Output: Linux
@@ -1608,23 +1641,23 @@ render_section_122 :: () {
             \\}
     );
     code_block(
-        115,
+        116,
         "text",
         #string
             \\trace debug
             \\on Linux
             \\[1][4][9]
     );
-    subheading(116, "Context, temporary storage, and failures");
+    subheading(117, "Context, temporary storage, and failures");
     paragraph(
-        117,
+        118,
         #string,oneline
-            \\`#try defer` runs only when `?` leaves `transfer` with a failure, and `#try` stops the
-            \\`?` inside its braces: `sum` is the failure of the second step instead of a return from
+            \\`#try defer` runs only when `transfer` is left with a failure, and `#try` stops the `?`
+            \\inside its braces: `sum` is the failure of the second step instead of a return from
             \\`main`.
     );
     code_block(
-        118,
+        119,
         "glosso",
         #string
             \\#import "Io";
@@ -1658,7 +1691,7 @@ render_section_122 :: () {
             \\}
     );
     code_block(
-        119,
+        120,
         "text",
         #string
             \\user index 7
@@ -1666,15 +1699,15 @@ render_section_122 :: () {
             \\undo after a failure
             \\Err(refused)
     );
-    subheading(120, "Expressions");
+    subheading(121, "Expressions");
     paragraph(
-        121,
+        122,
         #string,oneline
             \\`#simd` and `#matrix` build vector and matrix values, and `#undefined` leaves `scratch`
             \\unset until it is written; `grid[2]` is the element at flat index 2, counted row by row.
     );
     code_block(
-        122,
+        123,
         "glosso",
         #string
             \\#import "Io";
@@ -1703,7 +1736,7 @@ render_section_122 :: () {
             \\}
     );
     code_block(
-        123,
+        124,
         "text",
         #string
             \\65 [two lines joined] line 11
@@ -1712,16 +1745,16 @@ render_section_122 :: () {
             \\inserted
             \\42
     );
-    subheading(124, "Native code");
+    subheading(125, "Native code");
     paragraph(
-        125,
+        126,
         #string,oneline
             \\`answer` is a naked procedure whose body is six bytes of x86-64 machine code,
             \\`mov eax, 42` and `ret`; `add` computes its sum with one instruction. Both are x86-64
             \\code, so the program builds for x86-64 targets only.
     );
     code_block(
-        126,
+        127,
         "glosso",
         #string
             \\#import "Io";
@@ -1744,7 +1777,7 @@ render_section_122 :: () {
             \\main :: () { print("{} {}\n", answer(), add(40, 2)); }
     );
     code_block(
-        127,
+        128,
         "text",
         #string
             \\42 42
@@ -1809,14 +1842,16 @@ render_section_125 :: () {
     table_row(
         12,
         #string,oneline
-            \\Based integer literal, `16#...`   |   128 bits   |   `base-16 integer literal does not
-            \\fit in 128 bits`
+            \\Based integer literal, `16#...`   |   no limit of its own; its bits must fit its type
+            \\|   `256 does not fit u8, whose range is 0..=255`, with a note that a based literal is a
+            \\bit pattern
     );
     table_row(
         13,
         #string,oneline
-            \\Float literal   |   the range of `f64`, also for an `f80` or `f128` value, and the
-            \\range of its own type   |   `float literal '1e400' is out of range for f64; ...`
+            \\Float literal   |   none for a float type, where it becomes an infinity or zero; the
+            \\range of the parts for a complex type   |   `float literal '1e40' is out of range for
+            \\the f32 parts of c64`
     );
     table_row(
         14,
@@ -1874,8 +1909,9 @@ render_section_125 :: () {
     table_row(
         23,
         #string,oneline
-            \\Copies made by one `#inline for`, nested loops counted together   |   1024   |   none: the
-            \\loop stays a run-time loop (see below)
+            \\Copies made by one `#inline for`, nested loops counted together   |   1024   |   `unrolling
+            \\this '#inline for' would make 1025 copies of its body, and '#inline for' makes at most
+            \\1024`
     );
     table_row(
         24,
@@ -1886,9 +1922,9 @@ render_section_125 :: () {
     table_row(
         25,
         #string,oneline
-            \\Instructions in one compile-time evaluation   |   268435456 (2^28), set by
-            \\`GLOSSO_COMPTIME_STEP_LIMIT`   |   `compile-time evaluation did not finish within ... VM
-            \\instructions and may never terminate; ...`
+            \\Steps of one compile-time evaluation, its loop iterations and procedure calls   |   2097152
+            \\(2^21), set by `GLOSSO_COMPTIME_STEP_LIMIT`   |   `compile-time evaluation did not finish
+            \\within ... steps (loop iterations and procedure calls) and may never terminate; ...`
     );
     table_row(
         26,
@@ -1968,9 +2004,8 @@ render_section_125 :: () {
     paragraph(
         38,
         #string,oneline
-            \\An `#inline for` that would make more than 1024 copies does not fail by itself: it
-            \\stays an ordinary run-time loop, and only a use that needs its loop variable as a
-            \\constant reports why.
+            \\An `#inline for` that would make more than 1024 copies is an error, as Zig's
+            \\evaluation quota makes one; a plain `for` walks a longer range at run time.
     );
     code_block(
         39,
@@ -1992,16 +2027,12 @@ render_section_125 :: () {
         40,
         "text",
         #string
-            \\error: unknown const i
-            \\  --> copies.glo:8:13
-            \\  |
-            \\8 |         #if i == 1024 total += i;
-            \\  |             ^
-            \\note: this '#inline for' stays a run-time loop, whose loop variable is not a compile-time constant, because unrolling it would make 1025 copies of its body, and '#inline for' makes at most 1024
+            \\error: unrolling this '#inline for' would make 1025 copies of its body, and '#inline for' makes at most 1024
             \\  --> copies.glo:7:5
             \\  |
             \\7 |     #inline for i: 0..1025 {
             \\  |     ^^^^^^^
+            \\note: loop at run time with a plain 'for'
     );
     paragraph(
         41,
@@ -2089,15 +2120,16 @@ render_section_125 :: () {
             \\5 | nest :: (x: $T) -> s64 { return nest(Box(T).{ .value = x }); }
             \\  |                                 ^^^^
     );
-    subheading(49, "Changing the instruction limit");
+    subheading(49, "Changing the step limit");
     paragraph(
         50,
         #string,oneline
-            \\The instruction limit is the only one a build can change. It stops compile-time code
-            \\that never finishes, and the environment variable `GLOSSO_COMPTIME_STEP_LIMIT` sets
-            \\it: a number of instructions, or `0` for no limit (see "Appendix F: Environment
-            \\Variables, Toolchain, and Exit Codes"). The constant below needs a few million
-            \\instructions, well inside the default and far beyond a limit of 100000:
+            \\The step limit is the only one a build can change. It stops compile-time code that
+            \\never finishes by counting its steps, the iterations of its loops and the procedures it
+            \\calls, whichever engine runs it. The environment variable `GLOSSO_COMPTIME_STEP_LIMIT`
+            \\sets it: a number of steps, or `0` for no limit (see "Appendix F: Environment Variables,
+            \\Toolchain, and Exit Codes"). The constant below loops 100000 times, well inside the
+            \\default and far beyond a limit of 10000:
     );
     code_block(
         51,
@@ -2111,7 +2143,7 @@ render_section_125 :: () {
             \\    return n;
             \\}
             \\
-            \\COUNTED :: count_to(1_000_000);
+            \\COUNTED :: count_to(100_000);
             \\
             \\main :: () {
             \\    print("{}\n", COUNTED);
@@ -2125,14 +2157,14 @@ render_section_125 :: () {
             \\glosso: compile count.glo (target=x86_64-pc-linux-gnu)
             \\glosso: link count (target=x86_64-pc-linux-gnu, -O1)
             \\glosso: done count  (backend=exe, target=x86_64-pc-linux-gnu, -O1)
-            \\1000000
-            \\$ GLOSSO_COMPTIME_STEP_LIMIT=100000 glosso compile count.glo
+            \\100000
+            \\$ GLOSSO_COMPTIME_STEP_LIMIT=10000 glosso compile count.glo
             \\glosso: compile count.glo (target=x86_64-pc-linux-gnu)
-            \\error: VM constant evaluation: compile-time evaluation did not finish within 100000 VM instructions and may never terminate; set GLOSSO_COMPTIME_STEP_LIMIT to change the limit, or to 0 to remove it
-            \\  in constant expression at count.glo:5:21
+            \\error: VM constant evaluation: compile-time evaluation did not finish within 10000 steps (loop iterations and procedure calls) and may never terminate; set GLOSSO_COMPTIME_STEP_LIMIT to change the limit, or to 0 to remove it
+            \\  in constant expression at count.glo:5:5
             \\  --> count.glo:9:12
             \\  |
-            \\9 | COUNTED :: count_to(1_000_000);
+            \\9 | COUNTED :: count_to(100_000);
             \\  |            ^^^^^^^^
     );
     subheading(53, "Diagnostics");
@@ -2237,9 +2269,9 @@ render_section_126 :: () {
         11,
         #string,oneline
             \\Apart from one rule, the compiler does not look at the case of a name: `point :: struct`
-            \\and `Compute :: () -> s64` compile. The rule is that a public declaration may not take
-            \\the name of a built-in type, because every module that imports it would see that name
-            \\in place of the type:
+            \\and `Compute :: () -> s64` compile. The rule is that no declaration, local variable or
+            \\parameter may take the name of a built-in type, because where it was visible it would
+            \\hide the type:
     );
     code_block(
         12,
@@ -2247,20 +2279,18 @@ render_section_126 :: () {
         #string
             \\// names.glo
             \\// Does not compile
-            \\#enable(public);
-            \\
             \\s32 :: struct { value: s64; }
     );
     code_block(
         13,
         "text",
         #string
-            \\error: 's32' is a builtin type name; a public declaration cannot reuse it
-            \\  --> names.glo:5:1
+            \\error: 's32' is a built-in type name; a declaration cannot reuse it
+            \\  --> names.glo:3:1
             \\  |
-            \\5 | s32 :: struct { value: s64; }
+            \\3 | s32 :: struct { value: s64; }
             \\  | ^^^
-            \\help: a public name is shared with every module, where it would hide the builtin type; declare it in a private or #enable(public,unit) region to keep it out of other modules, or rename it
+            \\help: rename the declaration; where it is visible it would hide the built-in type
     );
     subheading(14, "Words the library uses");
     paragraph(
@@ -2324,9 +2354,9 @@ render_section_126 :: () {
         27,
         #string,oneline
             \\A module file opens with `//!` lines that describe the module, then its imports, then
-            \\`#enable(public);`, then the declarations, each with `///` lines above it. A module
-            \\that is a directory has its entry file named `module.glo`. This file follows the
-            \\conventions:
+            \\`#enable(public);`, then its `#export`s and its declarations, each declaration with
+            \\`///` lines above it. A module that is a directory has its entry file named
+            \\`module.glo`. This file follows the conventions:
     );
     code_block(
         28,

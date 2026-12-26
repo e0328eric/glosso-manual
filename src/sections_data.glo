@@ -197,9 +197,10 @@ render_section_38 :: () {
             \\Unless it is initialized with `#undefined` (below), a variable never starts with
             \\leftover memory. When a struct variable is declared without an initializer, each field
             \\that has a default gets it, and every other field gets the zero value of its type: 0 for
-            \\numbers and enums, `false`, an empty string, `null` for an optional, an empty view or
-            \\dynamic array, and the first variant with a zero payload for a tagged union (see "Tagged
-            \\and Untagged Unions" for unions with a declared tag). Pointers are the exception: a
+            \\numbers, `false`, an empty string, `null` for an optional, an empty view or dynamic
+            \\array, the member whose value is 0 for an enum, or its first member when no member is
+            \\0, and the first variant holding that variant's zero value for a tagged union (see
+            \\"Tagged and Untagged Unions" for unions with a declared tag). Pointers are the exception: a
             \\single pointer, many-pointer or procedure pointer field starts as an address with all
             \\bits set (see "Pointer Types"). The same rule fills the elements of an array of structs,
             \\structs nested in other structs, global variables, and the fields a struct literal
@@ -2125,11 +2126,12 @@ render_section_41 :: () {
         7,
         "text",
         #string
-            \\error: enum shorthand needs an enum context
+            \\error: shorthand '.North' needs an enum or union context; write the type it belongs to
             \\  --> shorthand.glo:5:21
             \\  |
             \\5 | guess :: () { d := .North; }
             \\  |                     ^^^^^
+            \\help: write 'Direction.North'
             \\
             \\error: no enum variant Direction.Up
             \\  --> shorthand.glo:6:33
@@ -2462,10 +2464,14 @@ render_section_41 :: () {
     paragraph(
         39,
         #string,oneline
-            \\An enum variable without an initializer holds the value 0, like any integer. When no
-            \\member has the value 0, that zero value is not a member: it prints as `0`, and a switch
-            \\over it needs an `else` arm. A switch without one that meets such a value stops a
-            \\checked build with `switch matched no case: undeclared enum value`.
+            \\An enum variable without an initializer holds the member whose value is 0. When no
+            \\member has the value 0, it holds the first member instead, so the zero value of an enum
+            \\is always one of its members, and a switch over every member needs no `else` arm. A
+            \\value that names no member comes only from memory not written as the enum, and a switch
+            \\without `else` that meets one stops a checked build with `switch matched no case:
+            \\undeclared enum value` (see "Enum values outside the declared members" in "Switches").
+            \\An enum without members has no values and so no zero value: a variable of one cannot
+            \\be declared without an initializer.
     );
     code_block(
         40,
@@ -2474,25 +2480,26 @@ render_section_41 :: () {
             \\#import "Io";
             \\
             \\Level :: enum { Low :: 1; High :: 2; }
+            \\Delta :: enum s8 { Down :: -1; Same; Up; }
             \\
             \\describe :: (l: Level) -> str {
             \\    if l == {
             \\        case .Low;  return "low";
             \\        case .High; return "high";
-            \\        else;       return "not a level";
             \\    }
             \\}
             \\
             \\main :: () {
             \\    l: Level;
-            \\    print("{} {}\n", l, describe(l));
+            \\    d: Delta;
+            \\    print("{} {} {}\n", l, describe(l), d);
             \\}
     );
     code_block(
         41,
         "text",
         #string
-            \\0 not a level
+            \\Low low Same
     );
     subheading(42, "Reflection over the members");
     paragraph(
@@ -2791,7 +2798,9 @@ render_section_42 :: () {
             \\parentheses: `Shape.Empty` or `.Empty`. Assigning to a variant of a union variable,
             \\`s.Rect = payload`, stores that variant's tag and payload; `s.Empty;` as a statement
             \\stores a variant without a payload. A union variable declared without an initializer
-            \\holds its first variant with a zero payload.
+            \\holds its first variant, and its payload starts as a variable of the payload's type
+            \\declared without an initializer does, field defaults included (for a union with a
+            \\declared tag, see below).
     );
     code_block(
         7,
@@ -3150,10 +3159,12 @@ render_section_42 :: () {
     paragraph(
         39,
         #string,oneline
-            \\The zero value of a union with a declared tag is all zero bytes. That is the variant
-            \\whose tag is 0, if there is one, and otherwise no variant at all; a switch over such a
-            \\union then needs an `else` arm. A switch without one that meets a value with no variant
-            \\stops a checked build with `switch matched no case: undeclared union tag`.
+            \\The zero value of a union with a declared tag is the variant whose tag is 0, like an
+            \\enum's, and its first variant when no tag is 0; the payload holds its own zero value.
+            \\A union value therefore always holds a variant, and a switch over every variant needs
+            \\no `else` arm. A tag that names no variant comes only from memory not written as the
+            \\union, and a switch without `else` that meets one stops a checked build with `switch
+            \\matched no case: undeclared union tag`. A union without variants has no zero value.
     );
     code_block(
         40,
@@ -3166,9 +3177,8 @@ render_section_42 :: () {
             \\main :: () {
             \\    m: Message;
             \\    if m == {
-            \\        case .Ping;    print("ping\n");
+            \\        case .Ping;    print("ping, tag {}\n", cast(u8) m);
             \\        case .Data(d); print("data {}\n", d);
-            \\        else;          print("no variant, tag {}\n", cast(u8) m);
             \\    }
             \\}
     );
@@ -3176,7 +3186,7 @@ render_section_42 :: () {
         41,
         "text",
         #string
-            \\no variant, tag 0
+            \\ping, tag 1
     );
     code_block(
         42,
@@ -3826,7 +3836,8 @@ render_section_43 :: () {
         #string,oneline
             \\A plain pointer `*T` is never null, so `?*T`, `?[*]T` and an optional procedure pointer
             \\use the address 0 for `null` and need no tag: they have the size of a pointer and pass
-            \\to C as a plain pointer (see "Pointer Types"). A `*T` converts to `?*T` implicitly; the
+            \\to C as a plain pointer (see "Pointer Types"). So do `?cstr` and `?cstring16`, since a C
+            \\string is an address that is never null. A `*T` converts to `?*T` implicitly; the
             \\reverse needs a pattern, since a `?*T` may be empty, and `case ?p` binds the `*T`.
             \\Member access does not look through an optional, so `p.value` on a `?*Node` is an error
             \\until it is unwrapped.
@@ -3893,7 +3904,8 @@ render_section_43 :: () {
     paragraph(
         38,
         #string,oneline
-            \\Every optional other than an optional pointer is laid out as a tagged union: an `ssize`
+            \\Every optional other than an optional pointer, `?cstr` and `?cstring16` is laid out as a
+            \\tagged union: an `ssize`
             \\tag followed by the payload. The tag makes `?s64` twice the size of `s64` on a 64-bit
             \\target, and each level of nesting adds one more tag. On wasm32 and 32-bit x86 the tag is
             \\4 bytes: `?bool` takes 8 bytes there, and `?s64` takes 16 bytes on wasm32 and 12 on
@@ -4214,9 +4226,9 @@ render_section_43 :: () {
         81,
         #string,oneline
             \\A result is laid out as a tagged union: an `ssize` tag followed by room for the larger
-            \\of the two payloads. The one exception is `void! *T`, a result whose error carries
-            \\nothing and whose success is a plain pointer: it uses the address 0 for the error, like
-            \\an optional pointer.
+            \\of the two payloads. The exception is a result with nothing on one side and a plain
+            \\pointer or a C string on the other, such as `void! *T` or `void!cstr`: it uses the
+            \\address 0 for the side that carries nothing, like an optional pointer.
     );
     code_block(
         82,
@@ -6320,9 +6332,11 @@ render_section_47 :: () {
     paragraph(
         49,
         #string,oneline
-            \\In `ifx c .{ 1, 0 } else .{ 0, 1 }`, the name `c` followed by `.{` reads as a typed
-            \\literal, `c.{ 1, 0 }`, and the `ifx` lacks its first value. Write the type in the first
-            \\value; the second takes its type from the first (see "Conditionals: `if` and `ifx`").
+            \\At the top of an `ifx` condition, a `.{` or `.[` after an operand starts the first
+            \\value, as Rust takes no struct literal at the top of an `if` condition: in `ifx c .{
+            \\1, 0 } else .{ 0, 1 }` the condition is `c`, and both values take their type from the
+            \\context (see "Conditionals: `if` and `ifx`"). A literal in the condition is written in
+            \\parentheses, or inside a call or an index, where it is an operand as anywhere else.
     );
     code_block(
         50,
@@ -6334,15 +6348,16 @@ render_section_47 :: () {
             \\
             \\main :: () {
             \\    flag := true;
-            \\    a: Vec2 = ifx flag Vec2.{ 1, 0 } else .{ 0, 1 };
-            \\    print("{} {}\n", a.x, a.y);
+            \\    a: Vec2 = ifx flag .{ 1, 0 } else .{ 0, 1 };
+            \\    b := ifx a == (Vec2.{ 1, 0 }) "right" else "up";
+            \\    print("{} {} {}\n", a.x, a.y, b);
             \\}
     );
     code_block(
         51,
         "text",
         #string
-            \\1 0
+            \\1 0 right
     );
     code_block(
         52,
@@ -6353,20 +6368,21 @@ render_section_47 :: () {
             \\Vec2 :: struct { x: s64; y: s64; }
             \\
             \\main :: () {
-            \\    flag := true;
-            \\    v: Vec2 = ifx flag .{ 1, 0 } else .{ 0, 1 };
+            \\    a := Vec2.{ 1, 0 };
+            \\    b := ifx a == Vec2.{ 1, 0 } "right" else "up";
             \\}
     );
     code_block(
         53,
         "text",
         #string
-            \\error: unexpected token 'else'
-            \\  --> ifx_literal.glo:7:34
+            \\error: cannot decide a value: an 'ifx' needs an 'else' arm
+            \\  --> ifx_literal.glo:7:33
             \\  |
-            \\7 |     v: Vec2 = ifx flag .{ 1, 0 } else .{ 0, 1 };
-            \\  |                                  ^^^^
-            \\note: an 'ifx' takes a condition, a value, then 'else' and the other value
+            \\7 |     b := ifx a == Vec2.{ 1, 0 } "right" else "up";
+            \\  |                                 ^^^^^^^
+            \\note: add 'else <expr>', or use the switch form 'ifx <subject> == { ... }'
+            \\help: at the top of an 'ifx' condition '.{' starts the first value; write a literal in the condition in parentheses, as '(T.{ ... })'
     );
 }
 

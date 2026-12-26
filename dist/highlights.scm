@@ -25,8 +25,6 @@
   "distinct"
 ] @keyword
 
-(break_expression) @keyword
-(continue_expression) @keyword
 (cast_modifier) @keyword
 
 (caller_return_statement "`return" @keyword)
@@ -137,16 +135,12 @@
   (identifier)
   (code_splice_identifier)
 ] @type)
-(generic_type
-  name: [
-    (identifier)
-    (code_splice_identifier)
-  ] @type)
-(generic_type
-  member: [
-    (identifier)
-    (code_splice_identifier)
-  ] @type)
+; Every part of `Kit.Table(s64)` and `Walk(Row).Item`; the arguments have nodes
+; of their own.
+(generic_type [
+  (identifier)
+  (code_splice_identifier)
+] @type)
 (generic_type_variable
   name: (identifier) @type)
 (refined_binder) @type
@@ -340,6 +334,7 @@
   (#match? @type "^[A-Z]"))
 
 (library_modifier) @attribute
+(import_modifier) @attribute
 (inline_modifier) @attribute
 (string_modifier) @attribute
 (minimal_method (identifier) @function)

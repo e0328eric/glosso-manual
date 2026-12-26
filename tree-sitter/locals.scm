@@ -4,6 +4,7 @@
   (lambda_expression)
   (block)
   (for_statement)
+  (for_expression)
   (pattern_arm)
   (pattern_case_clause)
   (pattern_quote_expression)
@@ -48,6 +49,10 @@
 (for_statement
   name: (identifier) @local.definition)
 (for_statement
+  index: (identifier) @local.definition)
+(for_expression
+  name: (identifier) @local.definition)
+(for_expression
   index: (identifier) @local.definition)
 
 ; Pattern bindings. A pattern is an expression in this grammar, so these are

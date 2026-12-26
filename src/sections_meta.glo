@@ -208,6 +208,8 @@ render_section_99 :: () {
             \\The computer that runs the compiler is the build machine. Without `#comptime`, a
             \\constant must be computed from the program alone: its code may loop, create objects
             \\with `new`, fill dynamic arrays, build strings and call any procedure, but it must not
+            \\use the state of the running program, its global variables and its `context` ("Globals in
+            \\constants" and "The context in constants", below), and it must not
             \\reach the build machine. Printing, files, processes, environment variables, clocks,
             \\random numbers, sockets and the services of the `Compiler` module all reach it. The
             \\compiler names the first such operation, lists the calls that led to it, and points
@@ -727,6 +729,77 @@ render_section_99 :: () {
             \\  --> global_write.glo:6:5
             \\note: compile-time code sees the global's initial value, and its writes never reach the program
     );
+    subheading(146, "The context in constants");
+    paragraph(
+        147,
+        #string,oneline
+            \\`context` belongs to the running program too ("The Implicit Context"). Code
+            \\that uses it is not pure, whether it reads a field, assigns one, or reads back what
+            \\it assigned itself, and neither is a call that reaches such code. Inside a procedure, a
+            \\constant made by such a call is computed when the program comes to it. Under `#comptime`
+            \\the code has a context of its own, which starts from the defaults:
+    );
+    code_block(
+        148,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\
+            \\greeting :: () -> str {
+            \\    if context.user_index == 1 return "Welcome back";
+            \\    return "Welcome";
+            \\}
+            \\
+            \\main :: () {
+            \\    context.user_index = 1;
+            \\    NOW :: greeting();
+            \\    BUILT :: #comptime greeting();
+            \\    print("{}, {}\n", NOW, BUILT);
+            \\}
+    );
+    code_block(
+        149,
+        "text",
+        #string
+            \\Welcome back, Welcome
+    );
+    paragraph(
+        150,
+        #string,oneline
+            \\Where the compiler needs the value, at the top level, in an array length or in the
+            \\condition of `#if`, the call without `#comptime` is an error:
+    );
+    code_block(
+        151,
+        "glosso",
+        #string
+            \\// greeting.glo
+            \\// Does not compile
+            \\greeting :: () -> str {
+            \\    if context.user_index == 1 return "Welcome back";
+            \\    return "Welcome";
+            \\}
+            \\
+            \\TITLE :: greeting();
+            \\
+            \\main :: () {}
+    );
+    code_block(
+        152,
+        "text",
+        #string
+            \\error: 'context' is the running program's, so what uses it is not a compile-time constant
+            \\  --> greeting.glo:8:10
+            \\note: a '#comptime' evaluation has a context of its own, which starts from the defaults
+    );
+    paragraph(
+        153,
+        #string,oneline
+            \\Allocating is no use of `context` in this sense. `new`, dynamic arrays and the containers
+            \\of the standard library take their memory from `context.allocator`, but where the memory
+            \\comes from is no part of the result, so code that allocates through them stays pure. Code
+            \\of the program that names `context.allocator` itself does use the context.
+    );
     subheading(70, "Compile-time variables");
     paragraph(
         71,
@@ -860,48 +933,60 @@ render_section_99 :: () {
             \\note: unknown const k
             \\  --> comptime_argument.glo:7:12
     );
-    subheading(85, "Procedures that run only at compile time");
+    subheading(85, "Calls that are constants");
     paragraph(
         86,
         #string,oneline
             \\Some values exist only while compiling: types, `Code` quotes, `Pattern` quotes and the
-            \\other kinds listed in "Types as Values and Reflection". A procedure that returns such
-            \\a value, or takes one as an ordinary parameter that the rest of its signature does not
-            \\use as a type, runs entirely at compile time at each call, and every argument of the
-            \\call must be a compile-time value.
+            \\other kinds listed in "Types as Values and Reflection". A parameter that takes one, such
+            \\as `T: type`, is a compile-time parameter with `#comptime` or without it. Where every
+            \\parameter of a procedure is a compile-time one, each run of a call is given the same
+            \\arguments, so the compiler computes the call and puts its value into the program. It does
+            \\so only where the program cannot tell the difference: a call that uses a global variable
+            \\or `context`, prints, depends on the number of an address, returns memory it allocated, or
+            \\fails, by dividing by zero for instance, is made when the program runs.
     );
     code_block(
         87,
         "glosso",
         #string
-            \\// bytes_for.glo
-            \\// Does not compile
+            \\#import "Io";
             \\#import "Meta";
             \\
-            \\bytes_for :: (T: type, count: s64) -> s64 {
-            \\    return size_of(T) * count;
+            \\asked := 0;
+            \\
+            \\bits :: (T: type) -> s64 {
+            \\    return size_of(T) * 8;
+            \\}
+            \\
+            \\ask :: (T: type) -> s64 {
+            \\    asked += 1;
+            \\    return size_of(T) * 8;
             \\}
             \\
             \\main :: () {
-            \\    ten := bytes_for(s32, 10);           // runs while compiling: 40
-            \\    k := get_cmdline_args().count;
-            \\    some := bytes_for(s32, k);
+            \\    print("{} {}\n", bits(u16), bits(f64));     // the constants 16 and 64
+            \\    print("{} {} ", ask(u16), ask(f64));        // two calls
+            \\    print("{}\n", asked);
             \\}
     );
     code_block(
         88,
         "text",
         #string
-            \\error: unknown const k
-            \\  --> bytes_for.glo:12:28
+            \\16 64
+            \\16 64 2
     );
     paragraph(
         89,
         #string,oneline
-            \\Mark the parameter `#comptime` to get a procedure that runs in the program, compiled
-            \\once per type. A `T: type` that the rest of the signature uses, as in `pass` below,
-            \\or a binder `$T`, makes the procedure generic instead ("Type, Value, and Constructor
-            \\Binders"). A call that returns a type may stand where a type is expected.
+            \\The parameters beside a compile-time one may take run-time values, and the procedure is
+            \\then compiled once for each set of compile-time arguments, as `bytes_for` below is for
+            \\each type. A `T: type` that the rest of the signature uses, as in `pass`, or a binder
+            \\`$T`, makes the procedure generic ("Type, Value, and Constructor Binders"). A procedure
+            \\that returns a value that exists only while compiling, such as `counter_type`, always runs
+            \\there, and all its arguments must be compile-time values. A call that returns a type may
+            \\stand where a type is expected.
     );
     code_block(
         90,
@@ -910,7 +995,7 @@ render_section_99 :: () {
             \\#import "Io";
             \\#import "Meta";
             \\
-            \\bytes_for :: (#comptime T: type, count: s64) -> s64 {
+            \\bytes_for :: (T: type, count: s64) -> s64 {
             \\    return size_of(T) * count;
             \\}
             \\
@@ -1408,7 +1493,7 @@ render_section_99 :: () {
     table_header(135, "Limit   —   Value   —   When it is exceeded");
     table_row(
         136,
-        "Steps of one computation   |   268,435,456; set with `GLOSSO_COMPTIME_STEP_LIMIT`, where 0 removes the limit   |   `compile-time evaluation did not finish within N VM instructions and may never terminate`"
+        "Steps of one computation, its loop iterations and procedure calls   |   2,097,152; set with `GLOSSO_COMPTIME_STEP_LIMIT`, where 0 removes the limit   |   `compile-time evaluation did not finish within N steps (loop iterations and procedure calls) and may never terminate`"
     );
     table_row(
         137,
@@ -1429,8 +1514,9 @@ render_section_99 :: () {
     paragraph(
         141,
         #string,oneline
-            \\The step limit stops a computation that would never end. Ordinary work stays far
-            \\below it:
+            \\The step limit stops a computation that would never end. It counts the iterations of
+            \\the computation's loops and the procedures it calls, whichever engine runs it, and
+            \\ordinary work stays far below it:
     );
     code_block(
         142,
@@ -1445,17 +1531,17 @@ render_section_99 :: () {
             \\    return n;
             \\}
             \\
-            \\MILLION :: count_up(1000000);
+            \\COUNTED :: count_up(100000);
             \\
             \\main :: () {
-            \\    print("{}\n", MILLION);
+            \\    print("{}\n", COUNTED);
             \\}
     );
     code_block(
         143,
         "text",
         #string
-            \\1000000
+            \\100000
     );
     paragraph(
         144,
@@ -1466,14 +1552,14 @@ render_section_99 :: () {
         145,
         "text",
         #string
-            \\$ GLOSSO_COMPTIME_STEP_LIMIT=100000 glosso compile count.glo
+            \\$ GLOSSO_COMPTIME_STEP_LIMIT=10000 glosso compile count.glo
             \\glosso: compile count.glo (target=x86_64-pc-linux-gnu)
-            \\error: VM constant evaluation: compile-time evaluation did not finish within 100000 VM instructions and may never terminate; set GLOSSO_COMPTIME_STEP_LIMIT to change the limit, or to 0 to remove it
-            \\  in constant expression at count.glo:6:21
+            \\error: VM constant evaluation: compile-time evaluation did not finish within 10000 steps (loop iterations and procedure calls) and may never terminate; set GLOSSO_COMPTIME_STEP_LIMIT to change the limit, or to 0 to remove it
+            \\  in constant expression at count.glo:6:5
             \\  --> count.glo:10:12
             \\$ GLOSSO_COMPTIME_STEP_LIMIT=abc glosso compile count.glo
             \\glosso: compile count.glo (target=x86_64-pc-linux-gnu)
-            \\error: GLOSSO_COMPTIME_STEP_LIMIT must be a whole number of instructions, or 0 for no limit; found 'abc'
+            \\error: GLOSSO_COMPTIME_STEP_LIMIT must be a whole number of steps, or 0 for no limit; found 'abc'
     );
 }
 
@@ -1504,6 +1590,7 @@ render_section_100 :: () {
         "glosso",
         #string
             \\// machines.glo
+            \\// Output: Linux
             \\#import "Io";
             \\
             \\main :: () {
@@ -1630,6 +1717,7 @@ render_section_100 :: () {
         30,
         "glosso",
         #string
+            \\// Output: Linux
             \\#import "Io";
             \\
             \\VERBOSE :: true;
@@ -1747,6 +1835,7 @@ render_section_100 :: () {
         41,
         "glosso",
         #string
+            \\// Platform: Linux
             \\#import "Io";
             \\
             \\main :: () {
@@ -1870,6 +1959,7 @@ render_section_100 :: () {
         "glosso",
         #string
             \\// separator.glo
+            \\// Platform: Linux
             \\#import "Io";
             \\
             \\path_separator :: () -> str {
@@ -2009,14 +2099,15 @@ render_section_100 :: () {
             \\At the top level of a file, `#if` chooses declarations. Every branch is a block in
             \\braces, and `else` and `else #if` work as in a body. A branch may hold any top-level
             \\declaration: procedures, types, constants, globals, `#import` and `#export`,
-            \\`#insert`, build steps, and visibility regions, which end at the branch's closing
-            \\brace ("Visibility and Units"). The condition may use constants declared anywhere in
+            \\`#insert`, build steps, `#assert` and `#compile_error`, and visibility regions, which
+            \\end at the branch's closing brace ("Visibility and Units"). The condition may use constants declared anywhere in
             \\the module, before or after the `#if`, even inside another `#if`.
     );
     code_block(
         69,
         "glosso",
         #string
+            \\// Platform: Linux
             \\#import "Io";
             \\
             \\#if OUT.os == .Windows {
@@ -2095,8 +2186,10 @@ render_section_100 :: () {
             \\A generic procedure is checked once, at its definition, against what its `where`
             \\clause promises ("Checking Generic Bodies"). An `#if` in its body whose condition
             \\names a type parameter `T` asks a question about `T` that the clause must allow: the
-            \\procedure needs `Reflect(T)` in its `where` clause. `size_of(T)` and `type_name(T)`
-            \\answer for every type and need no `Reflect(T)`.
+            \\procedure needs `Reflect(T)` in its `where` clause. The questions every type answers,
+            \\`size_of(T)`, `align_of(T)`, `type_name(T)` and `Freeable(T)`, need no `Reflect(T)`;
+            \\another class test, such as `Clone(T)`, needs it unless the clause promises that
+            \\class.
     );
     code_block(
         78,
@@ -2558,18 +2651,20 @@ render_section_100 :: () {
         123,
         #string,oneline
             \\Both are statements. They stand in procedure and macro bodies, in `#if` branches
-            \\inside those bodies, and in `#comptime` blocks, a top-level build step included. To
-            \\refuse a target, put the test in a build step:
+            \\inside those bodies, in `#comptime` blocks, a top-level build step included, and among
+            \\the declarations of a module, at its top level and in the branches of a module `#if`.
+            \\There each is checked while compiling, as in a build step of its own, when its branch
+            \\is chosen. To refuse a target, put `#compile_error` in a module `#if`, as C does with
+            \\`#error`:
     );
     code_block(
         124,
         "glosso",
         #string
             \\// unix_only.glo
-            \\#comptime {
-            \\    #if OUT.os == .Windows {
-            \\        #compile_error "unix_only.glo does not support Windows";
-            \\    }
+            \\// Platform: Linux
+            \\#if OUT.os == .Windows {
+            \\    #compile_error "unix_only.glo does not support Windows";
             \\}
             \\
             \\main :: () {}
@@ -2581,7 +2676,7 @@ render_section_100 :: () {
             \\$ glosso compile --target x86_64-windows-gnu unix_only.glo
             \\glosso: compile unix_only.glo (target=x86_64-w64-windows-gnu)
             \\error: unix_only.glo does not support Windows
-            \\  --> unix_only.glo:4:9
+            \\  --> unix_only.glo:4:5
     );
     subheading(126, "Source locations");
     paragraph(
@@ -2681,7 +2776,7 @@ render_section_101 :: () {
         #string
             \\error: unknown function size_of
             \\  --> no_meta.glo:6:19
-            \\note: 'size_of' is not available through this module's imports; import its module directly, or include it in the import selector
+            \\note: 'size_of' is declared in module "Meta/Utilities"; add #import "Meta/Utilities";
     );
     code_block(
         5,
@@ -2742,9 +2837,9 @@ render_section_101 :: () {
     paragraph(
         11,
         #string,oneline
-            \\`ssize` and `s64` are different types even where they have the same size. A
-            \\variable of type `type` can be declared, but nothing can read it, because every use
-            \\of a type needs a compile-time value:
+            \\`ssize` and `s64` are different types even where they have the same size. A type
+            \\exists only while compiling and is bound with `::`, so a variable of type `type` is
+            \\refused where it is declared:
     );
     code_block(
         12,
@@ -2763,8 +2858,11 @@ render_section_101 :: () {
         13,
         "text",
         #string
-            \\error: 't' is not a compile-time constant
-            \\  --> type_variable.glo:7:19
+            \\error: a 'type' value is compile-time only; bind it with '::' rather than ':='
+            \\  --> type_variable.glo:6:5
+            \\  |
+            \\6 |     t: type = s64;
+            \\  |     ^
     );
     paragraph(
         14,
@@ -2836,7 +2934,7 @@ render_section_101 :: () {
     table_row(23, "`type`   |   types   |   `Pair : type : struct { first: s64; second: s64; };`");
     table_row(24, "`Code`   |   quotes made with `#code`   |   `BUMP : Code : #code count += 1;`");
     table_row(25, "`Pattern`   |   patterns made with `#pattern`   |   `ROUND : Pattern : #pattern .Circle(r);`");
-    table_row(26, "`Namespace`   |   module aliases   |   `IO : Namespace : #import \"Io\";`");
+    table_row(26, "`Namespace`   |   modules   |   `IO : Namespace : #import \"Io\";`");
     table_row(27, "`Library`   |   libraries named with `#library`   |   `libc : Library : #library,system \"c\";`");
     table_row(
         28,
@@ -2963,17 +3061,16 @@ render_section_101 :: () {
     paragraph(
         41,
         #string,oneline
-            \\The names of the built-in types, these among them, cannot be reused by a public
-            \\declaration, which every importing module would see. A private declaration may reuse
-            \\one inside its own module.
+            \\The names of the built-in types, these among them, cannot be declared again, whether
+            \\by a public or a private declaration, a local variable or a parameter: where the new
+            \\name was visible it would hide the type.
     );
     code_block(
         42,
         "glosso",
         #string
-            \\// public_builtin_name.glo
+            \\// builtin_name.glo
             \\// Does not compile
-            \\#enable(public);
             \\Code :: struct { text: str; }
             \\
             \\main :: () {}
@@ -2982,9 +3079,9 @@ render_section_101 :: () {
         43,
         "text",
         #string
-            \\error: 'Code' is a builtin type name; a public declaration cannot reuse it
-            \\  --> public_builtin_name.glo:4:1
-            \\help: a public name is shared with every module, where it would hide the builtin type; declare it in a private or #enable(public,unit) region to keep it out of other modules, or rename it
+            \\error: 'Code' is a built-in type name; a declaration cannot reuse it
+            \\  --> builtin_name.glo:3:1
+            \\help: rename the declaration; where it is visible it would hide the built-in type
     );
     subheading(44, "Questions about a whole type");
     table_header(45, "Procedure   —   Answer");
@@ -3136,7 +3233,7 @@ render_section_101 :: () {
         "text",
         #string
             \\error: generic struct Box needs type arguments
-            \\  --> generic_box.glo:8:5
+            \\  --> generic_box.glo:8:23
     );
     paragraph(
         63,
@@ -3249,8 +3346,8 @@ render_section_101 :: () {
     paragraph(
         108,
         #string,oneline
-            \\An `#inline for` over `0..#comptime field_count(T)` repeats its body once per field
-            \\with a constant index ("Loops"):
+            \\An `#inline for` over `0..field_count(T)` repeats its body once per field with a constant
+            \\index ("Loops"):
     );
     code_block(
         109,
@@ -3264,13 +3361,13 @@ render_section_101 :: () {
             \\Token :: union { Number: f64; Name: str; Eof :: 100; }
             \\
             \\main :: () {
-            \\    #inline for i: 0..#comptime field_count(Vec3) {
+            \\    #inline for i: 0..field_count(Vec3) {
             \\        print("field {}: {} {}\n", i, field_name(Vec3, i), type_name(field_type(Vec3, i)));
             \\    }
-            \\    #inline for i: 0..#comptime enum_count(Level) {
+            \\    #inline for i: 0..enum_count(Level) {
             \\        print("{} = {}\n", enum_name(Level, i), enum_value(Level, i));
             \\    }
-            \\    #inline for i: 0..#comptime variant_count(Token) {
+            \\    #inline for i: 0..variant_count(Token) {
             \\        print("{}: {} tag {}\n", variant_name(Token, i),
             \\            type_name(variant_type(Token, i)), variant_tag(Token, i));
             \\    }
@@ -3295,9 +3392,9 @@ render_section_101 :: () {
         #string,oneline
             \\`enum_value` reports a member above the `s64` range by its bit pattern, and
             \\`enum_value_wide` by its value. `variant_tag` follows the union's tag type when it
-            \\has one ("Tagged and Untagged Unions"). The bound of the loop needs `#comptime`, or a
-            \\constant that holds the count: a call in the bounds of an `#inline for` is otherwise
-            \\made at run time, and the loop stays an ordinary loop.
+            \\has one ("Tagged and Untagged Unions"). The bound of the loop has to be known while
+            \\compiling, and a call of one of these procedures is, because its arguments are ("Calls
+            \\that are constants" in "Compile-Time Evaluation").
     );
     code_block(
         112,
@@ -3336,8 +3433,9 @@ render_section_101 :: () {
     paragraph(
         114,
         #string,oneline
-            \\The indexed procedures report a wrong index, a type of the wrong kind, and an index
-            \\that is not a compile-time value:
+            \\The indexed procedures report a wrong index and a type of the wrong kind. An
+            \\`#inline for` needs its bounds while compiling, so a bound that calls a procedure the
+            \\program runs is reported too:
     );
     code_block(
         115,
@@ -3390,8 +3488,10 @@ render_section_101 :: () {
             \\
             \\Pair :: struct { a: s64; b: s64; }
             \\
+            \\shown :: () -> s64 { return field_count(Pair); }
+            \\
             \\main :: () {
-            \\    #inline for i: 0..field_count(Pair) {
+            \\    #inline for i: 0..shown() {
             \\        print("{}\n", field_name(Pair, i));
             \\    }
             \\}
@@ -3400,8 +3500,8 @@ render_section_101 :: () {
         120,
         "text",
         #string
-            \\error: unknown const i
-            \\  --> runtime_bound.glo:10:40
+            \\error: '#inline for' needs bounds known at compile time, and 'shown()' is called at run time
+            \\  --> runtime_bound.glo:11:23
     );
     subheading(121, "From a name back to the code");
     paragraph(
@@ -4031,10 +4131,10 @@ render_section_102 :: () {
     paragraph(
         58,
         #string,oneline
-            \\A procedure can take a quote in a `#comptime` parameter of type `Code` and insert it
-            \\in its body; it is compiled once for each quote it receives. The quote's names are
-            \\looked up where it is inserted, in the procedure, not in the caller: a quote passed
-            \\to an ordinary procedure can name globals but not the caller's locals. A macro's
+            \\A procedure can take a quote in a parameter of type `Code`, marked `#comptime` or not,
+            \\and insert it in its body; it is compiled once for each quote it receives. The quote's
+            \\names are looked up where it is inserted, in the procedure, not in the caller: a quote
+            \\passed to an ordinary procedure can name globals but not the caller's locals. A macro's
             \\`Code` parameter behaves differently ("Macros: `#expand`").
     );
     code_block(
@@ -4219,7 +4319,11 @@ render_section_103 :: () {
         7,
         "text",
         #string
-            \\error: no macro overload of 'log_line' matches this invocation
+            \\error: 'log_line' is a statement macro; its call has no value
+            \\   --> no_value.glo:10:10
+            \\   |
+            \\10 |     x := log_line("a");
+            \\   |          ^^^^^^^^
     );
     subheading(8, "Value macros");
     paragraph(
@@ -4833,8 +4937,8 @@ render_section_104 :: () {
     paragraph(
         15,
         #string,oneline
-            \\A `#comptime` parameter of type `Pattern` takes a quote, and the procedure is
-            \\compiled once for each quote it receives. A procedure that returns a `Pattern` runs
+            \\A parameter of type `Pattern`, marked `#comptime` or not, takes a quote, and the procedure
+            \\is compiled once for each quote it receives. A procedure that returns a `Pattern` runs
             \\while compiling ("Compile-Time Evaluation") and can build a pattern from its
             \\arguments; `exactly` below splices its argument into the quote.
     );

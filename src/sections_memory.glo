@@ -149,8 +149,8 @@ render_section_88 :: () {
         #string
             \\#import "Io";
             \\
-            \\show :: (label: str) {
-            \\    print("{}: user_index = {}\n", label, context.user_index);
+            \\show :: (tag: str) {
+            \\    print("{}: user_index = {}\n", tag, context.user_index);
             \\}
             \\
             \\bump :: () {
@@ -455,8 +455,8 @@ render_section_88 :: () {
             \\    }
             \\}
             \\
-            \\throw_dice :: (label: str) {
-            \\    print("{}:", label);
+            \\throw_dice :: (round: str) {
+            \\    print("{}:", round);
             \\    for 0..5 print(" {}", roll());
             \\    print("\n");
             \\}
@@ -821,9 +821,9 @@ render_section_88 :: () {
     paragraph(
         86,
         #string,oneline
-            \\Code that runs while the program is being compiled has a context too, so
-            \\`format`, `tprint`, dynamic arrays and the other allocating procedures work in
-            \\`#comptime` code (see "Compile-Time Evaluation"):
+            \\Code that `#comptime` runs while the program is being compiled has a context of its own,
+            \\which starts from the defaults, so `format`, `tprint`, dynamic arrays and the other
+            \\allocating procedures work there (see "Compile-Time Evaluation"):
     );
     code_block(
         87,
@@ -977,13 +977,13 @@ render_section_89 :: () {
             \\mode:
     );
     table_header(5, "`Allocator_Mode`   —   Request");
-    table_row(6, "`Alloc`   |   a new block of `size` bytes aligned to `alignment`, filled with zeros");
-    table_row(7, "`Alloc_Non_Zeroed`   |   the same, without the promise of zeros");
+    table_row(6, "`Alloc`   |   a new block of `size` bytes aligned to `alignment`, holding whatever the memory held before");
+    table_row(7, "`Alloc_Non_Zeroed`   |   the same as `Alloc`");
     table_row(
         8,
-        "`Resize`   |   move `old_memory`, a block of `old_size` bytes, to a block of `size` bytes, keeping the first `min(old_size, size)` bytes; with no `old_memory`, allocate"
+        "`Resize`   |   move `old_memory`, a block of `old_size` bytes, to a block of `size` bytes, keeping the first `min(old_size, size)` bytes; the bytes after them hold whatever the memory held; with no `old_memory`, allocate"
     );
-    table_row(9, "`Resize_Non_Zeroed`   |   the same, without zeroing the new bytes");
+    table_row(9, "`Resize_Non_Zeroed`   |   the same as `Resize`");
     table_row(10, "`Free`   |   release `old_memory`; the result is `null`");
     table_row(11, "`Free_All`   |   release every block at once; most allocators ignore it");
     table_row(12, "`Query_Features`, `Query_Info`   |   questions about the allocator; no allocator of the standard library answers them");
@@ -1103,7 +1103,15 @@ render_section_89 :: () {
         #string,oneline
             \\A block must be resized and released through the allocator that made it, with
             \\the layout it was allocated or last resized with. A successful resize invalidates
-            \\the old pointer even when the address does not change. The `Allocator` methods
+            \\the old pointer even when the address does not change. No request promises zeros:
+            \\a new block, and the bytes a resize adds, hold whatever the memory held before.
+            \\In compile-time code they hold the byte `16#AA`, as under the debug allocator
+            \\(see "Finding Memory Errors"), the same on every build.
+            \\Plain values can be stored there with `=`, as below, but `=` over an `any` lets go
+            \\of the value the `any` held, so the first store of an `any`, or of anything holding
+            \\one, is `value_init` (see "Ownership and Release"). In compile-time code such a
+            \\store with `=` stops the build, and the interpreter (`GLOSSO_JIT=0`) names its line.
+            \\The `Allocator` methods
             \\`a.mem_alloc(layout)` and `a.mem_free(ptr, layout)` are the same requests with the
             \\allocator written first, and `a.free_all()` sends `Free_All`:
     );
@@ -1809,19 +1817,19 @@ render_section_90 :: () {
             \\#import "Format";
             \\#import "Context";
             \\
-            \\label :: (n: s64) -> str {
+            \\item_name :: (n: s64) -> str {
             \\    return tprint("item-{}", n);
             \\}
             \\
             \\main :: () {
             \\    start := temp_mark();
             \\    for i: 0..1000 {
-            \\        _ := label(i);
+            \\        _ := item_name(i);
             \\    }
             \\    print("after the loop: {} bytes\n", temp_mark() - start);
             \\    #temp_scope {
             \\        for i: 0..1000 {
-            \\            _ := label(i);
+            \\            _ := item_name(i);
             \\        }
             \\        print("inside #temp_scope: {} bytes\n", temp_mark() - start);
             \\    }
@@ -2520,11 +2528,11 @@ render_section_91 :: () {
     paragraph(
         45,
         #string,oneline
-            \\`#try defer statement;` registers a statement that runs only when a `?` in the
-            \\scope propagates a failure out of it. A procedure that builds an owner step by
-            \\step uses it to release the partial result when a later step fails, and to hand
-            \\the finished owner over when all steps succeed. An explicit `return .Err(...)`
-            \\does not run it:
+            \\`#try defer statement;` registers a statement that runs only when the scope is left
+            \\with a failure: one that a `?` propagates, or one that a `return` hands back. A
+            \\procedure that builds an owner step by step uses it to release the partial result
+            \\when a later step fails, and to hand the finished owner over when all steps
+            \\succeed:
     );
     code_block(
         46,
@@ -2698,7 +2706,8 @@ render_section_91 :: () {
         66,
         #string,oneline
             \\`value_move` and `value_init` are for code that tracks by hand which slots hold
-            \\live values, such as the storage of a container. Together they move values
+            \\live values, such as the storage of a container or a block fresh from an allocator
+            \\(see "Allocators and Raw Allocation"). Together they move values
             \\without making a fresh value or releasing one, which is also how `value_swap` is
             \\written:
     );
@@ -2777,7 +2786,7 @@ render_section_91 :: () {
     table_row(78, "`truncate(n)`, `resize(n)` to fewer elements   |   release the elements past `n`, from the last; `resize` to more adds fresh values");
     table_row(79, "`clear()`   |   releases every element and keeps the capacity");
     table_row(80, "`reset()`   |   releases the elements and the storage; the array stays usable, with no capacity");
-    table_row(81, "`free()`   |   releases the elements and the storage");
+    table_row(81, "`free()`   |   releases the elements and the storage and leaves the array as it was: it must not be used or released again");
     table_row(82, "`take()`, `replace(v)`   |   return the whole previous array (with `take`, the array is left empty)");
     table_row(83, "`drain()`   |   hands every element to the body of a `for` loop and empties the array; an early exit releases the rest");
     code_block(
@@ -2853,7 +2862,8 @@ render_section_91 :: () {
             \\A generic body is checked once, against what its `where` clause promises (see
             \\"Checking Generic Bodies"). Releasing a `$T` therefore needs either a static test,
             \\`#if Freeable(T) { ... }`, which keeps the release only for owners, or the clause
-            \\`where Freeable(T)`, which admits only owners:
+            \\`where Freeable(T)`, which admits only owners. Every type answers `Freeable(T)`, so
+            \\the test needs no `Reflect(T)`:
     );
     code_block(
         89,
@@ -2939,9 +2949,13 @@ render_section_91 :: () {
         97,
         #string,oneline
             \\Every built-in type has an instance. Numbers, `bool`, `rune`, enums, pointers,
-            \\procedures, `Simd` values and views are copied bitwise, since they own nothing; a
-            \\cloned pointer or view still refers to the original memory. `str` gets a fresh
-            \\copy of its bytes. `[N]T`, `[..]T` (also `#soa`) and `Matrix` values clone each
+            \\procedures, `Simd` values, views and strings (`str`, `cstr`, `string16`,
+            \\`cstring16`) are copied bitwise, since they own nothing; a cloned pointer, view or
+            \\string still refers to the original memory. A string's own method is different:
+            \\`s.clone()` on a `str` or `string16` value copies the bytes into a buffer the
+            \\caller owns and releases with `s.free()`. In a generic body under
+            \\`where Clone(T)`, `x.clone()` is the class's method, so a `str` passed as `x` is
+            \\copied as a view. `[N]T`, `[..]T` (also `#soa`) and `Matrix` values clone each
             \\element, `?T` and `E!T` clone the payload that is present, tuples clone each
             \\element, and `void` has nothing to clone. A struct or tagged union gets an
             \\instance from `#derive(Clone)`, written before its body, which clones it field by
@@ -3019,8 +3033,8 @@ render_section_91 :: () {
             \\An enum already has an instance (`Clone can only be derived for struct or union
             \\types; enums are Clone already`), and a `#raw` union cannot derive one
             \\(`Clone derive is not defined for #raw union`). In the standard library,
-            \\`string16`, `String_Builder`, `Path`, `Url`, `BigInt`, `BigFloat`, `Image`,
-            \\`Deque(T)` and `LinkedList(T)` have instances of their own; for `Shared(T)` and
+            \\`String_Builder`, `Path`, `Url`, `BigInt`, `BigFloat`, `Image`, `Deque(T)` and
+            \\`LinkedList(T)` have instances of their own; for `Shared(T)` and
             \\`Channel(T)`, cloning adds another reference to the same shared value instead of
             \\copying it (see "Synchronization"). `clone` cannot report failure: when the
             \\duplicate cannot be allocated, the program stops. `Deque` and `LinkedList` also
@@ -3096,10 +3110,10 @@ render_section_91 :: () {
     paragraph(
         113,
         #string,oneline
-            \\An `any` holds a value of any type (see "Built-in Types"). A value too large to
-            \\fit in the `any` itself is stored in a block that the compiler manages: every
-            \\`any` that holds the value keeps the block alive, copies refer to the same block,
-            \\and the block is reclaimed when the last of them is gone. The program releases
+            \\An `any` holds a value of any type (see "Built-in Types"). Converting a value to
+            \\`any` copies it into a block that the compiler manages: every `any` that holds
+            \\the value keeps the block alive, copies refer to the same block, and the block
+            \\is reclaimed when the last of them is gone. The program releases
             \\nothing; `Freeable(any)` is false. Here the loop boxes a hundred values, and the
             \\one kept in `keep` stays valid after it:
     );
@@ -3555,10 +3569,13 @@ render_section_92 :: () {
             \\// Does not compile
             \\#import "Container/HashMap";
             \\
+            \\ignore :: (key: *s64, value: *s64) {}
+            \\
             \\main :: () {
             \\    map := HashMap(s64, s64).with_seed(1, 2);
             \\    defer map.free();
-            \\    map.clear_with(|k: *s64, v: *s64| {});
+            \\    callback := ignore;
+            \\    map.clear_with(callback);
             \\}
     );
     code_block(
@@ -3566,8 +3583,8 @@ render_section_92 :: () {
         "text",
         #string
             \\error: argument for #comptime parameter 'cleanup' must be known at compile time
-            \\  --> cleanup.glo:8:20
-            \\note: non-constant expression
+            \\  --> cleanup.glo:11:20
+            \\note: unknown const callback
     );
     paragraph(
         35,
@@ -4475,7 +4492,11 @@ render_section_94 :: () {
             \\allocation, and keeps released blocks marked as released. It checks the program's
             \\accesses to memory, such as indexing, copies, comparisons and the reads that
             \\printing makes, against these records, and every release and growth against them
-            \\too. These checks stay in optimized builds.
+            \\too. These checks stay in optimized builds. Every block it hands out, and the
+            \\bytes a growth adds, start as the byte `16#AA`: memory read before it is written
+            \\holds `16#AA` in every byte, and storing an `any` into a fresh block with `=`
+            \\instead of `value_init` (see "Allocators and Raw Allocation") crashes on every run,
+            \\not only when the memory happens to hold an old value.
     );
     bullet(
         36,
@@ -4518,7 +4539,11 @@ render_section_94 :: () {
         #string,oneline
             \\`debug_allocator()` can also be installed by hand in an ordinary build, to watch
             \\one part of a program. It then tracks only the blocks allocated through it, and
-            \\nothing prints its leak report unless the program asks:
+            \\nothing prints its leak report unless the program asks. Such a build has no
+            \\access checks and no call chains: the allocator reports leaks and what its own
+            \\calls reveal, such as a double free, but not a use after free, and gives each
+            \\place as one position. Its first report ends with a line that says so, and
+            \\`debug_allocator_report_leaks()` prints that line also when it has nothing to report:
     );
     code_block(
         43,
@@ -4550,6 +4575,7 @@ render_section_94 :: () {
             \\  leak: 128 byte(s)
             \\    allocated at:
             \\      project/by_hand.glo:9:9
+            \\glosso debug allocator: note: this build has no access checks and no call chains; build the program with GLOSSO_DEBUG_ALLOCATOR=1 to turn them on
     );
     subheading(45, "Runtime checks about memory");
     paragraph(

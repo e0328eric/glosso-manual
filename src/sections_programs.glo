@@ -89,7 +89,8 @@ render_section_18 :: () {
             \\When the root file declares none, the entry point is the one `main` reachable
             \\through plain file imports: `#import "file.glo";` or `#export "file.glo";`
             \\with neither a namespace name nor an import list, followed through further
-            \\plain imports. That `main` may be private to its file.
+            \\plain imports. That `main` may be private to its file. An import that hides
+            \\it, `#import,hide "file.glo" { main };`, does not count.
     );
     bullet(
         13,
@@ -459,6 +460,7 @@ render_section_18 :: () {
         57,
         "glosso",
         #string
+            \\// Platform: Linux
             \\#import "Io";
             \\
             \\main :: () -> s32 #c_call {
@@ -1147,7 +1149,7 @@ render_section_19 :: () {
             \\options; `lld-link` is the same linker under that name
     );
     table_row(12, "`ld [options] <inputs...>`   |   the ELF linker, with GNU ld's options");
-    table_row(13, "`version`, `--version`   |   prints the commit and date of the build");
+    table_row(13, "`version`, `--version`   |   prints the commit, date and ID of the build");
     paragraph(
         14,
         #string,oneline
@@ -1162,7 +1164,7 @@ render_section_19 :: () {
             \\$ glosso hello.glo 2>&1 | head -1
             \\glosso: unknown command 'hello.glo'; to compile it, run `glosso compile hello.glo`
             \\$ glosso version
-            \\glosso commit a6f68883a8-dirty, built 2026-12-09 UTC
+            \\glosso commit a6f68883a8-dirty, built 2026-12-09 UTC, build id 18ef7b532d0b784e-2a1c
     );
     paragraph(
         16,
@@ -2030,9 +2032,9 @@ render_section_20 :: () {
         27,
         #string,oneline
             \\Constants and other values computed while checking are evaluated by the
-            \\interpreter. `GLOSSO_COMPTIME_STEP_LIMIT` bounds the work of compile-time
-            \\evaluation (2^28 steps by default, `0` for no bound); see "Compile-Time
-            \\Evaluation".
+            \\interpreter. `GLOSSO_COMPTIME_STEP_LIMIT` bounds the loop iterations and
+            \\procedure calls of a compile-time evaluation (2^21 by default, `0` for no
+            \\bound); see "Compile-Time Evaluation".
     );
     subheading(28, "Where the caches live");
     paragraph(
@@ -2324,7 +2326,7 @@ render_section_20 :: () {
         68,
         #string,oneline
             \\`/usr/local/glosso/std`, then `~/.local/glosso/std`; on Windows
-            \\`%APPDATA%\glosso\std`, then `%USERPROFILE%\.local\glosso\std`.
+            \\`%USERPROFILE%\.local\glosso\std`.
     );
     code_block(
         69,
@@ -2348,12 +2350,14 @@ render_section_21 :: () {
         0,
         #string,oneline
             \\This chapter describes how a program is divided into modules: files and
-            \\directories as modules, how `#import` finds them, import lists and namespace
-            \\imports, re-exporting with `#export`, ambiguous names, import cycles, the
-            \\Prelude that every module sees, and programs built without the standard
-            \\library. It assumes "Programs in Several Files". The examples mark public
-            \\declarations with `#enable(public)`, which "Visibility and Units" describes in
-            \\full; modules that take arguments are the subject of "Module Parameters".
+            \\directories as modules, how `#import` finds them, import lists, hidden names
+            \\and namespace imports, new names for declarations, imports in expressions,
+            \\modules as compile-time values, re-exporting with `#export`, ambiguous names,
+            \\import cycles, the Prelude that every module sees, and programs built without
+            \\the standard library. It assumes "Programs in Several Files". The examples
+            \\mark public declarations with `#enable(public)`, which "Visibility and Units"
+            \\describes in full; modules that take arguments are the subject of "Module
+            \\Parameters".
     );
     subheading(1, "Files are modules");
     paragraph(
@@ -2441,10 +2445,11 @@ render_section_21 :: () {
     paragraph(
         9,
         #string,oneline
-            \\`#import` is a top-level declaration. It may stand anywhere among the
-            \\declarations of a module, also after the code that uses it, and inside a
+            \\`#import "file.glo";` is a top-level declaration. It may stand anywhere among
+            \\the declarations of a module, also after the code that uses it, and inside a
             \\branch of a top-level `#if`, which imports the file only when that branch is
-            \\chosen. Inside a procedure it is an error:
+            \\chosen. Inside a procedure it is an error; there a module is given a name, or
+            \\named in an expression (see the section on imports in expressions below):
     );
     code_block(
         10,
@@ -2460,7 +2465,7 @@ render_section_21 :: () {
         11,
         "text",
         #string
-            \\error: unexpected directive 'import'
+            \\error: a whole import stands at the top level; name the module to use it here: Io :: #import "Io";
             \\  --> local_import.glo:4:5
             \\  |
             \\4 |     #import "Io";
@@ -2542,6 +2547,8 @@ render_section_21 :: () {
         "glosso",
         #string
             \\// shapes/module.glo
+            \\#enable(public);
+            \\
             \\#export "circle.glo";
             \\#export "square.glo";
     );
@@ -2658,7 +2665,7 @@ render_section_21 :: () {
             \\  |
             \\7 |     print("{}\n", sqrt(2.0));
             \\  |                   ^^^^
-            \\note: 'sqrt' is not available through this module's imports; import its module directly, or include it in the import selector
+            \\note: 'sqrt' is declared in module "Math/Core"; add #import "Math/Core";
     );
     paragraph(
         34,
@@ -2688,7 +2695,8 @@ render_section_21 :: () {
     bullet(
         39,
         #string,oneline
-            \\a member of a typeclass by itself (`{ sqrt }`);
+            \\a member of a typeclass, which brings that member alone (`{ sqrt }` gives
+            \\`sqrt` and `x.sqrt()`, but not `exp` or `Floating`);
     );
     bullet(
         40,
@@ -2747,10 +2755,11 @@ render_section_21 :: () {
         46,
         #string,oneline
             \\A list may not name a declaration twice (`error: duplicate name 'Point' in
-            \\#import "geometry.glo" {...}`), and it takes names, not dotted paths: `{
-            \\Floating.sqrt }` is reported as an unknown public declaration. When a list
-            \\names nothing of a typeclass, a use of one of its members is reported where it
-            \\stands:
+            \\#import "geometry.glo" {...}`). A member of a class is listed by its own name:
+            \\`{ Floating.sqrt }` is reported as an unknown public declaration. A dotted path
+            \\is for what a module passes on under a namespace, as `{ Geo.Point }` is for the
+            \\`toolbox.glo` below. When a list names neither a member nor its class, a use of
+            \\the member is reported where it stands:
     );
     code_block(
         47,
@@ -2880,9 +2889,97 @@ render_section_21 :: () {
         #string
             \\(2, 3)
     );
-    subheading(58, "Namespace imports");
+    subheading(58, "Everything but some names: `#import,hide`");
     paragraph(
         59,
+        #string,oneline
+            \\`#import,hide "geometry.glo" { distance };` imports every public name of the
+            \\module except the listed ones. A file can then use the whole module and
+            \\declare one of its names itself:
+    );
+    code_block(
+        60,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\#import,hide "geometry.glo" { distance };
+            \\
+            \\// Along the axes, as streets go.
+            \\distance :: (a: Point, b: Point) -> f64 {
+            \\    return (b.x - a.x) + (b.y - a.y);
+            \\}
+            \\
+            \\main :: () {
+            \\    a := Point.{ .x = 0.0, .y = 0.0 };
+            \\    b := Point.{ .x = 3.0, .y = 4.0 };
+            \\    print("{}\n", distance(a, b));
+            \\}
+    );
+    code_block(
+        61,
+        "text",
+        #string
+            \\7.0
+    );
+    paragraph(
+        62,
+        #string,oneline
+            \\The list takes the names that an import list takes. Hiding a typeclass hides
+            \\its members too, and hiding a member hides that member only. Hiding a
+            \\namespace hides everything reached through it, and hiding an operator removes
+            \\its syntax. Instances are never hidden. A use of a hidden name is reported
+            \\with the import that hides it:
+    );
+    code_block(
+        63,
+        "glosso",
+        #string
+            \\// hidden_use.glo
+            \\// Does not compile
+            \\#import "Io";
+            \\#import,hide "geometry.glo" { distance };
+            \\
+            \\main :: () {
+            \\    a := Point.{ .x = 0.0, .y = 0.0 };
+            \\    print("{}\n", distance(a, a));
+            \\}
+    );
+    code_block(
+        64,
+        "text",
+        #string
+            \\error: unknown function distance
+            \\  --> hidden_use.glo:8:19
+            \\  |
+            \\8 |     print("{}\n", distance(a, a));
+            \\  |                   ^^^^^^^^
+            \\note: '#import,hide "geometry.glo"' hides 'distance' here
+            \\  --> hidden_use.glo:4:1
+            \\  |
+            \\4 | #import,hide "geometry.glo" { distance };
+            \\  | ^^^^^^^
+    );
+    bullet(
+        65,
+        #string,oneline
+            \\The list is required, and an unknown or private name in it is an error, as in
+            \\an import list.
+    );
+    bullet(
+        66,
+        #string,oneline
+            \\The name is hidden in this import alone. Another import of the module can
+            \\still bring it.
+    );
+    bullet(
+        67,
+        #string,oneline
+            \\`Geo :: #import,hide "geometry.glo" { distance };` leaves the name out of a
+            \\namespace, and `#export,hide` out of what a module passes on.
+    );
+    subheading(68, "Namespace imports");
+    paragraph(
+        69,
         #string,oneline
             \\`Name :: #import "M";` imports nothing into the module's own scope. It
             \\declares `Name`, a namespace through which the public declarations of `M` are
@@ -2890,7 +2987,7 @@ render_section_21 :: () {
             \\annotations. The methods of the types work as usual.
     );
     code_block(
-        60,
+        70,
         "glosso",
         #string
             \\#import "Io";
@@ -2906,40 +3003,44 @@ render_section_21 :: () {
             \\}
     );
     code_block(
-        61,
+        71,
         "text",
         #string
             \\10.0
             \\2
     );
     bullet(
-        62,
+        72,
         #string,oneline
             \\With a list, `Geo :: #import "geometry.glo" { Point };`, the namespace reaches
             \\only the listed names: `Geo.distance` is then `error: unknown function
             \\Geo.distance`.
     );
     bullet(
-        63,
+        73,
         #string,oneline
             \\A namespace brings no operators. Import the operator by a list as well; the
             \\two imports name the same module, which the program holds once.
     );
     bullet(
-        64,
+        74,
         #string,oneline
             \\A namespace declared in a public region is visible to importers like any
             \\public constant. `Name :: #export "M";` re-exports a module as a namespace
             \\(see the section on re-exporting below).
     );
     bullet(
-        65,
+        75,
         #string,oneline
             \\Two namespaces with one name are an error: `'Geo' is already declared as a
-            \\module constant`.
+            \\module constant`. A declaration that another import brings under the name of
+            \\the namespace is none: `Geo` alone then means the declaration, and `Geo.X`
+            \\still reads the namespace. Where the module itself is to be passed (see
+            \\"Modules as compile-time values" below), rename the namespace, or leave the
+            \\declaration out with `#import,hide`.
     );
     code_block(
-        66,
+        76,
         "glosso",
         #string
             \\#import "Io";
@@ -2953,34 +3054,511 @@ render_section_21 :: () {
             \\}
     );
     code_block(
-        67,
+        77,
         "text",
         #string
             \\6
     );
-    subheading(68, "Re-exporting: `#export`");
+    subheading(78, "New names for declarations");
     paragraph(
-        69,
+        79,
         #string,oneline
-            \\`#export` imports a module, as `#import` does, and also passes its names on to
-            \\the importers of the module that contains it. It takes the same import list
-            \\and module arguments as `#import`.
+            \\`Name :: Geo.X;` makes `Name` another name of `X`. It works for every
+            \\declaration that is fixed while compiling: a procedure with all its overloads,
+            \\a type or generic type, a constant, a typeclass, a macro, a library, a
+            \\namespace.
     );
     code_block(
-        70,
+        80,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\Geo :: #import "geometry.glo";
+            \\
+            \\Spot :: Geo.Point;
+            \\far :: Geo.distance;
+            \\
+            \\main :: () {
+            \\    a := Spot.{ .x = 0.0, .y = 0.0 };
+            \\    b: Geo.Point = .{ .x = 6.0, .y = 8.0 };
+            \\    print("{}\n", far(a, b));
+            \\}
+    );
+    code_block(
+        81,
+        "text",
+        #string
+            \\10.0
+    );
+    paragraph(
+        82,
+        #string,oneline
+            \\`Spot` and `Geo.Point` are one type. A global variable is the exception, since
+            \\its value belongs to the running program:
+    );
+    code_block(
+        83,
+        "glosso",
+        #string
+            \\// tally.glo
+            \\#enable(public);
+            \\
+            \\count: s64 = 0;
+    );
+    code_block(
+        84,
+        "glosso",
+        #string
+            \\// variable_name.glo
+            \\// Does not compile
+            \\Tally :: #import "tally.glo";
+            \\total :: Tally.count;
+            \\
+            \\main :: () {}
+    );
+    code_block(
+        85,
+        "text",
+        #string
+            \\error: 'count' is a variable, and '::' names what is fixed while compiling; write Tally.count where it is used
+            \\  --> variable_name.glo:4:16
+            \\  |
+            \\4 | total :: Tally.count;
+            \\  |                ^^^^^
+    );
+    subheading(86, "Imports in expressions");
+    paragraph(
+        87,
+        #string,oneline
+            \\An import in parentheses stands for its module: `(#import
+            \\"geometry.glo").Point` is the `Point` of `geometry.glo`. It can be written
+            \\wherever a name can, in a type or an expression, at the top level or inside a
+            \\procedure, and it adds no name to the file:
+    );
+    code_block(
+        88,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\
+            \\Place :: struct {
+            \\    name: str;
+            \\    at: (#import "geometry.glo").Point;
+            \\}
+            \\
+            \\main :: () {
+            \\    start := (#import "geometry.glo").Point.{ .x = 0.0, .y = 0.0 };
+            \\    home := Place.{ .name = "home", .at = .{ .x = 3.0, .y = 4.0 } };
+            \\    away := (#import "geometry.glo").distance(start, home.at);
+            \\    print("{} is {} away\n", home.name, away);
+            \\}
+    );
+    code_block(
+        89,
+        "text",
+        #string
+            \\home is 5.0 away
+    );
+    paragraph(
+        90,
+        #string,oneline
+            \\`Spot :: (#import "geometry.glo").Point;` brings one declaration of a module
+            \\under a name of the program's own. The parentheses are part of the form:
+    );
+    code_block(
+        91,
+        "glosso",
+        #string
+            \\// no_parentheses.glo
+            \\// Does not compile
+            \\Spot :: #import "geometry.glo".Point;
+            \\
+            \\main :: () {}
+    );
+    code_block(
+        92,
+        "text",
+        #string
+            \\error: put the import in parentheses: (#import "geometry.glo").Point
+            \\  --> no_parentheses.glo:3:9
+            \\  |
+            \\3 | Spot :: #import "geometry.glo".Point;
+            \\  |         ^^^^^^^
+    );
+    paragraph(
+        93,
+        #string,oneline
+            \\Module arguments follow the path, as in `(#import "ring.glo"(f32, 2)).Ring`
+            \\(see "Module Parameters"), but a list does not, since the name comes after the
+            \\parentheses. An operator has no name to write there; import it with a list.
+            \\Inside a procedure a module can also be given a name for the rest of the
+            \\scope:
+    );
+    code_block(
+        94,
+        "glosso",
+        #string
+            \\main :: () {
+            \\    Out :: #import "Io";
+            \\    Out.print("named in a body\n");
+            \\}
+    );
+    code_block(
+        95,
+        "text",
+        #string
+            \\named in a body
+    );
+    paragraph(
+        96,
+        #string,oneline
+            \\When the condition of an `if`, an `#if` or an `ifx` is known while compiling,
+            \\only the modules that the chosen branch names are read. The module of the
+            \\other branch need not exist:
+    );
+    code_block(
+        97,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\
+            \\main :: () {
+            \\    if OUT.os == .Wasm {
+            \\        // There is no such file here.
+            \\        (#import "browser.glo").log("in a browser");
+            \\    } else {
+            \\        print("in a terminal\n");
+            \\    }
+            \\}
+    );
+    code_block(
+        98,
+        "text",
+        #string
+            \\in a terminal
+    );
+    paragraph(
+        99,
+        #string,oneline
+            \\The same holds for each `case` of a conditional with cases, for the body of a
+            \\`while` that is not entered, and for the right side of `&&` and `||`. A
+            \\constant decides from either side: where `DEBUG` is false, so is `n > 2 &&
+            \\DEBUG`, whatever `n` is. The program still computes `n > 2`, since it stands
+            \\first:
+    );
+    code_block(
+        100,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\
+            \\DEBUG :: false;
+            \\
+            \\main :: () {
+            \\    for n: 1..=3 {
+            \\        // Nor is there a "trace.glo".
+            \\        if n > 2 && DEBUG (#import "trace.glo").dump(n);
+            \\    }
+            \\    print("done\n");
+            \\}
+    );
+    code_block(
+        101,
+        "text",
+        #string
+            \\done
+    );
+    paragraph(
+        102,
+        #string,oneline
+            \\As the example shows, an import after a condition and a space starts the body.
+            \\Without the space it is the argument of a call, as in `ready(#import
+            \\"log.glo")`.
+    );
+    paragraph(
+        103,
+        #string,oneline
+            \\A condition that the running program decides leaves both branches in the
+            \\program, and the modules of both are read. One that calls a procedure is
+            \\decided so, also through a procedure value or by an operator that an instance
+            \\of the program or a library declares, unless the compiler makes the call: in
+            \\the condition of an `#if`, in a top-level constant or a `#comptime`
+            \\expression, and where the call is itself a constant (see "Calls that are
+            \\constants"). The operators of numbers, strings, enums and the other types of
+            \\the language are not calls. Both branches are read as well for a condition on
+            \\a type parameter or a `#comptime` parameter, which each call may answer
+            \\differently, on an associated value of the class around it, on a name that a
+            \\macro declares for the code around it, and, in a program built for another
+            \\machine, on `EXEC`, which compile-time code answers for the build machine. An
+            \\`ifx` with cases reads the modules of every arm when one of them leaves with
+            \\`return`, `break` or `continue` instead of giving a value. The default of a
+            \\module parameter reads those of both branches whatever its condition is, while
+            \\the argument of an import reads only the chosen ones.
+    );
+    paragraph(
+        104,
+        #string,oneline
+            \\Modules are read before macros and `#insert` declare their names. The
+            \\conditions in a macro or a `#code` quote choose by the constants of the module
+            \\that it is written in. Where a name gives a condition another meaning than the
+            \\one that chose the modules, the program is refused:
+    );
+    code_block(
+        105,
+        "glosso",
+        #string
+            \\// inserted_name.glo
+            \\// Does not compile
+            \\#import "Io";
+            \\
+            \\flag :: false;
+            \\
+            \\main :: () {
+            \\    #insert "flag := true;";
+            \\    if flag (#import "geometry.glo").draw();
+            \\    print("done\n");
+            \\}
+    );
+    code_block(
+        106,
+        "text",
+        #string
+            \\error: the constant 'flag' chose the modules that are read here, but 'flag' is a variable in this place
+            \\  --> inserted_name.glo:9:8
+            \\  |
+            \\9 |     if flag (#import "geometry.glo").draw();
+            \\  |        ^^^^
+            \\note: modules are read before macros and inserted code declare their names; rename what they declare, or the constant
+    );
+    subheading(107, "Modules as compile-time values");
+    paragraph(
+        108,
+        #string,oneline
+            \\A module is a compile-time value of the type `Namespace`. It can be passed to
+            \\a procedure, returned from one, compared with `==` and chosen with `ifx`. The
+            \\names of a module that a call returns can be used in types as in expressions:
+            \\`x: pick(true).Cell;`. A `case` compares a module with the one that it names,
+            \\as with any constant. These two modules declare the same names:
+    );
+    code_block(
+        109,
+        "glosso",
+        #string
+            \\// metric.glo
+            \\#enable(public);
+            \\
+            \\UNIT :: "km";
+            \\
+            \\from_meters :: (meters: f64) -> f64 {
+            \\    return meters / 1000.0;
+            \\}
+    );
+    code_block(
+        110,
+        "glosso",
+        #string
+            \\// nautical.glo
+            \\#enable(public);
+            \\
+            \\UNIT :: "nautical miles";
+            \\
+            \\from_meters :: (meters: f64) -> f64 {
+            \\    return meters / 1852.0;
+            \\}
+    );
+    code_block(
+        111,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\
+            \\report :: (Units: Namespace, meters: f64) {
+            \\    print("{} {}\n", Units.from_meters(meters), Units.UNIT);
+            \\}
+            \\
+            \\main :: () {
+            \\    report(#import "metric.glo", 9260.0);
+            \\    report(#import "nautical.glo", 9260.0);
+            \\}
+    );
+    code_block(
+        112,
+        "text",
+        #string
+            \\9.26 km
+            \\5.0 nautical miles
+    );
+    paragraph(
+        113,
+        #string,oneline
+            \\A parameter of type `Namespace` is a compile-time parameter, with or without
+            \\`#comptime` in front of it. The procedure is compiled once for each module it
+            \\is given, and the names after `Units.` are looked up in that module. One that
+            \\is not there is an error that points at the call too:
+    );
+    code_block(
+        114,
+        "glosso",
+        #string
+            \\// missing_name.glo
+            \\// Does not compile
+            \\#import "Io";
+            \\
+            \\report :: (Units: Namespace, meters: f64) {
+            \\    print("{} {}\n", Units.from_meters(meters), Units.NAME);
+            \\}
+            \\
+            \\main :: () {
+            \\    report(#import "metric.glo", 9260.0);
+            \\}
+    );
+    code_block(
+        115,
+        "text",
+        #string
+            \\error: module "metric.glo" has no public declaration 'NAME'
+            \\  --> missing_name.glo:6:55
+            \\  |
+            \\6 |     print("{} {}\n", Units.from_meters(meters), Units.NAME);
+            \\  |                                                       ^^^^
+            \\note: in instantiation of 'report'
+            \\   --> missing_name.glo:10:5
+            \\   |
+            \\10 |     report(#import "metric.glo", 9260.0);
+            \\   |     ^^^^^^
+    );
+    paragraph(
+        116,
+        #string,oneline
+            \\A constant can hold a chosen module, and so can an instance (see "Associated
+            \\values and defaults"). A struct or union can take a module as its parameter,
+            \\also the one that a call or an instance gives: `Route(pick(true))`. A typeclass
+            \\takes none, since an instance is found by the types in its head:
+    );
+    code_block(
+        117,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\#import "Meta";
+            \\
+            \\METRIC :: true;
+            \\Units :: ifx METRIC #import "metric.glo" else #import "nautical.glo";
+            \\
+            \\Route :: struct(U: Namespace) {
+            \\    meters: f64;
+            \\}
+            \\
+            \\Route($U) ::: {
+            \\    show :: (#self) {
+            \\        print("{} {}\n", U.from_meters(#self.meters), U.UNIT);
+            \\    }
+            \\}
+            \\
+            \\main :: () {
+            \\    route: Route(Units) = .{ .meters = 9260.0 };
+            \\    route.show();
+            \\    print("{} {}\n", type_name(type_of(route)), Units == #import "metric.glo");
+            \\}
+    );
+    code_block(
+        118,
+        "text",
+        #string
+            \\9.26 km
+            \\Route(metric.glo) true
+    );
+    paragraph(
+        119,
+        #string,oneline
+            \\A condition may need what another one brings: a name of a chosen module, or
+            \\one that a top-level `#if` declares. Each is decided once the names that it
+            \\reads are there, whatever the order in the file:
+    );
+    code_block(
+        120,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\
+            \\Units :: ifx FAR #import "nautical.glo" else #import "metric.glo";
+            \\
+            \\#if OUT.os == .Wasm {
+            \\    FAR :: false;
+            \\} else {
+            \\    FAR :: true;
+            \\}
+            \\
+            \\main :: () {
+            \\    print("{}\n", Units.UNIT);
+            \\}
+    );
+    code_block(
+        121,
+        "text",
+        #string
+            \\nautical miles
+    );
+    paragraph(
+        122,
+        #string,oneline
+            \\An `#if` that asks whether a class holds is decided after the choices that do
+            \\not wait for it, since any module that is read may declare the instance.
+    );
+    paragraph(
+        123,
+        #string,oneline
+            \\Nothing of a module value is left when the program runs, so no variable, field
+            \\or procedure value can hold one:
+    );
+    code_block(
+        124,
+        "glosso",
+        #string
+            \\// module_variable.glo
+            \\// Does not compile
+            \\main :: () {
+            \\    units := #import "metric.glo";
+            \\}
+    );
+    code_block(
+        125,
+        "text",
+        #string
+            \\error: a 'Namespace' value is compile-time only; bind it with '::' rather than ':='
+            \\  --> module_variable.glo:4:5
+            \\  |
+            \\4 |     units := #import "metric.glo";
+            \\  |     ^^^^^
+    );
+    subheading(126, "Re-exporting: `#export`");
+    paragraph(
+        127,
+        #string,oneline
+            \\`#export` imports a module, as `#import` does, and also passes its names on to
+            \\the importers of the module that contains it. It takes the same module
+            \\arguments, import list and `,hide` as `#import`. Like a declaration, it passes
+            \\them on to the audience of its region (see "Visibility and Units"): every
+            \\importer in a public region, the audience of a `unit` or `to(...)` region
+            \\alone. A private region, the default one at the head of a file included, has
+            \\no one to pass them on to, and an `#export` there is an error: `#export in a
+            \\private region exports nothing; write #import`.
+    );
+    code_block(
+        128,
         "glosso",
         #string
             \\// plane.glo
-            \\#export "geometry.glo" { Point };
-            \\
             \\#enable(public);
+            \\
+            \\#export "geometry.glo" { Point };
             \\
             \\origin :: () -> Point {
             \\    return .{ .x = 0.0, .y = 0.0 };
             \\}
     );
     code_block(
-        71,
+        129,
         "glosso",
         #string
             \\// plane_user.glo
@@ -2994,34 +3572,36 @@ render_section_21 :: () {
             \\}
     );
     code_block(
-        72,
+        130,
         "text",
         #string
             \\0.0 2.0
     );
     paragraph(
-        73,
+        131,
         #string,oneline
             \\Importers of `plane.glo` see `origin` and `Point`, but not `distance`, which
             \\the list left out. Operators are re-exported too: a module containing only
-            \\`#export "grid.glo";` gives its importers `Cell` and `<->`.
+            \\`#enable(public); #export "grid.glo";` gives its importers `Cell` and `<->`.
     );
     paragraph(
-        74,
+        132,
         #string,oneline
             \\With a name, `#export` re-exports the module as a namespace. Importers of
             \\`toolbox.glo` reach the declarations of `geometry.glo` as `Geo.Point` and
             \\`Geo.distance`; `Point` and `distance` alone stay unknown to them.
     );
     code_block(
-        75,
+        133,
         "glosso",
         #string
             \\// toolbox.glo
+            \\#enable(public);
+            \\
             \\Geo :: #export "geometry.glo";
     );
     code_block(
-        76,
+        134,
         "glosso",
         #string
             \\// toolbox_user.glo
@@ -3035,14 +3615,21 @@ render_section_21 :: () {
             \\}
     );
     code_block(
-        77,
+        135,
         "text",
         #string
             \\2.0
     );
-    subheading(78, "Ambiguous names");
     paragraph(
-        79,
+        136,
+        #string,oneline
+            \\One name of a module is passed on by a declaration of it. In a public region,
+            \\`Spot :: (#import "geometry.glo").Point;` gives importers `Spot` and nothing
+            \\else of `geometry.glo`.
+    );
+    subheading(137, "Ambiguous names");
+    paragraph(
+        138,
         #string,oneline
             \\Names imported from different modules do not merge. When two imported modules
             \\declare the same name, or a module declares a name it also imports, a use of
@@ -3050,7 +3637,7 @@ render_section_21 :: () {
             \\parameter types differ:
     );
     code_block(
-        80,
+        139,
         "glosso",
         #string
             \\// text_report.glo
@@ -3063,7 +3650,7 @@ render_section_21 :: () {
             \\}
     );
     code_block(
-        81,
+        140,
         "glosso",
         #string
             \\// html_report.glo
@@ -3076,7 +3663,7 @@ render_section_21 :: () {
             \\}
     );
     code_block(
-        82,
+        141,
         "glosso",
         #string
             \\// both_reports.glo
@@ -3089,7 +3676,7 @@ render_section_21 :: () {
             \\}
     );
     code_block(
-        83,
+        142,
         "text",
         #string
             \\error: ambiguous imported name 'describe'
@@ -3110,12 +3697,12 @@ render_section_21 :: () {
             \\note: qualify the name with its module alias, or select a single import
     );
     paragraph(
-        84,
+        143,
         #string,oneline
-            \\A namespace import or an import list resolves it:
+            \\A namespace import, an import list or a hidden name resolves it:
     );
     code_block(
-        85,
+        144,
         "glosso",
         #string
             \\#import "text_report.glo";
@@ -3127,27 +3714,27 @@ render_section_21 :: () {
             \\}
     );
     code_block(
-        86,
+        145,
         "text",
         #string
             \\number 3
             \\<p>three</p>
     );
     paragraph(
-        87,
+        146,
         #string,oneline
             \\Names of the Prelude are the exception: a module's own declaration hides a
             \\Prelude name of the same spelling (see the section on the Prelude below).
     );
-    subheading(88, "Import cycles");
+    subheading(147, "Import cycles");
     paragraph(
-        89,
+        148,
         #string,oneline
             \\Modules may import each other. A cycle is resolved as a whole, so procedures,
             \\types and globals are usable across it:
     );
     code_block(
-        90,
+        149,
         "glosso",
         #string
             \\// even.glo
@@ -3161,7 +3748,7 @@ render_section_21 :: () {
             \\}
     );
     code_block(
-        91,
+        150,
         "glosso",
         #string
             \\// odd.glo
@@ -3175,7 +3762,7 @@ render_section_21 :: () {
             \\}
     );
     code_block(
-        92,
+        151,
         "glosso",
         #string
             \\// parity.glo
@@ -3187,14 +3774,14 @@ render_section_21 :: () {
             \\}
     );
     code_block(
-        93,
+        152,
         "text",
         #string
             \\true false
     );
-    subheading(94, "The Prelude");
+    subheading(153, "The Prelude");
     paragraph(
-        95,
+        154,
         #string,oneline
             \\The standard module `Prelude` is imported into every module without an
             \\`#import`. It holds what the language itself is built on: the operators and
@@ -3209,12 +3796,12 @@ render_section_21 :: () {
             \\not part of it.
     );
     paragraph(
-        96,
+        155,
         #string,oneline
             \\A module's own top-level declaration hides a Prelude name in that module:
     );
     code_block(
-        97,
+        156,
         "glosso",
         #string
             \\#import "Io";
@@ -3229,22 +3816,23 @@ render_section_21 :: () {
             \\}
     );
     code_block(
-        98,
+        157,
         "text",
         #string
             \\exit(4) was called, and the program goes on
             \\still running
     );
     paragraph(
-        99,
+        158,
         #string,oneline
             \\`P :: #import "Prelude";` adds a namespace for the Prelude and keeps the
             \\implicit import, so `P.Ordering.Less` and `1 + 2` both work. An import with a
             \\list, `#import "Prelude" { exit };`, replaces the implicit import with the
-            \\listed names; the module then has no operators:
+            \\listed names, and `#import,hide "Prelude" { exit };` with all the others. With
+            \\the first the module has no operators:
     );
     code_block(
-        100,
+        159,
         "glosso",
         #string
             \\// narrow_prelude.glo
@@ -3257,7 +3845,7 @@ render_section_21 :: () {
             \\}
     );
     code_block(
-        101,
+        160,
         "text",
         #string
             \\error: unexpected token '+'
@@ -3267,14 +3855,14 @@ render_section_21 :: () {
             \\  |                ^
     );
     paragraph(
-        102,
+        161,
         #string,oneline
             \\Four names are reserved in every module: `Option` (every `?T` is the built-in
             \\option type of this name), `Result` (likewise for `E!T`), and the build
             \\constants `OUT` and `EXEC`:
     );
     code_block(
-        103,
+        162,
         "glosso",
         #string
             \\// own_option.glo
@@ -3284,7 +3872,7 @@ render_section_21 :: () {
             \\main :: () {}
     );
     code_block(
-        104,
+        163,
         "text",
         #string
             \\error: 'Option' is reserved: every '?T' in the module resolves to the built-in option type by this name
@@ -3294,16 +3882,16 @@ render_section_21 :: () {
             \\  | ^^^^^^
             \\help: rename the declaration
     );
-    subheading(105, "Programs without the standard library: `--no-std`");
+    subheading(164, "Programs without the standard library: `--no-std`");
     paragraph(
-        106,
+        165,
         #string,oneline
             \\`glosso compile --no-std` builds a program from the core alone: the Prelude,
             \\and the module `Context`, which names the types of the implicit context. Any
             \\other standard module is refused at its import:
     );
     code_block(
-        107,
+        166,
         "text",
         #string
             \\$ glosso compile --no-std uses_io.glo
@@ -3317,13 +3905,13 @@ render_section_21 :: () {
             \\help: build without --no-std to use the whole standard library
     );
     paragraph(
-        108,
+        167,
         #string,oneline
             \\The language itself is complete without the rest of the library: this program
             \\builds with `--no-std` and exits with status 10.
     );
     code_block(
-        109,
+        168,
         "glosso",
         #string
             \\main :: () -> s32 {
@@ -3338,7 +3926,7 @@ render_section_21 :: () {
             \\// Exit: 10
     );
     paragraph(
-        110,
+        169,
         #string,oneline
             \\The implicit context of a `--no-std` program starts empty: until the program
             \\installs an allocator with `set_default_context`, an allocation fails its
@@ -3346,29 +3934,29 @@ render_section_21 :: () {
             \\Implicit Context" shows how to install one, and "Freestanding, Bare-Metal, and
             \\WebAssembly Programs" where such programs run.
     );
-    subheading(111, "Options for finding modules");
-    table_header(112, "Option   —   Effect");
+    subheading(170, "Options for finding modules");
+    table_header(171, "Option   —   Effect");
     table_row(
-        113,
+        172,
         #string,oneline
             \\`--module-path <dir>`   |   adds a directory to search for module names, after
             \\the standard library; repeatable, searched in order
     );
     table_row(
-        114,
+        173,
         #string,oneline
             \\`--std <dir>`, `GLOSSO_STD`   |   the standard library to use; see "Inside a
             \\Build: Stages, Caches, and Inspection"
     );
-    table_row(115, "`--no-std`   |   builds with the Prelude and `Context` only");
+    table_row(174, "`--no-std`   |   builds with the Prelude and `Context` only");
     table_row(
-        116,
+        175,
         #string,oneline
             \\`--use-std`   |   conformance mode, for conformance tests that write no
             \\`#import` lines
     );
     table_row(
-        117,
+        176,
         #string,oneline
             \\`--unit-source UNIT=FILE`   |   assigns a source to an ownership unit; see
             \\"Visibility and Units"
@@ -3549,8 +4137,8 @@ render_section_22 :: () {
         24,
         #string,oneline
             \\An argument must be a compile-time constant of the parameter's type: a number,
-            \\`bool`, string, enum or struct value, type or procedure. A type parameter
-            \\makes the module generic over that type:
+            \\`bool`, string, enum or struct value, type, procedure or module (`Units: Namespace`).
+            \\A type parameter makes the module generic over that type:
     );
     code_block(
         25,
@@ -3746,6 +4334,8 @@ render_section_22 :: () {
         #string
             \\// tickets.glo
             \\#module_params(PREFIX := "TCK");
+            \\
+            \\#enable(public);
             \\
             \\#export "ids.glo"(PREFIX = PREFIX, FIRST = 100) { next_id };
     );
