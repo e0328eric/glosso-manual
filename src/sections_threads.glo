@@ -950,10 +950,11 @@ render_section_95 :: () {
     paragraph(
         93,
         #string,oneline
-            \\Text that a worker makes with `tprint` lives in the worker's temporary
-            \\storage, which goes away with the thread. A worker that hands text to another
-            \\thread copies it into owned memory first, with `clone` or `format`. The
-            \\worker's `tprint` leaves the temporary storage of the main thread untouched:
+            \\Text that a worker makes with `tprint` lives in the worker's temporary storage, which
+            \\goes away with the thread. A worker that hands text to another thread copies it into
+            \\owned memory first, with `clone` or `format`, and returns the owner, a `String`,
+            \\which is `Send` (see "`Send` and `Sync`"). The worker's `tprint` leaves the temporary
+            \\storage of the main thread untouched:
     );
     code_block(
         94,
@@ -965,7 +966,7 @@ render_section_95 :: () {
             \\#import "Thread";
             \\#import "Thread/Task";
             \\
-            \\item_name :: (n: s64) -> str {
+            \\item_name :: (n: s64) -> String {
             \\    temporary := tprint("item {}", n);   // in this thread's temporary storage
             \\    return temporary.clone();            // an owned copy outlives the thread
             \\}
@@ -973,9 +974,9 @@ render_section_95 :: () {
             \\main :: () -> Thread_Error!void {
             \\    mark := temp_mark();
             \\    task := spawn_owned(4, item_name)?;
-            \\    text := task.join()?;
-            \\    defer text.free();
-            \\    print("{}, main's temporary storage unchanged: {}\n", text, temp_mark() == mark);
+            \\    name := task.join()?;
+            \\    defer name.free();
+            \\    print("{}, main's temporary storage unchanged: {}\n", name, temp_mark() == mark);
             \\    return .Ok;
             \\}
     );
@@ -2363,11 +2364,14 @@ render_section_97 :: () {
     bullet(
         11,
         #string,oneline
-            \\Every other type is `Send` when all its parts are `Send`, and `Sync` when all
-            \\its parts are `Sync`. Numbers, `bool`, `rune`, enums and procedure types are
-            \\both. `str` and `cstr` count as owned text and are both. Arrays, dynamic
-            \\arrays, tuples, structs, unions, `distinct` types, `?T` and `E!T` follow their
-            \\parts.
+            \\Every other type is `Send` when all its parts are `Send`, and `Sync` when all its
+            \\parts are `Sync`. Numbers, `bool`, `rune`, enums and procedure types are both. The
+            \\string views `str`, `cstr`, `str16` and `cstr16` count as plain values and are both,
+            \\although a view does not keep its text alive: the code that starts the thread sees to
+            \\it that the text outlives the use. The owners `String`, `CString`, `String16` and
+            \\`CString16` are both too, by instances of the Prelude: the text is the owner's alone, and
+            \\nothing writes through a view of it. Arrays, dynamic arrays, tuples, structs, unions,
+            \\`distinct` types, `?T` and `E!T` follow their parts.
     );
     code_block(
         12,
@@ -2382,6 +2386,7 @@ render_section_97 :: () {
             \\Cursor :: struct { at: *s64; }
             \\Window :: struct { values: []s64; }
             \\Boxed :: struct { value: any; }
+            \\Note :: struct { title: String; lines: [..]String; }
             \\
             \\main :: () {
             \\    pair: (s64, str);
@@ -2390,7 +2395,8 @@ render_section_97 :: () {
             \\    print("[4]s64 {} ?s64 {} tuple {} procedure {}\n", Send([4]s64), Send(?s64), Send(type_of(pair)), Send(type_of(step)));
             \\    print("*s64 {} ?*s64 {} []s64 {} any {}\n", Send(*s64), Send(?*s64), Send([]s64), Send(any));
             \\    print("Cursor {} Window {} Boxed {} [..]*s64 {}\n", Send(Cursor), Send(Window), Send(Boxed), Send([..]*s64));
-            \\    print("Sync: Point {} Named {} Cursor {}\n", Sync(Point), Sync(Named), Sync(Cursor));
+            \\    print("String {} Note {} Allocator {}\n", Send(String), Send(Note), Send(Allocator));
+            \\    print("Sync: Point {} Named {} Cursor {} Note {}\n", Sync(Point), Sync(Named), Sync(Cursor), Sync(Note));
             \\}
     );
     code_block(
@@ -2401,36 +2407,81 @@ render_section_97 :: () {
             \\[4]s64 true ?s64 true tuple true procedure true
             \\*s64 false ?*s64 false []s64 false any false
             \\Cursor false Window false Boxed false [..]*s64 false
-            \\Sync: Point true Named true Cursor false
+            \\String true Note true Allocator false
+            \\Sync: Point true Named true Cursor false Note true
     );
-    subheading(14, "The standard thread types");
     paragraph(
+        14,
+        #string,oneline
+            \\A type with a pointer in it is refused where a `Send` value is needed, and the notes lead
+            \\to the pointer:
+    );
+    code_block(
         15,
+        "glosso",
+        #string
+            \\// pointer_result.glo
+            \\// Does not compile
+            \\#import "Thread";
+            \\#import "Thread/Task";
+            \\
+            \\Place :: struct { line: s64; text: ?*u8; }
+            \\
+            \\find_place :: (line: s64) -> Place { return .{ .line = line }; }
+            \\
+            \\main :: () {
+            \\    _ := spawn_owned(4, find_place);
+            \\}
+    );
+    code_block(
+        16,
+        "text",
+        #string
+            \\error: constraint failed for spawn_owned
+            \\  --> pointer_result.glo:11:10
+            \\   |
+            \\11 |     _ := spawn_owned(4, find_place);
+            \\   |          ^^^^^^^^^^^
+            \\note: 'Send(Place)' does not hold
+            \\note: - field 'text' of type ?*u8 is not 'Send'
+            \\note:   - variant 'Some' with payload type *u8 is a raw pointer, which is not 'Send'
+    );
+    paragraph(
+        17,
+        #string,oneline
+            \\The compiler does not see which allocator a `String` or a dynamic array remembers. One
+            \\from the heap allocator, which every thread may use, may be released by any thread. One
+            \\from an arena, or from another allocator that belongs to one thread, must be released by
+            \\that thread, so clone it with the heap allocator before it moves.
+    );
+    subheading(18, "The standard thread types");
+    paragraph(
+        19,
         #string,oneline
             \\The synchronized types of "Synchronization" and the handles of "Threads and
             \\Tasks" declare instances that replace the structural answer where it would be
             \\wrong:
     );
-    table_header(16, "Type   —   `Send`   —   `Sync`");
+    table_header(20, "Type   —   `Send`   —   `Sync`");
     table_row(
-        17,
+        21,
         #string,oneline
             \\`Mutex(T)`   |   when `T` is `Send`   |   when `T` is `Send` (the lock makes a
             \\`Send` value safe to share)
     );
     table_row(
-        18,
+        22,
         #string,oneline
             \\`Guard(T)`, `Shared_Guard(T)`   |   no: a guard stays on the thread that
             \\locked   |   no
     );
-    table_row(19, "`Condvar`, `Once`   |   yes   |   yes");
-    table_row(20, "`Atomic(T)`   |   yes, a pointer `T` included   |   yes");
-    table_row(21, "`Channel(T)`, `Shared(T)`   |   when `T` is `Send`   |   when `T` is `Send`");
-    table_row(22, "`Task(R)`   |   when `R` is `Send`   |   yes");
-    table_row(23, "`Thread`, `Thread_Pool`   |   yes   |   yes");
+    table_row(23, "`Condvar`, `Once`   |   yes   |   yes");
+    table_row(24, "`Atomic(T)`   |   yes, a pointer `T` included   |   yes");
+    table_row(25, "`Channel(T)`, `Shared(T)`   |   when `T` is `Send`   |   when `T` is `Send`");
+    table_row(26, "`Task(R)`   |   when `R` is `Send`   |   yes");
+    table_row(27, "`Thread`, `Thread_Pool`   |   yes   |   yes");
     code_block(
-        24,
+        28,
         "glosso",
         #string
             \\#import "Io";
@@ -2456,7 +2507,7 @@ render_section_97 :: () {
             \\}
     );
     code_block(
-        25,
+        29,
         "text",
         #string
             \\Mutex(s64): Send, Sync; Mutex(*s64): neither
@@ -2467,9 +2518,9 @@ render_section_97 :: () {
             \\Task(s64): Send, Sync; Task(*s64): Sync only
             \\Thread: Send, Sync; Thread_Pool: Send, Sync
     );
-    subheading(26, "Instances for your own types");
+    subheading(30, "Instances for your own types");
     paragraph(
-        27,
+        31,
         #string,oneline
             \\A nominal type, such as a struct, union, enum or `distinct` type, can state
             \\its own answer with an instance. `T ::: instance Send {}` and `T ::: instance
@@ -2481,7 +2532,7 @@ render_section_97 :: () {
             \\unit that declares the type, and any module of that unit may hold it.
     );
     paragraph(
-        28,
+        32,
         #string,oneline
             \\A positive instance is a promise the compiler cannot check. Write one only
             \\when the type itself makes sharing safe: it synchronizes access, or it refers
@@ -2489,7 +2540,7 @@ render_section_97 :: () {
             \\points at. Here a table refers to a global that no code writes:
     );
     code_block(
-        29,
+        33,
         "glosso",
         #string
             \\#import "Io";
@@ -2518,13 +2569,13 @@ render_section_97 :: () {
             \\}
     );
     code_block(
-        30,
+        34,
         "text",
         #string
             \\sum 28
     );
     paragraph(
-        31,
+        35,
         #string,oneline
             \\An instance of a generic type can carry a `where` clause, as `Mutex($T) :::
             \\instance Sync where Send(T) {}` does in the standard library. Here the only
@@ -2532,7 +2583,7 @@ render_section_97 :: () {
             \\the value may:
     );
     code_block(
-        32,
+        36,
         "glosso",
         #string
             \\#import "Io";
@@ -2562,20 +2613,20 @@ render_section_97 :: () {
             \\}
     );
     code_block(
-        33,
+        37,
         "text",
         #string
             \\42
             \\Unique(s64) true Unique(*s64) false
     );
     paragraph(
-        34,
+        38,
         #string,oneline
             \\A negative instance keeps a type on its thread even when all its parts could
             \\move, for example a value whose meaning depends on the thread that made it:
     );
     code_block(
-        35,
+        39,
         "glosso",
         #string
             \\#import "Io";
@@ -2591,19 +2642,19 @@ render_section_97 :: () {
             \\}
     );
     code_block(
-        36,
+        40,
         "text",
         #string
             \\Ticket: Send false Sync true
     );
     paragraph(
-        37,
+        41,
         #string,oneline
             \\An instance for a type of another ownership unit, such as a type of the
             \\standard library, breaks the orphan rule:
     );
     code_block(
-        38,
+        42,
         "glosso",
         #string
             \\// guard_send.glo
@@ -2615,7 +2666,7 @@ render_section_97 :: () {
             \\main :: () {}
     );
     code_block(
-        39,
+        43,
         "text",
         #string
             \\error: orphan instance 'Guard($T) ::: instance Send': neither 'Send' nor a type of its head is declared in this ownership unit; declare the instance beside the class or the type, or wrap the type in a struct of this unit, as Rust's orphan rule asks
@@ -2624,16 +2675,16 @@ render_section_97 :: () {
             \\5 | Guard($T) ::: instance Send {}
             \\  | ^^^^^
     );
-    subheading(40, "When a check fails");
+    subheading(44, "When a check fails");
     paragraph(
-        41,
+        45,
         #string,oneline
             \\A call whose type does not have the class is rejected at compile time. A value
             \\that holds a pointer to a local cannot move to another thread, since the local
             \\may be gone before the thread uses it:
     );
     code_block(
-        42,
+        46,
         "glosso",
         #string
             \\// borrowed.glo
@@ -2656,7 +2707,7 @@ render_section_97 :: () {
             \\}
     );
     code_block(
-        43,
+        47,
         "text",
         #string
             \\error: constraint failed for spawn_owned
@@ -2667,13 +2718,13 @@ render_section_97 :: () {
             \\note: 'Send(Borrowed)' does not hold
     );
     paragraph(
-        44,
+        48,
         #string,oneline
             \\Tasks that write through a pointer in their shared context would race with
             \\each other, so a context holding one is not `Sync`:
     );
     code_block(
-        45,
+        49,
         "glosso",
         #string
             \\// tally.glo
@@ -2696,7 +2747,7 @@ render_section_97 :: () {
             \\}
     );
     code_block(
-        46,
+        50,
         "text",
         #string
             \\error: constraint failed for thread_scope
@@ -2707,16 +2758,16 @@ render_section_97 :: () {
             \\note: 'Sync(Tally)' does not hold
     );
     paragraph(
-        47,
+        51,
         #string,oneline
             \\The usual repair is a synchronized type in place of the pointer: with `total:
             \\Atomic(s64)` and `_ := t.total.fetch_add(1);` the context is `Sync`, and the
             \\program compiles. A value that has to move is made to own its data, or is
             \\shared through a `Shared(T)`.
     );
-    subheading(48, "Generic code");
+    subheading(52, "Generic code");
     paragraph(
-        49,
+        53,
         #string,oneline
             \\The body of a generic procedure is checked once, against what its `where`
             \\clause promises (see "Checking Generic Bodies"). A generic procedure that
@@ -2724,7 +2775,7 @@ render_section_97 :: () {
             \\it the body is rejected, whatever the callers pass:
     );
     code_block(
-        50,
+        54,
         "glosso",
         #string
             \\// run_later.glo
@@ -2740,7 +2791,7 @@ render_section_97 :: () {
             \\main :: () {}
     );
     code_block(
-        51,
+        55,
         "text",
         #string
             \\error: constraint failed for spawn_owned
@@ -2756,12 +2807,12 @@ render_section_97 :: () {
             \\note: 'Send(T)' does not hold
     );
     paragraph(
-        52,
+        56,
         #string,oneline
             \\With the clause, the body compiles, and the check moves to each call:
     );
     code_block(
-        53,
+        57,
         "glosso",
         #string
             \\#import "Io";
@@ -2787,13 +2838,13 @@ render_section_97 :: () {
             \\}
     );
     code_block(
-        54,
+        58,
         "text",
         #string
             \\5 42
     );
     paragraph(
-        55,
+        59,
         #string,oneline
             \\A call with a `T` that is not `Send` (`run_later(&x, peek)` with `peek :: (p:
             \\*s64) -> s64`) then fails at the call, with `constraint failed for run_later`
@@ -3486,9 +3537,9 @@ render_section_98 :: () {
             \\  leak: 64 byte(s)
             \\    allocated at:
             \\      project/abandon.glo:9:9
-            \\      std/Jump.glo:947:23
-            \\      std/Jump.glo:657:13
-            \\      std/Jump.glo:995:9
+            \\      std/Jump.glo:952:23
+            \\      std/Jump.glo:659:13
+            \\      std/Jump.glo:1000:9
     );
     paragraph(
         76,

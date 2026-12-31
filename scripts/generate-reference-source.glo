@@ -270,6 +270,8 @@ reference_clone_function :: (value: *const Reference_Function) -> Reference_Func
     }
 }
 
+// The extractor runs once and keeps every text it makes until it ends, so its
+// procedures return views and nothing releases the owners behind them.
 reference_copy_string :: (value: str) -> str {
     return value.clone();
 }
@@ -1057,65 +1059,11 @@ REFERENCE_DOC_EDITS :: .[
         .before = "What a profile build should leave on disk.",
         .after = "What a profile build should leave on disk. `IL` selects textual gloqbe IL." },
     Reference_Doc_Edit.{ .module = "Compiler",
-        .before = "The settings a `Build_Profile` applies to `compile_file` and `compile_source`.",
-        .after = "The settings a `Build_Profile` applies to `compile_file` and `compile_source`. Keep `memory_sanitizer` and `thread_sanitizer` false. gloqbe reports an unsupported sanitizer request if either is enabled." },
-    Reference_Doc_Edit.{ .module = "Compiler",
-        .before = "the `-O` flag, the sanitizer flags,",
-        .after = "the `-O` flag," },
-    Reference_Doc_Edit.{ .module = "Compiler",
         .before = "an active target with no target triple",
         .after = "an unrecognized target triple" },
-    Reference_Doc_Edit.{ .module = "Compiler",
-        .before = "Enables or disables the memory sanitizer for a profile build.",
-        .after = "Sets the memory sanitizer request on the profile. gloqbe rejects a build with this option enabled." },
-    Reference_Doc_Edit.{ .module = "Compiler",
-        .before = "Enables or disables the thread sanitizer for a profile build.",
-        .after = "Sets the thread sanitizer request on the profile. gloqbe rejects a build with this option enabled." },
-    Reference_Doc_Edit.{ .module = "Crypto/Aes",
-        .before = "Round-key XOR uses Simd(u8, 16), which LLVM lowers to native vectors where available and scalarizes on narrower targets.",
-        .after = "Round-key XOR operates on 16 byte lanes in `Simd(u8, 16)`." },
-    Reference_Doc_Edit.{ .module = "Crypto/ChaCha20",
-        .before = " LLVM maps that to the target's native vectors or safely scalarizes it.",
-        .after = "" },
-    Reference_Doc_Edit.{ .module = "Jump",
-        .before = "is lowered by the LLVM backend",
-        .after = "is implemented by the native backend" },
-    Reference_Doc_Edit.{ .module = "Math/Bit",
-        .before = " LLVM recognizes the branch-free helper idioms and selects target instructions when the output ISA provides them.",
-        .after = "" },
-    Reference_Doc_Edit.{ .module = "Math/Bit",
-        .before = "A branch-free SWAR reduction; LLVM recognizes the idiom and emits a population-count instruction where the output ISA has one.",
-        .after = "Computes the population count through parallel bitwise reductions within the word." },
-    Reference_Doc_Edit.{ .module = "Math/Complex",
-        .before = "Native LLVM uses x87 extended precision",
-        .after = "Native code uses x87 extended precision" },
-    Reference_Doc_Edit.{ .module = "Math/Complex",
-        .before = "Both the VM and the LLVM backend",
-        .after = "Both the VM and gloqbe" },
-    Reference_Doc_Edit.{ .module = "Math/Constants",
-        .before = "`f80` is LLVM's x86 extended-precision value:",
-        .after = "`f80` uses the x86 extended-precision format with" },
     Reference_Doc_Edit.{ .module = "Prelude/Assembly",
         .before = "The compiler translates them to the selected backend's constraint language; user code never embeds LLVM/GCC constraint strings.",
         .after = "gloqbe outlines a general `#asm` block as a helper. The caller passes operands through stack storage, and the helper loads and stores the declared values; an immediate is written into the helper's instructions." },
-    Reference_Doc_Edit.{ .module = "Simd",
-        .before = " LLVM receives a fixed vector and selects native instructions when the target has them, otherwise it legalizes/scalarizes.",
-        .after = "" },
-    Reference_Doc_Edit.{ .module = "Simd",
-        .before = "They use the ordinary `[]` and `[]=` operators and lower to LLVM extractelement/insertelement, with scalar VM implementations.",
-        .after = "They use the ordinary `[]` and `[]=` operators." },
-    Reference_Doc_Edit.{ .module = "Simd",
-        .before = "They support unaligned addresses; the LLVM lowering uses alignment 1.",
-        .after = "They support unaligned addresses." },
-    Reference_Doc_Edit.{ .module = "Simd",
-        .before = "A non-integer lane type is rejected by the LLVM backend when it lowers the operation and by the compile-time VM when it evaluates one, so `&`, `|`, `^`, `~`, `<<`, and `>>` are effectively integer-lane only.",
-        .after = "The bitwise operators `&`, `|`, `^`, `~`, `<<`, and `>>` require integer lanes." },
-    Reference_Doc_Edit.{ .module = "Simd",
-        .before = "The compiler implements this; the LLVM lowering is a null vector constant, so float lanes come out as `+0.0`.",
-        .after = "Floating-point lanes contain `+0.0`." },
-    Reference_Doc_Edit.{ .module = "Simd",
-        .before = "The address need not be aligned: the LLVM lowering emits one vector load with alignment 1, and the compile-time VM reads lane by lane.",
-        .after = "The load accepts unaligned addresses." },
     Reference_Doc_Edit.{ .module = "VarArg",
         .before = " The compiler lowers this to gloqbe's `vastart`.",
         .after = "" },
@@ -1129,13 +1077,13 @@ REFERENCE_DOC_EDITS :: .[
 
 reference_correct_docs :: (module_name: str, value: str) -> str {
     out := value;
-    owns_copy := false;
+    corrected: String;
     for edit: REFERENCE_DOC_EDITS {
         if edit.module != module_name || reference_index_of(out, edit.before) < 0 continue;
         next := out.replace(edit.before, edit.after);
-        if owns_copy out.free();
-        out = next;
-        owns_copy = true;
+        corrected.free();
+        corrected = next;
+        out = corrected;
     }
     return out;
 }
@@ -1484,9 +1432,9 @@ reference_builtin_type_alias :: (name: str) -> bool {
         name == "u128" || name == "f16" || name == "f32" ||
         name == "f64" || name == "f80" || name == "f128" ||
         name == "c32" || name == "c64" || name == "c128" ||
-        name == "c160" || name == "c256" || name == "string" ||
-        name == "cstring" || name == "string16" ||
-        name == "cstring16" || name == "type" || name == "void" ||
+        name == "c160" || name == "c256" || name == "str" ||
+        name == "cstr" || name == "str16" ||
+        name == "cstr16" || name == "type" || name == "void" ||
         name == "Code" || name == "label" || name == "Namespace" ||
         name == "Library" || name == "Macro" || name == "Typeclass";
 }

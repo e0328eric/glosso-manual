@@ -27,7 +27,7 @@ export function createReferenceLinker(index) {
     ["Floating-Point and Complex Numbers", ["f16", "f32", "f64", "f80", "f128"]],
     ["Floating-Point and Complex Numbers", ["c32", "c64", "c128", "c160", "c256"]],
     ["`bool`, `rune`, and Conditions", ["bool", "rune"]],
-    ["Text Types: `str`, `cstr`, and UTF-16", ["str", "cstr", "string16", "cstring16"]],
+    ["Text Types: `str`, `cstr`, and UTF-16", ["str", "cstr", "str16", "cstr16"]],
     ["`Simd` Vectors and `Matrix` Values", ["Simd", "Matrix"]],
     ["Types as Values and Reflection", ["type"]],
   ]) for (const type of types) primitives.set(type, chapter(title));

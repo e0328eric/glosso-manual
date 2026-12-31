@@ -26,11 +26,6 @@ const stdSummaries = [
 ].join("\n");
 assert.doesNotMatch(stdSummaries,
   /embedded Clang frontend|Selection requires Clang|LLVM (?:lowers|recognizes|receives)|LLVM\/GCC constraint strings|llvm\.va_(?:start|end|copy)/i);
-for (const option of ["memory", "thread"]) {
-  const setter = referenceIndex.symbols.find(([name]) => name === `Build_Options.set_${option}_sanitizer`);
-  assert(setter && /rejects|unsupported|not supported/i.test(setter[3]),
-    `The ${option} sanitizer setter must describe what happens when it is enabled`);
-}
 assert(referenceIndex.manual[0][1].includes("This chapter gets a first program running."),
   "Chapter search prose was overwritten when its text builder was reused");
 for (const [chapter, terms] of [[20, ["gloqbe", "GLOSSO_GLOQBE_TIMING"]],
@@ -205,10 +200,20 @@ for (const source of [
   "main :: () { for i: 0..4 k :: 5; for i: 0..n {} z := worker,,'entry; }",
   'total :: (n: s32, ...) -> s64 #callconv(.Win64) { list: Va_List(.Win64); list.start(); return arg(s64, &list); }',
   'Op :: #fn_ptr (ap: *Va_List(.SysV)) -> s64; Other :: Va_List(.C);',
-  'Text_Output :: struct #c_call { output_string: (this: *Text_Output, text: cstring16) -> u64 #c_call; }',
+  'Text_Output :: struct #c_call { output_string: (this: *Text_Output, text: cstr16) -> u64 #c_call; }',
   'apply :: (f: (x: s64) -> s64 #c_call, x: s64) -> s64 { return f(x); } pick :: () -> ((x: s64) -> s64 #callconv(.C)) { return twice; }',
   '#assert size_of(*void) == 8, "64-bit only"; #if OUT.os == .Windows { #compile_error "no Windows build"; }',
   '#insert #code { Describe :: typeclass(T: type) { describe :: (x: T) -> str; } };',
+  'next: Fixed(N + 1); file: File(.Read | .Write); flag: Flag(!true); sized: Fixed(ifx WIDE 8 else 4);',
+  'main :: () { a := Fixed(3).{ .n = 1 }; b := Ring(u8, 3).{}; c := Engine(.Fast).{}; d := Fixed(2).[1, 2]; }',
+  'main :: () { color := ifx night .Black else .White; e: *Entry; p := cast(*#align 16 Vector) e; }',
+  'Fixed(SIZE + 1) ::: instance Shape { SIZE :: (STEP + 1) * 2; } [Row.{}.cells.count]u8 ::: instance Shape {}',
+  'Cell :: union #derive(Show) where Is_Integer(T) { Empty; Full: $T; }',
+  'Shape :: typeclass(T: type) #concept where Clone(T) { size :: (x: T) -> s64; }',
+  'pick :: (x: $T) -> T where { Is_Integer(T); size_of(T) <= 4; } { return x; }',
+  'quoted :: #code if n == { case 1; a(); else; b(); };',
+  'name: String; wide: str16; wide_c: cstr16;',
+  'Box(c"abc") ::: instance Show2 {}',
 ]) {
   const current = parser.parse(source);
   assert(!current.rootNode.hasError, "Current syntax did not parse: " + source);
@@ -221,7 +226,6 @@ for (const source of [
   'HERE :: #caller_location;',
   'f :: (at: Source_Location = #caller_location.line) {}',
   'Aligned :: struct #align() {}',
-  'Box(c"abc") ::: instance Show2 {}',
   'Holder :: struct { f: (x: s64) -> s64 #c_call #callconv(.C); }',
 ]) {
   const invalid = parser.parse(source);
@@ -233,6 +237,7 @@ for (const source of [
   'Box :: struct #modify { T = s64; return true; } { value: $T; }',
   'f :: (value: *mut s64) {}',
   '#load "fragment.glo";',
+  'pick :: (x: $T) -> T where N :: size_of(T) { return x; }',
   '#import,only (sqrt) "Math/Core";',
   '#public(unit) shared :: () {}',
   'Box :: struct #specialize { T = s64; return true; } { value: $T; }',
@@ -490,11 +495,17 @@ assert(!referenceIndex.symbols.some(symbol => symbol[0].endsWith(".type_of")),
 
 moduleIndex("Strings");
 const stringMemory = moduleIndex("Strings/Memory");
-const stringFree = referenceIndex.symbols.find(symbol => symbol[4] === stringMemory && symbol[0] === "str.free");
-assert(stringFree, "Missing owned-string cleanup from Strings/Memory");
-assert.equal(stringFree[5], "method");
-assert(referenceIndex.symbols.some(symbol => symbol[4] === stringMemory && symbol[0] === "str.into_temporary"),
+// The owners of text are Prelude types; the views have no `free`.
+const stringOwners = moduleIndex("Prelude/String");
+for (const name of ["String", "CString", "String16", "CString16", "String.adopt", "String.reset"])
+  assert(referenceIndex.symbols.some(symbol => symbol[4] === stringOwners && symbol[0] === name),
+    `Missing string owner ${name} from Prelude/String`);
+const stringClone = referenceIndex.symbols.find(symbol => symbol[4] === stringMemory && symbol[0] === "str.clone");
+assert(stringClone?.[1].endsWith("-> String"), "str.clone must return an owner");
+assert(referenceIndex.symbols.some(symbol => symbol[4] === stringMemory && symbol[0] === "String.into_temporary"),
   "Missing arena ownership transfer from Strings/Memory");
+for (const name of ["str.free", "str.into_temporary", "leak"])
+  assert(!referenceIndex.symbols.some(symbol => symbol[0] === name), `Removed API ${name} remains in the reference`);
 for (const name of ["Build_Profile.create", "Build_Profile.set_options", "compile_file", "String_Builder.new", "String_Builder.writef",
   "Path.from_string", "matrix_array_type", "matrix_from_array", "matrix_to_array"])
   assert(referenceIndex.symbols.some(symbol => symbol[0] === name), `Missing current API ${name}`);
@@ -589,7 +600,7 @@ for (const width of [390, 1280]) {
     if (index === 22) assert(text.includes("#module_params"), "Module parameters are missing");
     if (index === 23) assert(text.includes("#enable(public, unit)") && text.includes("#enable(public, to("), "Visibility chapter is stale");
     if (index === 99) assert(text.includes("GLOSSO_COMPTIME_STEP_LIMIT"), "Compile-time execution budget is missing");
-    if (index === 34) assert(text.includes("cstr") && text.includes("string16"), "String chapter is stale");
+    if (index === 34) assert(text.includes("cstr") && text.includes("str16"), "String chapter is stale");
     if (index === 43) assert(text.includes("null"), "Optional chapter is stale");
     if (index === 44) assert(text.includes("*const T"), "Pointer chapter is stale");
     if (index === 60) assert(text.includes("#lazy"), "Lazy parameters are missing");
@@ -686,9 +697,13 @@ for (const width of [390, 1280]) {
   assert(textRuns.some(run => run.value === "sin"));
   assert(text.includes("Implementations"));
 
-  text = openSymbolSearch(width, stringMemory, "str.free");
+  text = openSymbolSearch(width, stringMemory, "str.clone");
   assert.equal(instance.exports.glo_manual_get_module(), stringMemory);
-  assert(textRuns.some(run => run.value === "str.free" && run.anchor));
+  assert(textRuns.some(run => run.value === "str.clone" && run.anchor));
+  // An owner's page collects the methods other modules give it.
+  text = openSymbolSearch(width, stringOwners, "String");
+  for (const name of ["String.adopt", "String.reset", "String.clone", "String.into_temporary"])
+    assert(textRuns.some(run => run.value === name), `The String page is missing ${name}`);
 
   // Late methods and class operations open directly, without page selection.
   const utf8 = moduleIndex("Strings/Utf8");

@@ -12,17 +12,22 @@ operators such as `x!!` beside binary ones (`a++b`, `a++`, `++b`), operators
 with an inner `.` (`a <.> b`), local declarations as braceless bodies
 (`if ready helper :: () {}`, also after a closed range: `for i: 0..4 k :: 5;`),
 scoped names (`worker,,'entry`),
-`#align size_of(T)` structs, `#specialize`,
-`#meaningful { T,,foo; }` field requirements, union tag types and variant tags
+`#align size_of(T)` structs, union tag types and variant tags
 (`Token :: union u8 { Eof :: 0; Ident: str :: 7; }`), `#callconv(.Name)` and
 calling conventions as type arguments (`ap: *Va_List(.Win64)`), a convention
 on a procedure type written in place
-(`output: (this: *Out, text: cstring16) -> u64 #c_call;`), top-level and
+(`output: (this: *Out, text: cstr16) -> u64 #c_call;`), top-level and
 module `#if` `#assert` and `#compile_error`,
 `#caller_location` parameter defaults, `Matrix` and `Simd` as ordinary names
-unless `(` follows, instance heads such as `[(4)]u8 ::: instance ...`, and
-`quoted :: #code if c return 1;`. Syntax the compiler rejects
-(for example `#load`, `#memory` contracts, the `mut` qualifier, a class
+unless `(` follows, instance heads such as `[(4)]u8 ::: instance ...`, any constant
+expression as a value argument (`Fixed(N + 1)`, `File(.Read | .Write)`,
+`Flag(!true)`), literals of applied types (`Fixed(3).{ .n = 1 }`), `ifx` with
+enum shorthand (`ifx night .Black else .White`), `where` on unions, `where`
+blocks and conditions after the directives of a header, alignment on pointer
+types used as values (`cast(*#align 16 T) p`), `quoted :: #code if c return 1;`
+and a whole switch as a quote (`#code if n == { case 1; a(); }`). Syntax the
+compiler rejects (for example `#load`, `#memory` contracts, the `mut`
+qualifier, `#specialize`, `#meaningful`, `where N :: size_of(T)`, a class
 declared in a procedure body or `typeclass()`) does not parse.
 
 Build in a staging directory so the sibling repository stays unchanged.
@@ -56,6 +61,8 @@ Use the generated parser committed with the sibling grammar. If changing
 `grammar.js`, run `tree-sitter generate --js-runtime native` in that grammar
 checkout before copying its generated sources. Linking with `wasm-ld` directly avoids
 host linker flags injected by Nix's Clang wrapper during cross-compilation.
+Without LLVM's `wasm-ld`, the one in Rust's toolchain does the same:
+`"$(rustc --print sysroot)/lib/rustlib/x86_64-unknown-linux-gnu/bin/gcc-ld/wasm-ld"`.
 
 From the manual repository root, rebuild on Windows with the installed
 Tree-sitter CLI and LLVM toolchain:
@@ -108,8 +115,8 @@ assets to `dist`, then run `scripts/test-manual.mjs` with Node. That smoke test
 checks the staged assets, query validity, parsing of current language syntax and
 rejection of removed syntax.
 
-The `tree-sitter` task (`glosso compile first.glo -- tree-sitter`) embeds
-the query in `app.js`. That copy keeps LF line breaks, as the repository stores
+The `tree-sitter` task (`glosso compile first.glo -- tree-sitter`), which
+`build` runs too, embeds the query in `app.js`. That copy keeps LF line breaks, as the repository stores
 the query. The working tree checks `highlights.scm` out with CRLF, so on
 Windows run the task on an LF copy, or every line break of the embedded
 string changes.

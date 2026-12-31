@@ -185,7 +185,7 @@
   ]
   (#any-of? @type.builtin
     "ssize" "usize" "rune" "bool"
-    "str" "cstr" "string16" "cstring16"
+    "str" "cstr" "str16" "cstr16"
     "type" "void" "any" "label"
     "Code" "Pattern" "Namespace" "Library" "Typeclass" "Macro"
     "s8" "s16" "s32" "s64" "s128"

@@ -78,7 +78,7 @@ for (const [name, diagnostic] of [
   ["invalid_alignment", "#align expects a positive power of two"],
   ["old_align_parens", "write `#align N`, not `#align(N)`"],
   ["invalid_const_overflow", "constant arithmetic overflow"],
-  ["invalid_float_literal", "out of range for f16"],
+  ["invalid_float_literal", "out of range for the f16 parts of c32"],
   ["non_exhaustive_switch", "non-exhaustive switch"],
   ["removed_string_cat", "str has no field cat"],
   ["runtime_string_add", "string concatenation with '+' requires constant strings"],

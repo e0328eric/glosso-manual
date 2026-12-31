@@ -118,7 +118,7 @@ render_section_88 :: () {
     table_header(18, "Import   —   Names");
     table_row(
         19,
-        "none   |   `#Context`, `context`, the field types and their methods; from the Prelude `Freeable`, `free`, `free_fields`, `leak`, `Clone`, `clone`, `#derive(Clone)` and the operations of `[..]T` and `str`"
+        "none   |   `#Context`, `context`, the field types and their methods; from the Prelude `Freeable`, `free`, `free_fields`, `Clone`, `clone`, `#derive(Clone)`, the operations of `[..]T` and `str`, and the owners of text `String`, `CString`, `String16` and `CString16`"
     );
     table_row(
         20,
@@ -437,7 +437,11 @@ render_section_88 :: () {
             \\works on. Every procedure of the `Random` module draws from it unless it is given
             \\a generator. The default, `system_random_generator()`, reads the operating
             \\system's entropy. Installing a seeded engine makes those procedures repeatable
-            \\without passing a generator through every call:
+            \\without passing a generator through every call. For the same reason a key, a
+            \\token or any other secret must not come from the context's generator, which some
+            \\caller may have replaced: `entropy_fill_bytes` of `Random` and the procedures of
+            \\`Crypto/Random` always ask the operating system. A seeded engine drives this
+            \\example:
     );
     code_block(
         56,
@@ -757,7 +761,7 @@ render_section_88 :: () {
             \\// Does not compile
             \\#import "String_Builder";
             \\
-            \\make_label :: (n: s64) -> str #c_call {
+            \\make_label :: (n: s64) -> String #c_call {
             \\    sb := String_Builder.new();
             \\    _ := sb.write_int(n);
             \\    return sb.into_string();
@@ -821,9 +825,11 @@ render_section_88 :: () {
     paragraph(
         86,
         #string,oneline
-            \\Code that `#comptime` runs while the program is being compiled has a context of its own,
-            \\which starts from the defaults, so `format`, `tprint`, dynamic arrays and the other
-            \\allocating procedures work there (see "Compile-Time Evaluation"):
+            \\Code that `#comptime` runs while the program is being compiled has a context of
+            \\its own, which starts from the defaults, so `format`, `tprint`, dynamic arrays
+            \\and the other allocating procedures work there (see "Compile-Time Evaluation"). A
+            \\constant can hold a `str` but not an owner such as a `String`, so `banner`
+            \\returns a `str`:
     );
     code_block(
         87,
@@ -833,7 +839,7 @@ render_section_88 :: () {
             \\#import "Format";
             \\
             \\banner :: (name: str, version: s64) -> str {
-            \\    return format("{} {}.{}", name, version / 100, version % 100);
+            \\    return tprint("{} {}.{}", name, version / 100, version % 100);
             \\}
             \\
             \\TITLE :: #comptime banner("glosso", 312);
@@ -1387,8 +1393,8 @@ render_section_89 :: () {
             \\The methods never see a null block: releasing `null` does nothing, and resizing
             \\it calls `allocate`. `size` is the block's size as the releasing code knows it:
             \\the real one from `mem_free`, `mem_free_raw` and dynamic arrays, and zero from
-            \\`alloc`'s `free` and `str.free`, which do not know it. This allocator enforces a
-            \\budget:
+            \\`alloc`'s `free` and from the `free` of a `String` or a C string owner, which do
+            \\not know it. This allocator enforces a budget:
     );
     code_block(
         71,
@@ -1479,11 +1485,15 @@ render_section_89 :: () {
         77,
         #string,oneline
             \\Standard procedures that allocate memory for their caller take a last parameter
-            \\`allocator: Allocator = context.allocator`: `format`, `str.clone`, `str.to_upper`,
-            \\`String_Builder.new`, `File.read`, the constructors of the containers, `box` and
-            \\others. Passing an allocator puts the result there, and the result is released
-            \\through the same allocator; with an arena, it is released with the arena. A zero
-            \\`Allocator` passed there means `context.allocator`.
+            \\`allocator: Allocator = context.allocator`: `format`, `str.clone`,
+            \\`str.to_upper`, `String_Builder.new`, `File.read`, the constructors of the
+            \\containers, `box` and others. Passing an allocator puts the result there. Most
+            \\results are owners that remember this allocator and release themselves through
+            \\it, such as a `String`, a `String_Builder`, a container or a `Closure`. A dynamic
+            \\array, such as the one that `split` returns, does not remember it and must be
+            \\released while the same allocator is `context.allocator`. A result made in an
+            \\arena needs no release of its own. A zero `Allocator` passed there means
+            \\`context.allocator`.
     );
     code_block(
         78,
@@ -1496,7 +1506,7 @@ render_section_89 :: () {
             \\main :: () {
             \\    arena := Arena.new();
             \\    defer free(&arena);
-            \\    names: [3]str;
+            \\    names: [3]String;
             \\    for i: 0..3 names[i] = format("player-{}", i + 1, .allocator = arena.allocator());
             \\    loud := names[0].to_upper(arena.allocator());
             \\    print("{} {} {}\n", names[0], names[2], loud);
@@ -1511,9 +1521,10 @@ render_section_89 :: () {
     paragraph(
         80,
         #string,oneline
-            \\No string is freed one by one: `free(&arena)` releases them all. Which results
-            \\must be released, and how, is set out in the section "Which strings to free" of
-            \\"Ownership and Release".
+            \\No `String` is freed one by one: `free(&arena)` releases the text of all of them,
+            \\and calling `free` on one of them would do nothing, because an arena ignores
+            \\`Free`. Which results must be released, and how, is set out in the section "Which
+            \\strings to free" of "Ownership and Release".
     );
     subheading(81, "When allocation fails");
     paragraph(
@@ -1582,12 +1593,13 @@ render_section_89 :: () {
         #string,oneline
             \\`#import "Memory";` provides `new(T) -> ?*T`, which allocates one `T` through
             \\`context.allocator` and initializes it with the type's defaults, the value of a
-            \\fresh `x: T;`, and `delete(p)`, its release. `new` returns `null` when allocation
-            \\fails, and constructs nothing then. `delete` accepts a `?*T` and does nothing for
-            \\`null`; otherwise it releases what the object owns, if `T` is an owner, under the
-            \\current context, and then returns the storage to the allocator `new` used. Each
-            \\object remembers its allocator, so the context at the time of `delete` does not
-            \\matter for the storage:
+            \\fresh `x: T;`, and `delete(p)`, its release. The value is built in its block, not
+            \\on the stack first, so `T` may be larger than the stack. `new` returns `null`
+            \\when allocation fails, and constructs nothing then. `delete` accepts a `?*T` and
+            \\does nothing for `null`; otherwise it releases what the object owns, if `T` is an
+            \\owner, under the current context, and then returns the storage to the allocator
+            \\`new` used. Each object remembers its allocator, so the context at the time of
+            \\`delete` does not matter for the storage:
     );
     code_block(
         94,
@@ -1795,10 +1807,9 @@ render_section_90 :: () {
         #string,oneline
             \\`tprint(format, arguments...)`, from `#import "Format";`, formats like `format`
             \\(see "Printing and Formatting Procedures") but puts the text in the temporary
-            \\arena. Its result is never freed; it is valid until the arena is reclaimed past
-            \\it. `format` is the owned counterpart, whose result the caller frees. Releasing a
-            \\`tprint` result is an error that the debug allocator reports as an `invalid free`
-            \\(see "Finding Memory Errors").
+            \\arena. Its result is a `str`, a view of the arena, so there is nothing to free;
+            \\it is valid until the arena is reclaimed past it. `format` is the owned
+            \\counterpart: it returns a `String`, which the caller frees.
     );
     subheading(8, "Nothing is reclaimed automatically");
     paragraph(
@@ -1994,10 +2005,13 @@ render_section_90 :: () {
         28,
         #string,oneline
             \\A `String_Builder` takes the arena as its allocator, and its
-            \\`into_temporary_string()` hands the text over as temporary text, with no release
-            \\obligation. For a string copied into the arena with
-            \\`clone(context.temp_allocator)`, `into_temporary()` says the same thing: it
-            \\returns the string unchanged, as text the arena now owns.
+            \\`into_temporary_string()` hands the text over as temporary text, a `str` that
+            \\nobody releases. Procedures that return a `String` can put its text in the arena
+            \\too, as `clone(context.temp_allocator)` does. Such a `String` may be left to the
+            \\arena, and freeing it does nothing. To pass the text on as a plain view, call
+            \\`into_temporary()`, which gives up the owner and returns the `str`. Use it only
+            \\for text in the temporary arena: text from any other allocator would never be
+            \\released.
     );
     code_block(
         29,
@@ -2071,10 +2085,11 @@ render_section_91 :: () {
             \\through which they are released, the order of a structural release, hand-written
             \\instances, releasing with `defer`, what copies share, how ownership is handed
             \\over, how dynamic-array operations treat their elements, owners in generic code,
-            \\duplicating with `Clone`, owners in constants and globals, `any` values, and the
-            \\rule that tells which strings to free. It assumes "Allocators and Raw Allocation"
-            \\and the typeclass chapters, "Typeclass Declarations" and "Instances". Mistakes
-            \\with owners are found at run time, with the tools of "Finding Memory Errors".
+            \\duplicating with `Clone`, owners in constants and globals, `any` values, and
+            \\strings: which ones to free, and how a type owns text. It assumes "Allocators and
+            \\Raw Allocation" and the typeclass chapters, "Typeclass Declarations" and
+            \\"Instances". Mistakes with owners are found at run time, with the tools of
+            \\"Finding Memory Errors".
     );
     subheading(1, "Owners");
     paragraph(
@@ -2091,8 +2106,8 @@ render_section_91 :: () {
         4,
         #string,oneline
             \\a nominal type (a struct, union, enum or `distinct` type) with a hand-written
-            \\`Freeable` instance, such as `String_Builder`, `File`, `Arena` and the
-            \\containers;
+            \\`Freeable` instance, such as `String` and the other owners of text,
+            \\`String_Builder`, `File`, `Arena` and the containers;
     );
     bullet(
         5,
@@ -2103,9 +2118,11 @@ render_section_91 :: () {
     paragraph(
         6,
         #string,oneline
-            \\Pointers, views (`[]T`), `str`, `cstr` and `any` are never owners, whatever they
-            \\refer to. The typeclass predicate `Freeable(T)` is true exactly when `T` is an
-            \\owner, and can be tested like any constant:
+            \\Pointers, views (`[]T`), the string views `str`, `cstr`, `str16` and `cstr16`,
+            \\and `any` are never owners, whatever they refer to. A `distinct` type of a struct
+            \\does not take over a hand-written instance: a `distinct String` is no owner until
+            \\it gets an instance of its own. The typeclass predicate `Freeable(T)` is true
+            \\exactly when `T` is an owner, and can be tested like any constant:
     );
     code_block(
         7,
@@ -2129,6 +2146,8 @@ render_section_91 :: () {
             \\main :: () {
             \\    labelled: (str, Tracker);
             \\    print("s64 {}, str {}, Point {}\n", Freeable(s64), Freeable(str), Freeable(Point));
+            \\    print("String {}, ?String {}, [..]str {}\n",
+            \\        Freeable(String), Freeable(?String), Freeable([..]str));
             \\    print("[..]Point {}, Path {}, Shape {}\n",
             \\        Freeable([..]Point), Freeable(Path), Freeable(Shape));
             \\    print("Tracker {}, ?Tracker {}, [2]Tracker {}, (str, Tracker) {}\n",
@@ -2141,6 +2160,7 @@ render_section_91 :: () {
         "text",
         #string
             \\s64 false, str false, Point false
+            \\String true, ?String true, [..]str true
             \\[..]Point true, Path true, Shape true
             \\Tracker true, ?Tracker true, [2]Tracker true, (str, Tracker) true
             \\*Path false, []Tracker false, any false
@@ -2301,56 +2321,59 @@ render_section_91 :: () {
         22,
         #string,oneline
             \\A type that holds something its fields do not describe needs a hand-written
-            \\instance: an operating-system handle, a block from `alloc`, a string it owns. The
-            \\instance replaces the structural release entirely; to release the owner fields
-            \\as well, it calls `free_fields(x)`, described in the next section. `str` is never
-            \\released structurally, so a struct whose string field holds owned text is a
-            \\typical case:
+            \\instance: an operating-system handle, a block from `alloc`, a reference counted
+            \\elsewhere. The instance replaces the structural release entirely; to release the
+            \\owner fields as well, it calls `free_fields(x)`, described in the next section.
+            \\This type owns a block of pixels that only a pointer refers to. A pointer is
+            \\never followed by a structural release, so the instance releases the block
+            \\itself:
     );
     code_block(
         23,
         "glosso",
         #string
             \\#import "Io";
+            \\#import "Context";
             \\
-            \\Person :: struct {
-            \\    name: str;
-            \\    scores: [..]s64;
+            \\Canvas :: struct {
+            \\    title: String;
+            \\    pixels: ?*void;
             \\}
             \\
-            \\Person ::: instance Freeable {
-            \\    free :: (x: *Person) {
-            \\        print("releasing {}\n", x.name);
-            \\        x.name.free();
+            \\Canvas ::: instance Freeable {
+            \\    free :: (x: *Canvas) {
+            \\        print("releasing {}\n", x.title);
+            \\        if #pattern ?block = x.pixels block.free();
+            \\        x.pixels = null;
             \\        free_fields(x);
             \\    }
             \\}
             \\
-            \\make_person :: (name: str) -> Person {
-            \\    return .{ .name = name.clone() };
+            \\make_canvas :: (title: str, size: ssize) -> Canvas {
+            \\    return .{ .title = title.clone(), .pixels = alloc(size) };
             \\}
             \\
             \\main :: () {
-            \\    ada := make_person("Ada");
-            \\    defer free(&ada);
-            \\    ada.scores.push(90, 85);
-            \\    print("{} {}\n", ada.name, ada.scores);
+            \\    canvas := make_canvas("sketch", 64 * 48);
+            \\    defer free(&canvas);
+            \\    print("{} has pixels: {}\n", canvas.title, canvas.pixels != null);
             \\}
     );
     code_block(
         24,
         "text",
         #string
-            \\Ada [90, 85]
-            \\releasing Ada
+            \\sketch has pixels: true
+            \\releasing sketch
     );
     paragraph(
         25,
         #string,oneline
-            \\Every `Person` owns its name, so `make_person` copies the text it is given; a
-            \\`Person` holding a literal would make the instance free memory no allocator
-            \\handed out. A generic type has one instance for all its instantiations, written
-            \\with `#Self_Type` for the instantiated type:
+            \\`free_fields` releases `title`, which is an owner itself. A struct whose fields
+            \\are all owners or plain values needs no instance; in particular, a struct that
+            \\owns text needs only a field of type `String` (see "Which strings to free"
+            \\below). A generic type has one instance for all its instantiations, written with
+            \\`#Self_Type` for the instantiated type:
     );
     code_block(
         26,
@@ -2644,14 +2667,18 @@ render_section_91 :: () {
     table_row(60, "`array_reverse_owned(&xs)`   |   reverses a dynamic array in place");
     table_row(61, "`value_move(&slot) -> T`   |   returns the value and leaves the slot's bytes as they were; nothing may read or release the slot until it is initialized again");
     table_row(62, "`value_init(&slot, value)`   |   stores `value` without releasing what the slot held; the slot must hold no live owner");
-    paragraph(
+    table_row(
         63,
+        "`value_init_default(&slot)`   |   stores a fresh value, the value of `x: T;`, without releasing what the slot held; the value is built in the slot, so a large `T` needs no room on the stack"
+    );
+    paragraph(
+        64,
         #string,oneline
             \\`value_take` is how a procedure returns an owner that a `defer` releases: the
             \\`defer` still runs, but it releases the empty value left behind:
     );
     code_block(
-        64,
+        65,
         "glosso",
         #string
             \\#import "Io";
@@ -2694,7 +2721,7 @@ render_section_91 :: () {
             \\}
     );
     code_block(
-        65,
+        66,
         "text",
         #string
             \\built 3
@@ -2703,16 +2730,16 @@ render_section_91 :: () {
             \\popped 1, left [3, 2]
     );
     paragraph(
-        66,
+        67,
         #string,oneline
-            \\`value_move` and `value_init` are for code that tracks by hand which slots hold
-            \\live values, such as the storage of a container or a block fresh from an allocator
-            \\(see "Allocators and Raw Allocation"). Together they move values
-            \\without making a fresh value or releasing one, which is also how `value_swap` is
-            \\written:
+            \\`value_move`, `value_init` and `value_init_default` are for code that tracks by
+            \\hand which slots hold live values, such as the storage of a container or a block
+            \\fresh from an allocator (see "Allocators and Raw Allocation"). Together, the
+            \\first two move values without making a fresh value or releasing one, which is
+            \\also how `value_swap` is written:
     );
     code_block(
-        67,
+        68,
         "glosso",
         #string
             \\#import "Io";
@@ -2740,20 +2767,20 @@ render_section_91 :: () {
             \\}
     );
     code_block(
-        68,
+        69,
         "text",
         #string
             \\[y, y] [z, z, z] [x]
     );
     paragraph(
-        69,
+        70,
         #string,oneline
             \\These operations need a writable place. A read-only pointer is refused with
             \\`error: ownership transfer needs a mutable pointer`, and naming one of them as a
             \\procedure value is refused too:
     );
     code_block(
-        70,
+        71,
         "glosso",
         #string
             \\// take_value.glo
@@ -2765,32 +2792,32 @@ render_section_91 :: () {
             \\}
     );
     code_block(
-        71,
+        72,
         "text",
         #string
             \\error: intrinsic 'value_take' cannot be used as a function value
             \\  --> take_value.glo:6:14
             \\note: wrap it in a lambda that calls it, such as `|x| value_take(x)`
     );
-    subheading(72, "Dynamic arrays and their elements");
+    subheading(73, "Dynamic arrays and their elements");
     paragraph(
-        73,
+        74,
         #string,oneline
             \\A dynamic array owns its elements. Its operations either keep an element, release
             \\it, or hand it to the caller, who then releases it:
     );
-    table_header(74, "Operation   —   What happens to elements");
-    table_row(75, "`push(v, ...)`, `insert(i, v)`   |   the array takes the values");
-    table_row(76, "`extend(view)`   |   copies the elements bitwise, so owners among them become shared with the view; clone them first for independent copies");
-    table_row(77, "`pop()`, `remove(i)`, `swap_remove(i)`   |   the removed element goes to the caller");
-    table_row(78, "`truncate(n)`, `resize(n)` to fewer elements   |   release the elements past `n`, from the last; `resize` to more adds fresh values");
-    table_row(79, "`clear()`   |   releases every element and keeps the capacity");
-    table_row(80, "`reset()`   |   releases the elements and the storage; the array stays usable, with no capacity");
-    table_row(81, "`free()`   |   releases the elements and the storage and leaves the array as it was: it must not be used or released again");
-    table_row(82, "`take()`, `replace(v)`   |   return the whole previous array (with `take`, the array is left empty)");
-    table_row(83, "`drain()`   |   hands every element to the body of a `for` loop and empties the array; an early exit releases the rest");
+    table_header(75, "Operation   —   What happens to elements");
+    table_row(76, "`push(v, ...)`, `insert(i, v)`   |   the array takes the values");
+    table_row(77, "`extend(view)`   |   copies the elements bitwise, so owners among them become shared with the view; clone them first for independent copies");
+    table_row(78, "`pop()`, `remove(i)`, `swap_remove(i)`   |   the removed element goes to the caller");
+    table_row(79, "`truncate(n)`, `resize(n)` to fewer elements   |   release the elements past `n`, from the last; `resize` to more adds fresh values");
+    table_row(80, "`clear()`   |   releases every element and keeps the capacity");
+    table_row(81, "`reset()`   |   releases the elements and the storage; the array stays usable, with no capacity");
+    table_row(82, "`free()`   |   releases the elements and the storage and leaves the array as it was: it must not be used or released again");
+    table_row(83, "`take()`, `replace(v)`   |   return the whole previous array (with `take`, the array is left empty)");
+    table_row(84, "`drain()`   |   hands every element to the body of a `for` loop and empties the array; an early exit releases the rest");
     code_block(
-        84,
+        85,
         "glosso",
         #string
             \\#import "Io";
@@ -2828,7 +2855,7 @@ render_section_91 :: () {
             \\}
     );
     code_block(
-        85,
+        86,
         "text",
         #string
             \\drain with an early break:
@@ -2849,15 +2876,15 @@ render_section_91 :: () {
             \\capacity 0
     );
     paragraph(
-        86,
+        87,
         #string,oneline
             \\The operations that change an array need a writable receiver: through a
             \\`*const [..]s64`, `xs.push(1)` reports
             \\`mutable receiver for 'push' cannot use a const pointer`.
     );
-    subheading(87, "Owners in generic code");
+    subheading(88, "Owners in generic code");
     paragraph(
-        88,
+        89,
         #string,oneline
             \\A generic body is checked once, against what its `where` clause promises (see
             \\"Checking Generic Bodies"). Releasing a `$T` therefore needs either a static test,
@@ -2866,7 +2893,7 @@ render_section_91 :: () {
             \\the test needs no `Reflect(T)`:
     );
     code_block(
-        89,
+        90,
         "glosso",
         #string
             \\#import "Io";
@@ -2897,7 +2924,7 @@ render_section_91 :: () {
             \\}
     );
     code_block(
-        90,
+        91,
         "text",
         #string
             \\releasing a [..]s64
@@ -2905,13 +2932,13 @@ render_section_91 :: () {
             \\nothing to release in a str
     );
     paragraph(
-        91,
+        92,
         #string,oneline
             \\Without either, the release is rejected at the generic definition, even if every
             \\call passes an owner:
     );
     code_block(
-        92,
+        93,
         "glosso",
         #string
             \\// generic_release.glo
@@ -2921,7 +2948,7 @@ render_section_91 :: () {
             \\}
     );
     code_block(
-        93,
+        94,
         "text",
         #string
             \\error: no overload 'free' accepts these arguments
@@ -2930,14 +2957,14 @@ render_section_91 :: () {
             \\note: `__structural_free(T)` is false, with T = T
     );
     paragraph(
-        94,
+        95,
         #string,oneline
             \\The same holds for duplicating: a generic body calls `clone` on a `$T` only under
             \\`where Clone(T)`.
     );
-    subheading(95, "Duplicating with `Clone`");
+    subheading(96, "Duplicating with `Clone`");
     paragraph(
-        96,
+        97,
         #string,oneline
             \\Since assignment never duplicates what an owner holds, a program asks for an
             \\independent copy with the `Clone` typeclass: `clone(&x)`, `x.clone()` or
@@ -2946,23 +2973,24 @@ render_section_91 :: () {
             \\affects the other. Nothing calls `clone` implicitly.
     );
     paragraph(
-        97,
+        98,
         #string,oneline
             \\Every built-in type has an instance. Numbers, `bool`, `rune`, enums, pointers,
-            \\procedures, `Simd` values, views and strings (`str`, `cstr`, `string16`,
-            \\`cstring16`) are copied bitwise, since they own nothing; a cloned pointer, view or
-            \\string still refers to the original memory. A string's own method is different:
-            \\`s.clone()` on a `str` or `string16` value copies the bytes into a buffer the
-            \\caller owns and releases with `s.free()`. In a generic body under
-            \\`where Clone(T)`, `x.clone()` is the class's method, so a `str` passed as `x` is
-            \\copied as a view. `[N]T`, `[..]T` (also `#soa`) and `Matrix` values clone each
-            \\element, `?T` and `E!T` clone the payload that is present, tuples clone each
-            \\element, and `void` has nothing to clone. A struct or tagged union gets an
-            \\instance from `#derive(Clone)`, written before its body, which clones it field by
-            \\field or the active variant's payload:
+            \\procedures, `Simd` values, views and string views (`str`, `cstr`, `str16`,
+            \\`cstr16`) are copied bitwise, since they own nothing; a cloned pointer or view
+            \\still refers to the original memory. `String` and the other owners of text are
+            \\cloned with their text. The own method of a string view is different: `s.clone()`
+            \\on a `str` copies the bytes and returns a `String`, and on a `str16` a
+            \\`String16`, which the caller releases. In a generic body under `where Clone(T)`,
+            \\`x.clone()` is the class's method, so a `str` passed as `x` is copied as a view.
+            \\`[N]T`, `[..]T` (also `#soa`) and `Matrix` values clone each element, `?T` and
+            \\`E!T` clone the payload that is present, tuples clone each element, and `void`
+            \\has nothing to clone. A struct or tagged union gets an instance from
+            \\`#derive(Clone)`, written before its body, which clones it field by field or the
+            \\active variant's payload:
     );
     code_block(
-        98,
+        99,
         "glosso",
         #string
             \\#import "Io";
@@ -2997,21 +3025,21 @@ render_section_91 :: () {
             \\}
     );
     code_block(
-        99,
+        100,
         "text",
         #string
             \\red 1 [10, 11], blue 2 [10, 11, 12]
             \\cloned points [1, 2]
     );
     paragraph(
-        100,
+        101,
         #string,oneline
             \\A plain struct without `#derive(Clone)` has no instance, and `clone(&p)` reports
             \\`no overload 'clone' accepts these arguments`. Deriving needs every field (or
             \\variant payload) to have an instance:
     );
     code_block(
-        101,
+        102,
         "glosso",
         #string
             \\// holder.glo
@@ -3020,7 +3048,7 @@ render_section_91 :: () {
             \\Holder :: struct #derive(Clone) { inner: Opaque; }
     );
     code_block(
-        102,
+        103,
         "text",
         #string
             \\error: cannot derive Clone for Holder: field 'inner' of type Opaque has no Clone instance
@@ -3028,27 +3056,27 @@ render_section_91 :: () {
             \\  --> holder.glo:4:1
     );
     paragraph(
-        103,
+        104,
         #string,oneline
             \\An enum already has an instance (`Clone can only be derived for struct or union
-            \\types; enums are Clone already`), and a `#raw` union cannot derive one
-            \\(`Clone derive is not defined for #raw union`). In the standard library,
-            \\`String_Builder`, `Path`, `Url`, `BigInt`, `BigFloat`, `Image`, `Deque(T)` and
-            \\`LinkedList(T)` have instances of their own; for `Shared(T)` and
-            \\`Channel(T)`, cloning adds another reference to the same shared value instead of
-            \\copying it (see "Synchronization"). `clone` cannot report failure: when the
-            \\duplicate cannot be allocated, the program stops. `Deque` and `LinkedList` also
-            \\offer `try_clone()`, which returns a result, and `clone_with(f)`, which clones
-            \\each element with `f`.
+            \\types; enums are Clone already`), and a `#raw` union cannot derive one (`Clone
+            \\derive is not defined for #raw union`). In the standard library, `String`,
+            \\`CString`, `String16`, `CString16`, `String_Builder`, `Path`, `Url`, `BigInt`,
+            \\`BigFloat`, `Image`, `Deque(T)` and `LinkedList(T)` have instances of their own;
+            \\for `Shared(T)` and `Channel(T)`, cloning adds another reference to the same
+            \\shared value instead of copying it (see "Synchronization"). `clone` cannot report
+            \\failure: when the duplicate cannot be allocated, the program stops. `Deque` and
+            \\`LinkedList` also offer `try_clone()`, which returns a result, and
+            \\`clone_with(f)`, which clones each element with `f`.
     );
-    subheading(104, "Owners in constants and globals");
+    subheading(105, "Owners in constants and globals");
     paragraph(
-        105,
+        106,
         #string,oneline
             \\A top-level constant cannot hold an owner, since nothing could release it:
     );
     code_block(
-        106,
+        107,
         "glosso",
         #string
             \\// constants.glo
@@ -3058,22 +3086,23 @@ render_section_91 :: () {
             \\EMPTY :: Holder.{};
     );
     code_block(
-        107,
+        108,
         "text",
         #string
             \\error: compile-time constants cannot hold owner values; create a scoped local and free it
             \\  --> constants.glo:5:1
     );
     paragraph(
-        108,
+        109,
         #string,oneline
-            \\A constant inside a procedure may hold an empty owner, such as `empty :: Holder.{};`,
-            \\which works as a template for variables. A `#comptime` constant whose value owns
-            \\memory made at compile time is refused with `a managed owner cannot leave VM
-            \\constant evaluation; return a plain value instead`.
+            \\A constant inside a procedure may hold an empty owner, such as `empty ::
+            \\Holder.{};`, which works as a template for variables. A `#comptime` constant
+            \\whose value owns memory made at compile time is refused with `a managed owner
+            \\cannot leave VM constant evaluation; return a plain value instead`; for text,
+            \\return a `str`, whose bytes become part of the program.
     );
     paragraph(
-        109,
+        110,
         #string,oneline
             \\A global variable may be an owner. It starts as its type's zero value, and the
             \\program releases it like any other owner. A global dynamic array must start empty,
@@ -3082,7 +3111,7 @@ render_section_91 :: () {
             \\with elements`. Push the elements at startup instead:
     );
     code_block(
-        110,
+        111,
         "glosso",
         #string
             \\#import "Io";
@@ -3101,14 +3130,14 @@ render_section_91 :: () {
             \\}
     );
     code_block(
-        111,
+        112,
         "text",
         #string
             \\2 names: [alpha, beta]
     );
-    subheading(112, "`any` values");
+    subheading(113, "`any` values");
     paragraph(
-        113,
+        114,
         #string,oneline
             \\An `any` holds a value of any type (see "Built-in Types"). Converting a value to
             \\`any` copies it into a block that the compiler manages: every `any` that holds
@@ -3118,7 +3147,7 @@ render_section_91 :: () {
             \\one kept in `keep` stays valid after it:
     );
     code_block(
-        114,
+        115,
         "glosso",
         #string
             \\#import "Io";
@@ -3141,43 +3170,49 @@ render_section_91 :: () {
             \\}
     );
     code_block(
-        115,
+        116,
         "text",
         #string
             \\kept 42
     );
-    subheading(116, "Which strings to free");
+    subheading(117, "Which strings to free");
     paragraph(
-        117,
-        #string,oneline
-            \\`str` and `cstr` are views, not owners, but a string can still hold an allocation
-            \\that its receiver must release with the string's own `free(allocator =
-            \\context.allocator)`. Whether a result of the standard library does is read from
-            \\the signature of the procedure that returned it:
-    );
-    bullet(
         118,
         #string,oneline
-            \\A procedure with an `allocator` parameter returns a string allocated from that
-            \\allocator, never a literal or a view of an argument. With the default
-            \\`context.allocator`, `free` it; with `context.temp_allocator` or an arena, leave
-            \\it to them.
+            \\The type of a string answers the question. `str`, `cstr`, `str16` and `cstr16`
+            \\are views: they have no `free`, and dropping one costs nothing. `String`,
+            \\`CString`, `String16` and `CString16` own their text and are released once, like
+            \\every owner. They remember the allocator their text came from, so `free()` takes
+            \\no argument and is right whatever `context.allocator` is by then. "Text Types:
+            \\`str`, `cstr`, and UTF-16" describes the types themselves and how an owner is
+            \\read as its view. The procedures of the standard library follow these rules, and
+            \\yours should too:
     );
     bullet(
         119,
         #string,oneline
-            \\A procedure without an `allocator` parameter returns static text, a view of an
-            \\argument or of the receiver, or temporary text. Never free it.
+            \\A procedure that allocates the text it returns returns an owner, always, even
+            \\when the text came out as it went in. Its `allocator` parameter chooses where the
+            \\text goes. An owner made in `context.temp_allocator` or in an arena may be left
+            \\to the arena; `free` on it does nothing.
     );
     bullet(
         120,
         #string,oneline
-            \\Two names carry ownership themselves: an `into_*` conversion hands over its
-            \\receiver's buffer, released as the receiver would have been
-            \\(`String_Builder.into_string`), and `clone` returns an owned copy.
+            \\A procedure that returns a view returns static text, a view of an argument or of
+            \\the receiver, or temporary text. There is nothing to free, and the documentation
+            \\of the procedure says how long the text stays valid.
+    );
+    bullet(
+        121,
+        #string,oneline
+            \\An `into_*` conversion consumes its receiver, which must not be released any
+            \\more. `String_Builder.into_string()` hands the buffer over to a `String`;
+            \\`into_temporary()` gives up a `String` in the temporary arena and returns its
+            \\view (see "Temporary Storage").
     );
     code_block(
-        121,
+        122,
         "glosso",
         #string
             \\#import "Io";
@@ -3198,45 +3233,110 @@ render_section_91 :: () {
             \\}
     );
     code_block(
-        122,
+        123,
         "text",
         #string
             \\n=5 t=6 literal arena N=5 [pad]
     );
     paragraph(
-        123,
+        124,
         #string,oneline
-            \\`format`, `clone` and `to_upper` have an `allocator` parameter, so their results
-            \\are freed; `tprint` and `trim` have none. Freeing an empty string is harmless;
-            \\freeing a literal or a `tprint` result is an `invalid free` that the debug
-            \\allocator reports.
-    );
-    subheading(124, "Discarding an owner: `leak`");
-    paragraph(
-        125,
-        #string,oneline
-            \\`leak(x)` takes an owner and does nothing with it: the explicit way to say that an
-            \\owner is not released, for example memory meant to last until the program ends.
-            \\The debug allocator still lists such memory in its leak report.
+            \\`owned`, `copy`, `in_arena` and `upper` are `String`s; `temp` and `trimmed` are
+            \\`str`s. `in_arena` is not freed, because it goes with the temporary arena.
+            \\Freeing a view does not compile:
     );
     code_block(
-        126,
+        125,
         "glosso",
         #string
-            \\#import "Io";
+            \\// free_view.glo
+            \\// Does not compile
+            \\#import "Format";
             \\
             \\main :: () {
-            \\    table: [..]s64;
-            \\    for i: 0..4 table.push(i * i);
-            \\    print("{}\n", table);
-            \\    leak(table);
+            \\    text := tprint("n={}", 5);
+            \\    text.free();
             \\}
     );
     code_block(
-        127,
+        126,
         "text",
         #string
-            \\[0, 1, 4, 9]
+            \\error: constraint failed for free
+            \\  --> free_view.glo:7:5
+            \\note: `__structural_free(T)` is false, with T = str
+    );
+    subheading(127, "Types that own text");
+    paragraph(
+        128,
+        #string,oneline
+            \\A field of type `String` makes a struct an owner by the structural rule, without
+            \\an instance: releasing the struct, or a `[..]` of it, releases the text. A `str`
+            \\field refers to text that something else keeps alive. `#derive(Clone)` treats the
+            \\two accordingly: it duplicates the text of a `String` and shares that of a `str`:
+    );
+    code_block(
+        129,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\#import "Meta";
+            \\
+            \\Person :: struct #derive(Clone) {
+            \\    name: String;
+            \\    role: str;
+            \\    scores: [..]s64;
+            \\}
+            \\
+            \\make_person :: (name: str, role: str) -> Person {
+            \\    return .{ .name = name.clone(), .role = role };
+            \\}
+            \\
+            \\main :: () {
+            \\    people: [..]Person;
+            \\    defer people.free();
+            \\    people.push(make_person("Ada", "engineer"));
+            \\    people[0].scores.push(90, 85);
+            \\    people.push(people[0].clone());
+            \\    people[1].name.reset();
+            \\    people[1].name = "Grace".clone();
+            \\    for p: people print("{} ({}): {}\n", p.name, p.role, p.scores);
+            \\    print("{} {}\n", Freeable(Person),
+            \\        people[0].role.data == people[1].role.data);
+            \\}
+    );
+    code_block(
+        130,
+        "text",
+        #string
+            \\Ada (engineer): [90, 85]
+            \\Grace (engineer): [90, 85]
+            \\true true
+    );
+    paragraph(
+        131,
+        #string,oneline
+            \\Assigning to a `String` that still holds text does not release the old text, so
+            \\the program calls `reset()`, or `free()`, first. The other rules of this chapter
+            \\hold for strings as well. Two mistakes are typical of them:
+    );
+    bullet(
+        132,
+        #string,oneline
+            \\Losing the owner. An owner is accepted where its view is wanted, so `line: str =
+            \\format("n={}", 5);` compiles, but `line` is only a view. No variable holds the
+            \\`String`, and its text leaks. Leave out the type or write `String`. For the same
+            \\reason a procedure whose result is a `str` must not return a `String` that it
+            \\made: nobody could release it, and with a `defer` that does, the view would
+            \\dangle.
+    );
+    bullet(
+        133,
+        #string,oneline
+            \\Storing text that is not a block of its own in an owner. The field `text` and
+            \\`String.adopt(text, allocator)` trust what they are given. When a literal or a
+            \\slice of another string is put there, `free` hands the allocator memory that it
+            \\never gave out, which the debug allocator reports as an `invalid free`.
     );
 }
 
@@ -3320,7 +3420,8 @@ render_section_92 :: () {
             \\buffer, which it owns. Unlike a dynamic array it stores its allocator: the
             \\constructor `String_Builder.new(len = 0, cap = 0, allocator = context.allocator)`
             \\records the allocator, and a zero `String_Builder` takes the `context.allocator`
-            \\of its first write. Its text is either borrowed or handed over:
+            \\of its first write. Its text is borrowed as a `str`, or copied or handed over as
+            \\a `String`:
     );
     table_header(9, "Methods   —   Purpose");
     table_row(
@@ -3335,10 +3436,13 @@ render_section_92 :: () {
         12,
         "`to_string`, `to_bytes`, `to_cstring`   |   borrow the contents; valid until the builder changes or is released"
     );
-    table_row(13, "`clone_string(allocator)`, `clone(allocator)`   |   an owned copy of the text, or of the builder");
+    table_row(
+        13,
+        "`clone_string(allocator)`, `clone(allocator)`   |   a `String` with a copy of the text, or a copy of the builder"
+    );
     table_row(
         14,
-        "`into_string`, `into_bytes`, `into_temporary_string`   |   consume the builder and hand its buffer over; release the result instead of the builder"
+        "`into_string`, `into_bytes`, `into_temporary_string`   |   consume the builder and hand its buffer over, as a `String`, a `[..]u8` or a temporary `str`; release the result instead of the builder"
     );
     table_row(15, "`String_Builder.builder_from_string(text, allocator)`, `builder_from_bytes`   |   a builder that starts with a copy");
     table_row(16, "`free`, `reset`   |   release the buffer; `reset` leaves a usable builder");
@@ -3349,7 +3453,7 @@ render_section_92 :: () {
             \\#import "Io";
             \\#import "String_Builder";
             \\
-            \\greeting :: (name: str) -> str {
+            \\greeting :: (name: str) -> String {
             \\    sb := String_Builder.new();
             \\    defer sb.free();
             \\    _ := sb.write_string("hello, ");
@@ -3447,8 +3551,9 @@ render_section_92 :: () {
             \\Constructors take an optional `allocator`, defaulting to `context.allocator`, and
             \\the container keeps using it. `HashMap(K, V).new()` and `HashSet(T).new()` (and
             \\their `with_capacity` forms) draw a random hash seed and return
-            \\`Container_Error!T`, failing with `.Entropy_Unavailable`; `with_seed(k0, k1)` takes
-            \\the seed from the caller and cannot fail.
+            \\`Container_Error!T`, failing with `.Entropy_Unavailable`; `with_seed(k0, k1)`
+            \\takes the seed from the caller and cannot fail. A map or set declared without an
+            \\initializer has a fixed seed as well.
     );
     bullet(
         26,
@@ -3456,8 +3561,9 @@ render_section_92 :: () {
             \\A value passed in by value belongs to the container once stored, and a value
             \\taken out belongs to the caller. A replacing `insert` of a map returns the value
             \\it displaces, inside its result, and the caller releases it. An input that an
-            \\operation does not store, such as the value of an `insert_new` that finds the key,
-            \\is released by the operation.
+            \\operation does not store, such as the value of an `insert_new` that finds the
+            \\key, or the new key of an `insert` that replaces the value of an equal one, is
+            \\released by the operation.
     );
     bullet(
         27,
@@ -3524,6 +3630,60 @@ render_section_92 :: () {
     paragraph(
         30,
         #string,oneline
+            \\With a known seed a table is walked in the same order on every run, which suits
+            \\tests and reproducible output. It is no protection against somebody who chooses
+            \\the keys: they can pick keys that collide, and then every operation walks all of
+            \\them. For keys that come from requests, files or the network, use `new` or
+            \\`with_capacity`, limit how many keys are taken, and pass `.Entropy_Unavailable`
+            \\on instead of going on with a fixed seed.
+    );
+    paragraph(
+        31,
+        #string,oneline
+            \\A map from `str` keeps views, so the text of its keys must outlive it. A map that
+            \\should own its keys has `String` keys, which it releases with its entries. Each
+            \\operation that takes a key takes a `String` then, and `entry` releases the one it
+            \\is given when the key is already there:
+    );
+    code_block(
+        32,
+        "glosso",
+        #string
+            \\#import "Io";
+            \\#import "Container/HashMap";
+            \\#import "Container/Error";
+            \\
+            \\count_words :: (words: []const str) -> Container_Error!HashMap(String, s64) {
+            \\    counts := HashMap(String, s64).new()?;
+            \\    #try defer counts.free();
+            \\    for word: words {
+            \\        n := counts.entry(word.clone()).or_insert(0)?;
+            \\        n.* += 1;
+            \\    }
+            \\    return .Ok(counts);
+            \\}
+            \\
+            \\main :: () -> Container_Error!void {
+            \\    words: [4]str = .["red", "green", "red", "red"];
+            \\    counts := count_words(words[..])?;
+            \\    defer counts.free();
+            \\    wanted := "red".clone();
+            \\    defer wanted.free();
+            \\    if #pattern ?n = counts.get(wanted) print("{} occurs {} times\n", wanted, n.*);
+            \\    print("{} different words\n", counts.len());
+            \\    return .Ok;
+            \\}
+    );
+    code_block(
+        33,
+        "text",
+        #string
+            \\red occurs 3 times
+            \\2 different words
+    );
+    paragraph(
+        34,
+        #string,oneline
             \\`map.entry(key).or_insert(value)` and `.or_default()` return a pointer to the
             \\stored value, inserting one if the key is missing. `clear_with(cleanup)` and
             \\`reset_with(cleanup)` call `cleanup(&key, &value)` for each entry before the
@@ -3531,7 +3691,7 @@ render_section_92 :: () {
             \\callback must be a procedure known at compile time:
     );
     code_block(
-        31,
+        35,
         "glosso",
         #string
             \\#import "Io";
@@ -3554,7 +3714,7 @@ render_section_92 :: () {
             \\}
     );
     code_block(
-        32,
+        36,
         "text",
         #string
             \\a has 2
@@ -3562,7 +3722,7 @@ render_section_92 :: () {
             \\entries after clear_with: 0
     );
     code_block(
-        33,
+        37,
         "glosso",
         #string
             \\// cleanup.glo
@@ -3579,7 +3739,7 @@ render_section_92 :: () {
             \\}
     );
     code_block(
-        34,
+        38,
         "text",
         #string
             \\error: argument for #comptime parameter 'cleanup' must be known at compile time
@@ -3587,7 +3747,7 @@ render_section_92 :: () {
             \\note: unknown const callback
     );
     paragraph(
-        35,
+        39,
         #string,oneline
             \\`BTreeMap`, `BTreeSet` and `BinaryHeap` order their elements with `Ord` (see
             \\"Equality, Ordering, Hashing, and Cloning"). A key type without a total order, such
@@ -3595,7 +3755,7 @@ render_section_92 :: () {
             \\instead:
     );
     code_block(
-        36,
+        40,
         "glosso",
         #string
             \\// prices.glo
@@ -3609,7 +3769,7 @@ render_section_92 :: () {
             \\}
     );
     code_block(
-        37,
+        41,
         "text",
         #string
             \\error: constraint failed for insert
@@ -3617,46 +3777,46 @@ render_section_92 :: () {
             \\note: 'Ord(f64)' does not hold
     );
     paragraph(
-        38,
+        42,
         #string,oneline
             \\Fallible container operations return `Container_Error`. A `main` that returns one
             \\prints `container error:` and the reason on standard error, and exits with
             \\status 1:
     );
-    table_header(39, "`Container_Error`   —   Reason printed");
-    table_row(40, "`Invalid_Argument`   |   invalid container argument");
-    table_row(41, "`Out_Of_Memory`   |   container allocation failed");
-    table_row(42, "`Overflow`   |   container capacity overflow");
-    table_row(43, "`Unordered`   |   comparison produced an unordered value");
-    table_row(44, "`Entropy_Unavailable`   |   secure hash seed entropy is unavailable");
-    subheading(45, "Arenas");
+    table_header(43, "`Container_Error`   —   Reason printed");
+    table_row(44, "`Invalid_Argument`   |   invalid container argument");
+    table_row(45, "`Out_Of_Memory`   |   container allocation failed");
+    table_row(46, "`Overflow`   |   container capacity overflow");
+    table_row(47, "`Unordered`   |   comparison produced an unordered value");
+    table_row(48, "`Entropy_Unavailable`   |   secure hash seed entropy is unavailable");
+    subheading(49, "Arenas");
     paragraph(
-        46,
+        50,
         #string,oneline
             \\An `Arena` (`#import "Memory/Arena";`) is a bump allocator: it takes blocks from
             \\the allocator it captured when it was made, hands out memory by advancing an
             \\offset in the current block, and never releases a single allocation. Everything
             \\it handed out dies together. It is an owner; release it with `free(&arena)`.
     );
-    table_header(47, "Operation   —   Effect");
+    table_header(51, "Operation   —   Effect");
     table_row(
-        48,
+        52,
         "`Arena.new(block_size = 65536)`   |   an empty arena that will take blocks of `block_size` bytes (at least 256) from `context.allocator`; nothing is allocated yet"
     );
     table_row(
-        49,
-        "`arena.alloc(T) -> *T`   |   room for one `T`, initialized with the type's defaults; stops the program if the backing allocator fails"
+        53,
+        "`arena.alloc(T) -> *T`   |   room for one `T`, initialized in place with the type's defaults; stops the program if the backing allocator fails"
     );
     table_row(
-        50,
+        54,
         "`arena.allocator()`   |   an `Allocator` over the arena: allocations bump, `Resize` grows the latest allocation in place when it can, `Free` and `Free_All` do nothing"
     );
-    table_row(51, "`arena.clear()`   |   every allocation dies; the first block is kept for reuse, the others are returned");
-    table_row(52, "`arena.reset()`   |   every allocation dies and every block is returned; the arena stays usable");
-    table_row(53, "`arena.reserved()`   |   the bytes taken from the backing allocator");
-    table_row(54, "`free(&arena)`   |   returns every block");
+    table_row(55, "`arena.clear()`   |   every allocation dies; the first block is kept for reuse, the others are returned");
+    table_row(56, "`arena.reset()`   |   every allocation dies and every block is returned; the arena stays usable");
+    table_row(57, "`arena.reserved()`   |   the bytes taken from the backing allocator");
+    table_row(58, "`free(&arena)`   |   returns every block");
     code_block(
-        55,
+        59,
         "glosso",
         #string
             \\#import "Io";
@@ -3687,7 +3847,7 @@ render_section_92 :: () {
             \\}
     );
     code_block(
-        56,
+        60,
         "text",
         #string
             \\linked 1 -> 2
@@ -3696,7 +3856,7 @@ render_section_92 :: () {
             \\after reset: 0
     );
     paragraph(
-        57,
+        61,
         #string,oneline
             \\A zero `Arena` works too: it captures `context.allocator` at its first allocation
             \\and uses 64 KiB blocks. `arena.alloc(T)` initializes the value, but owner fields
@@ -3705,16 +3865,16 @@ render_section_92 :: () {
             \\`#push_allocator(arena.allocator());` to keep it in the arena.
     );
     paragraph(
-        58,
+        62,
         #string,oneline
             \\`arena.allocator()` stores the arena's address: the arena must stay alive and in
             \\place while that allocator, or an owner that grew through it, is used. Copying an
             \\`Arena` copies the pointer to its chain of blocks, so release only one copy. An
             \\arena is not synchronized: share it between threads only behind a lock.
     );
-    subheading(59, "Pools and handles");
+    subheading(63, "Pools and handles");
     paragraph(
-        60,
+        64,
         #string,oneline
             \\A `Pool(T)` (`#import "Container/Pool";`) stores values in slots and refers to them
             \\with a `Handle`, a slot index and a generation, instead of a pointer. Removing a
@@ -3723,17 +3883,17 @@ render_section_92 :: () {
             \\to each other through handles, such as the nodes of a graph, survive the growth
             \\of the pool, which would invalidate pointers.
     );
-    table_header(61, "Operation   —   Effect");
-    table_row(62, "`Pool(T).new(capacity = 0)`   |   an empty pool; the slots grow through `context.allocator`");
-    table_row(63, "`pool.insert(value) -> Handle`   |   stores the value, reusing a free slot when there is one");
-    table_row(64, "`pool.remove(h) -> ?T`   |   moves the value out to the caller; `null` for a stale handle");
-    table_row(65, "`pool.get(h) -> ?*const T`, `pool.get_mut(h) -> ?*T`   |   the value, or `null` for a stale handle");
-    table_row(66, "`pool.at(h)`, `pool.at_mut(h)`   |   the value; a stale handle stops the program (`pool.handle`)");
-    table_row(67, "`pool.get2_mut(a, b) -> ?(*T, *T)`   |   two values at once; the same handle twice stops the program (`pool.alias`)");
-    table_row(68, "`pool.contains(h)`, `pool.count()`, `pool.reset()`, `free(&pool)`   |   test, count, release");
-    table_row(69, "`h.equals(other)`   |   handle equality, index and generation");
+    table_header(65, "Operation   —   Effect");
+    table_row(66, "`Pool(T).new(capacity = 0)`   |   an empty pool; the slots grow through `context.allocator`");
+    table_row(67, "`pool.insert(value) -> Handle`   |   stores the value, reusing a free slot when there is one");
+    table_row(68, "`pool.remove(h) -> ?T`   |   moves the value out to the caller; `null` for a stale handle");
+    table_row(69, "`pool.get(h) -> ?*const T`, `pool.get_mut(h) -> ?*T`   |   the value, or `null` for a stale handle");
+    table_row(70, "`pool.at(h)`, `pool.at_mut(h)`   |   the value; a stale handle stops the program (`pool.handle`)");
+    table_row(71, "`pool.get2_mut(a, b) -> ?(*T, *T)`   |   two values at once; the same handle twice stops the program (`pool.alias`)");
+    table_row(72, "`pool.contains(h)`, `pool.count()`, `pool.reset()`, `free(&pool)`   |   test, count, release");
+    table_row(73, "`h.equals(other)`   |   handle equality, index and generation");
     code_block(
-        70,
+        74,
         "glosso",
         #string
             \\#import "Io";
@@ -3762,7 +3922,7 @@ render_section_92 :: () {
             \\}
     );
     code_block(
-        71,
+        75,
         "text",
         #string
             \\child 2 has parent 10
@@ -3772,16 +3932,16 @@ render_section_92 :: () {
             \\2 values
     );
     paragraph(
-        72,
+        76,
         #string,oneline
             \\A pointer from `get`, `get_mut`, `at` or `at_mut` stays valid until the next
             \\`insert`, which may move the slots, or the removal of its value. The zero
             \\`Handle` is always stale. `free(&pool)` and `reset()` release the live values,
             \\when `T` is an owner, and then the slots.
     );
-    subheading(73, "Boxed closures");
+    subheading(77, "Boxed closures");
     paragraph(
-        74,
+        78,
         #string,oneline
             \\A `Closure(Sig)` (`#import "Closure";`) holds any closure or procedure with the
             \\call signature `Sig`, so that values of one type can run different code (see
@@ -3792,7 +3952,7 @@ render_section_92 :: () {
             \\dynamic array of closures releases each of them:
     );
     code_block(
-        75,
+        79,
         "glosso",
         #string
             \\#import "Io";
@@ -3818,14 +3978,14 @@ render_section_92 :: () {
             \\}
     );
     code_block(
-        76,
+        80,
         "text",
         #string
             \\10 11 12
             \\1 2 3
     );
     paragraph(
-        77,
+        81,
         #string,oneline
             \\Copies of a `Closure` share the boxed closure, as `copy` above shares the
             \\counter; release one copy. The captured values are not released with the box:
@@ -3834,7 +3994,7 @@ render_section_92 :: () {
             \\local:
     );
     code_block(
-        78,
+        82,
         "glosso",
         #string
             \\// counter.glo
@@ -3847,7 +4007,7 @@ render_section_92 :: () {
             \\}
     );
     code_block(
-        79,
+        83,
         "text",
         #string
             \\error: this closure points at the local 'total' and cannot be boxed
@@ -3914,9 +4074,9 @@ render_section_93 :: () {
     paragraph(
         5,
         #string,oneline
-            \\`f.read()` has an `allocator` parameter, so its text is freed (see the section
-            \\"Which strings to free" of "Ownership and Release"); the file and the text are
-            \\separate owners.
+            \\`f.read()` returns a `String`, which owns the text it read (see the section
+            \\"Which strings to free" of "Ownership and Release"). The file and the text are
+            \\separate owners, released independently.
     );
     subheading(6, "`close` reports errors, `free` does not");
     paragraph(
@@ -3983,8 +4143,9 @@ render_section_93 :: () {
         12,
         #string,oneline
             \\A `Temporary_File` (`#import "File_System/Temporary";`) owns an open file and its
-            \\path. Releasing it closes the file and also removes it, unless it was created with
-            \\`remove_on_close = false`; `Temporary_Directory` likewise removes its directory.
+            \\path, a `String`. Releasing it closes the file and also removes it, unless it was
+            \\created with `remove_on_close = false`; `Temporary_Directory` likewise removes
+            \\its directory.
     );
     code_block(
         13,
@@ -4305,12 +4466,14 @@ render_section_94 :: () {
             \\by the places involved. A place is a list of source positions, the innermost call
             \\first: the block was released by the `push` on line 5, called from line 11.
             \\Positions are written as `project/` and the path relative to the directory of the
-            \\root file; positions inside the standard library are written `std/...`. A report
-            \\appears when the error happens, on standard error, and the program goes on, so
-            \\one mistake can cause several reports: here the stale `a` is read (line 12) and
-            \\released (line 13), and the block that the copy grew is never released. The leak
-            \\report comes when the program ends, followed by the number of errors. The exit
-            \\status is the program's own.
+            \\root file; positions inside the standard library are written `std/...`. A place
+            \\that concerns a `String` usually starts with several of those, because the
+            \\standard library makes and releases the text for you. A report appears when the
+            \\error happens, on standard error, and the program goes on, so one mistake can
+            \\cause several reports: here the stale `a` is read (line 12) and released (line
+            \\13), and the block that the copy grew is never released. The leak report comes
+            \\when the program ends, followed by the number of errors. The exit status is the
+            \\program's own.
     );
     subheading(11, "Kinds of reports");
     table_header(12, "Report   —   Cause   —   Places shown");
@@ -4318,7 +4481,7 @@ render_section_94 :: () {
     table_row(14, "`double free`   |   a release of a block already released   |   allocated at, first free at, second free at");
     table_row(
         15,
-        "`invalid free`   |   a release of memory this allocator did not hand out: a `tprint` result, a literal, a block from an arena or another allocator   |   free at"
+        "`invalid free`   |   a release of memory this allocator did not hand out: a block from an arena or another allocator, or an owner made with `String.adopt` from a literal or a view   |   free at"
     );
     table_row(16, "`heap buffer overflow past a N-byte block`   |   an access just past the end of a block   |   allocated at, used at");
     table_row(17, "`heap buffer underflow before a N-byte block`   |   an access just before the start of a block   |   allocated at, used at");
@@ -4516,8 +4679,9 @@ render_section_94 :: () {
         38,
         #string,oneline
             \\A leak is a block still live when the program ends. Release every owner, also at
-            \\the end of `main`, so that the report lists only real mistakes; `leak(x)` does not
-            \\hide a block from it.
+            \\the end of `main`, so that the report lists only real mistakes. A `String` that
+            \\was stored in a variable of type `str` is a common leak: the variable is a view,
+            \\and the owner is gone.
     );
     bullet(
         39,
