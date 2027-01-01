@@ -266,6 +266,7 @@
 
 ; Properties
 (struct_field name: (identifier) @property)
+(nested_field_default field: (identifier) @property)
 (union_field name: (identifier) @property)
 (enum_variant name: (identifier) @constant)
 (struct_literal_field name: (identifier) @property)
